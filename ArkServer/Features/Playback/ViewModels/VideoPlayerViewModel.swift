@@ -57,6 +57,13 @@ final class VideoPlayerViewModel: ObservableObject {
     private var mediaSelectionTask: Task<Void, Never>?
     /// コントロールセンター表示とメディアキーの受け口。
     private let nowPlaying = NowPlayingCenter()
+    /// スペースキー長押しで一時的に速く再生する機能．
+    let holdBoost: HoldBoostController
+    /// 長押し中だけ使う一時的な速度．`settings.rate`（保存される値）には書き込まない．
+    private var rateOverride: Double?
+    /// ピッチを保ったまま速度を変えるアルゴリズム．既定値は OS で変わりうるので，item ごとに明示する．
+    /// 自宅の動画は話し声と音楽が混ざるので，音楽でも揺れにくい `.spectral` を使う．
+    static let timePitchAlgorithm: AVAudioTimePitchAlgorithm = .spectral
     /// 前回の続きへシークしている最中。この間の再生位置は「まだ移動前の値」なので、
     /// 記録に使うとせっかくの視聴位置を先頭付近で上書きしてしまう。
     private var isRestoringPosition = false
@@ -125,7 +132,8 @@ final class VideoPlayerViewModel: ObservableObject {
         dataManager: LibraryViewModel,
         watchState: WatchStateStore,
         settings: PlaybackSettings,
-        initialStartTime: Double? = nil
+        initialStartTime: Double? = nil,
+        holdBoost: HoldBoostController? = nil
     ) {
         self.pendingInitialStartTime = initialStartTime
         self.allVideos = videos
@@ -133,12 +141,15 @@ final class VideoPlayerViewModel: ObservableObject {
         self.dataManager = dataManager
         self.watchState = watchState
         self.settings = settings
+        // デフォルト引数は非分離の文脈で評価されるので，MainActor の型はここで作る．
+        self.holdBoost = holdBoost ?? HoldBoostController()
         // 未設定なら最大音量から始める（bool/double の既定値 0 をそのまま使うと無音になる）。
         let storedVolume = UserDefaults.standard.object(forKey: Self.volumeDefaultsKey) as? Double
         self.volume = Float(storedVolume ?? 1.0)
         self.isMuted = UserDefaults.standard.bool(forKey: Self.mutedDefaultsKey)
         // 未設定なら従来どおり全体が収まる表示。
         self.fillsScreen = UserDefaults.standard.bool(forKey: Self.fillsScreenDefaultsKey)
+        self.holdBoost.player = self
     }
 
     func setupPlayer() {
@@ -157,7 +168,7 @@ final class VideoPlayerViewModel: ObservableObject {
             newPlayer.volume = self.volume
             newPlayer.isMuted = self.isMuted
             // play() が使う速度。rate に直接入れると一時停止中でも再生が始まってしまう。
-            newPlayer.defaultRate = Float(self.settings.rate)
+            newPlayer.defaultRate = Float(self.effectiveRate)
             self.player = newPlayer
             self.configurePlaybackMonitoring(for: newPlayer)
             self.observeSessionState()
@@ -205,6 +216,9 @@ final class VideoPlayerViewModel: ObservableObject {
     }
 
     func cleanup() {
+        // 長押しの途中で閉じても，次に開いたときへ一時的な速度を持ち越さない．
+        holdBoost.reset()
+        rateOverride = nil
         commitProgress()
         nowPlaying.deactivate()
         mediaSelectionTask?.cancel()
@@ -268,6 +282,7 @@ final class VideoPlayerViewModel: ObservableObject {
             player.pause()
             isPlaybackPlaying = false
             commitProgress()
+            notifyHoldBoostOfExternalPause()
         }
     }
 
@@ -287,6 +302,13 @@ final class VideoPlayerViewModel: ObservableObject {
         player.pause()
         isPlaybackPlaying = false
         commitProgress()
+        notifyHoldBoostOfExternalPause()
+    }
+
+    /// 長押し中にメディアキーや再生ボタンで止められたら，一時的な速度をやめて一時停止のまま保つ．
+    private func notifyHoldBoostOfExternalPause() {
+        guard rateOverride != nil else { return }
+        holdBoost.interrupt(.playbackPausedExternally)
     }
 
     /// 位置を確定させ、一覧の視聴済みバーにも反映させる。
@@ -311,6 +333,8 @@ final class VideoPlayerViewModel: ObservableObject {
     @discardableResult
     private func changeVideo(to newVideo: VideoItem, recordsPlayedStack: Bool = true) -> Bool {
         guard let newItem = playerItem(for: newVideo) else { return false }
+        // 別の動画へ移るので長押しを終える．速度は通常の値で新しい動画を始める．
+        holdBoost.interrupt(.mediaChanged)
         cancelLoopBlackFrameAnalysis()
         isRestartingLoop = false
         // 切り替える前に、いま観ていた動画の位置を確定させる。
@@ -383,7 +407,7 @@ final class VideoPlayerViewModel: ObservableObject {
             // 速度は待ち始めた時点ではなく**ここで**読む。待っている間は player.rate が 0 なので
             // applyRate() が生の rate を書き換えられず、開始時に古い値を入れると
             // 画面の「1.25×」表示と実際の速度が食い違ったまま残る。
-            let playbackRate = Float(self.settings.rate)
+            let playbackRate = Float(self.effectiveRate)
 
             if canWarmUp {
                 // preroll はシークに割り込まれると false を返す。ここは普段からシークと重なる
@@ -525,7 +549,8 @@ final class VideoPlayerViewModel: ObservableObject {
             title: (currentVideo.originalFilename as NSString).deletingPathExtension,
             duration: effectiveDuration,
             elapsed: currentTime,
-            rate: isPlaybackPlaying ? settings.rate : 0,
+            // 長押し中は実際の速度を渡す．渡さないとコントロールセンターの経過時間がずれていく．
+            rate: isPlaybackPlaying ? effectiveRate : 0,
             artworkURL: dataManager.thumbnailStorageURL
                 .appendingPathComponent(currentVideo.id.uuidString)
                 .appendingPathExtension("jpg")
@@ -556,6 +581,8 @@ final class VideoPlayerViewModel: ObservableObject {
         guard settings.autoPlayNext, let next = nextVideoForAutoPlay() else {
             player?.pause()
             isPlaybackPlaying = false
+            // 最後まで再生して止まったので，長押しの一時的な速度もやめる．
+            holdBoost.interrupt(.mediaChanged)
             return
         }
         if next.id == currentVideo.id {
@@ -568,7 +595,6 @@ final class VideoPlayerViewModel: ObservableObject {
     /// 終端のフレームを表示したまま先頭へ移動し，シーク完了後に再生を再開する．
     private func restartCurrentVideoSmoothly() {
         guard let player, let currentItem = player.currentItem else { return }
-        let playbackRate = Float(settings.rate)
         let startTime = activeLoopPlaybackRange?.start ?? .zero
         currentTime = startTime.seconds
         isRestartingLoop = true
@@ -587,7 +613,9 @@ final class VideoPlayerViewModel: ObservableObject {
                       let player,
                       self.player === player,
                       player.currentItem === currentItem else { return }
-                player.playImmediately(atRate: playbackRate)
+                // 速度はシークが終わった**ここで**読む．ループで先頭へ戻っても長押しは続けるので，
+                // シーク中に長押しが始まったり終わったりしても，その時点の速度で再開できる．
+                player.playImmediately(atRate: Float(self.effectiveRate))
                 self.isPlaybackPlaying = true
                 self.refreshNowPlaying()
             }
@@ -755,6 +783,11 @@ final class VideoPlayerViewModel: ObservableObject {
     func applyRate(_ rate: Double) {
         settings.rate = PlaybackSettings.normalizedRate(rate)
         guard let player else { return }
+        // 長押し中は選ばれた値を戻り先にするだけで，離すまで一時的な速度を続ける．
+        guard rateOverride == nil else {
+            refreshNowPlaying()
+            return
+        }
         player.defaultRate = Float(settings.rate)
         if player.rate != 0 { player.rate = Float(settings.rate) }
         refreshNowPlaying()
@@ -764,6 +797,9 @@ final class VideoPlayerViewModel: ObservableObject {
         settings.stepRate(by: steps)
         applyRate(settings.rate)
     }
+
+    /// 実際に再生へ使う速度．長押し中は一時的な速度，それ以外はユーザーが選んだ速度．
+    var effectiveRate: Double { rateOverride ?? settings.rate }
 
     // MARK: - 視聴位置と再生履歴
 
@@ -975,6 +1011,7 @@ final class VideoPlayerViewModel: ObservableObject {
         let asset = cachedAsset(for: video, url: url)
         let item = AVPlayerItem(asset: asset)
         item.preferredForwardBufferDuration = 1
+        item.audioTimePitchAlgorithm = Self.timePitchAlgorithm
         return item
     }
 
@@ -1004,6 +1041,8 @@ final class VideoPlayerViewModel: ObservableObject {
       while queuePlayer.items().count < loopQueueItemCount {
         let nextItem = AVPlayerItem(asset: currentItem.asset)
         nextItem.preferredForwardBufferDuration = loopForwardBufferDuration
+        // 周回ごとに item を作り直すので，ピッチのアルゴリズムも毎回指定する．
+        nextItem.audioTimePitchAlgorithm = Self.timePitchAlgorithm
         copyMediaSelections(from: currentItem, to: nextItem)
         guard queuePlayer.canInsert(nextItem, after: queuePlayer.items().last) else {
           // 追加できない場合は，既存の終端処理で先頭へ戻れる状態を保つ．
@@ -1243,6 +1282,55 @@ final class VideoPlayerViewModel: ObservableObject {
 
     var otherVideos: [VideoItem] {
         allVideos.filter { $0.id != currentVideo.id }
+    }
+}
+
+// MARK: - スペースキー長押しで一時的に速く再生
+
+extension VideoPlayerViewModel: HoldBoostPlayer {
+    var isReadyForHoldBoost: Bool {
+        guard let item = player?.currentItem else { return false }
+        // 前回の続きへシークしている間は位置が定まっていないので，速度を上げない．
+        return item.status == .readyToPlay && item.canPlayFastForward && !isRestoringPosition
+    }
+
+    var isPlayingForHoldBoost: Bool { (player?.rate ?? 0) != 0 }
+
+    var baseRateForHoldBoost: Double { settings.rate }
+
+    func togglePlayPause() {
+        playPause()
+    }
+
+    func beginTemporaryRate(_ rate: Double) {
+        rateOverride = rate
+        guard let player else { return }
+        // play() が使う速度も合わせておく．長押し中に再生ボタンで再開しても一時的な速度になる．
+        player.defaultRate = Float(rate)
+        if player.rate != 0 {
+            player.rate = Float(rate)
+        } else {
+            // 一時停止中の長押しは，押している間だけ再生する．
+            // 準備待ちが残っていると，暖め終わった時点で別の速度に上書きされるので畳んでおく．
+            cancelPendingPlaybackStart()
+            player.playImmediately(atRate: Float(rate))
+            isPlaybackPlaying = true
+        }
+        refreshNowPlaying()
+    }
+
+    func endTemporaryRate(restoresPause: Bool) {
+        guard rateOverride != nil else { return }
+        rateOverride = nil
+        guard let player else { return }
+        player.defaultRate = Float(settings.rate)
+        if restoresPause {
+            // 長押し前は一時停止していたので，進んだ位置のまま止める．
+            pause()
+        } else if player.rate != 0 {
+            player.rate = Float(settings.rate)
+        }
+        refreshNowPlaying()
     }
 }
 

@@ -7,6 +7,7 @@ struct MediaShortcutSettingsSection: View {
         VStack(alignment: .leading, spacing: 28) {
             category("一覧", actions: MediaShortcutAction.libraryActions)
             category("動画", actions: MediaShortcutAction.videoActions)
+            HoldBoostSettingsSection()
             category("差分切り替え再生", actions: MediaShortcutAction.variantActions)
             category("画像", actions: MediaShortcutAction.photoActions)
 
@@ -49,6 +50,48 @@ struct MediaShortcutSettingsSection: View {
     private func hasDuplicateKeys(in actions: [MediaShortcutAction]) -> Bool {
         let rawValues = actions.flatMap { MediaShortcutSettings.keys(for: $0).map(\.rawValue) }
         return Set(rawValues).count != rawValues.count
+    }
+}
+
+/// 通常再生でスペースキーを長押ししている間だけ速く再生する機能の設定．
+private struct HoldBoostSettingsSection: View {
+    @AppStorage(HoldBoostSettings.Keys.isEnabled)
+    private var isEnabled = HoldBoostSettings.defaultIsEnabled
+    @AppStorage(HoldBoostSettings.Keys.thresholdMilliseconds)
+    private var storedThreshold = HoldBoostSettings.defaultThresholdMilliseconds
+
+    var body: some View {
+        SettingsSection(
+            title: "スペースキー長押しで速く再生",
+            footer: "通常再生の画面で，スペースキーを押している間だけ音の高さを保ったまま\(HoldBoostSettings.rateText(HoldBoostSettings.boostRate))倍速で再生します．選んでいる再生速度（1倍，1.5倍など）に関わらず\(HoldBoostSettings.rateText(HoldBoostSettings.boostRate))倍速になり，離すと元の速度に戻ります．短く押したときは従来どおり再生/一時停止を切り替えます．"
+        ) {
+            SettingsGroup {
+                SettingsRow(
+                    title: "長押しで速く再生",
+                    detail: "オフにすると，スペースキーは押した瞬間に再生/一時停止を切り替えます．"
+                ) {
+                    SettingsSwitch(title: "長押しで速く再生", isOn: $isEnabled)
+                }
+                SettingsRow(title: "長押しと判定するまでの時間", detail: "短くするとタップを長押しと取り違えやすくなります．") {
+                    AppChoicePicker("長押しと判定するまでの時間", selection: thresholdBinding) {
+                        ForEach(HoldBoostSettings.thresholdOptions, id: \.self) { milliseconds in
+                            Text("\(milliseconds) ms").tag(milliseconds)
+                        }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                }
+                .disabled(!isEnabled)
+            }
+        }
+    }
+
+    /// 範囲外の値が保存されていても，選択肢のどれかに当たるよう丸めて見せる．
+    private var thresholdBinding: Binding<Int> {
+        Binding(
+            get: { HoldBoostSettings.clampedThreshold(storedThreshold) },
+            set: { storedThreshold = HoldBoostSettings.clampedThreshold($0) }
+        )
     }
 }
 

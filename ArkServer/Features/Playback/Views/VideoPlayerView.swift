@@ -451,6 +451,7 @@ struct VideoPlayerView: View {
                 .videoToggleFillScreen
             ],
             extraItems: [
+                ("Space 長押し", "押している間だけ速く再生（設定で変更）"),
                 ("0〜9", "動画の 0%〜90% の位置へジャンプ"),
                 ("?", "ショートカット一覧を表示"),
                 ("画面左端にマウス", "10分割サムネイルを表示"),
@@ -490,6 +491,10 @@ struct VideoPlayerView: View {
         // 実際の再生状態をコーディネーター（スリープ抑止の持ち主）へ伝える。
         .onChange(of: viewModel.isPlaybackPlaying) { _, isPlaying in
             coordinator.setPlaybackActive(isPlaying)
+        }
+        // 小窓へ移る・戻るとウィンドウのフォーカスが動き、スペースキーを離したことが届かないことがある。
+        .onChange(of: pictureInPicture.isActive) { _, _ in
+            viewModel.holdBoost.interrupt(.focusLost)
         }
         .onDisappear {
             remotePlaybackSession.detach(viewModel)
@@ -549,6 +554,12 @@ struct VideoPlayerView: View {
                 ?? (viewModel.isAnalyzingLoopEdges ? viewModel.loopAnalysisNotice : nil) {
                 resumeNoticeBadge(notice)
             }
+
+            // スペースキー長押しで速く再生している間だけ「2x ▶▶」を出す。
+            HoldBoostIndicatorOverlay(controller: viewModel.holdBoost)
+                .padding(.top, PlayerCornerControls.titlebarClearance + 16)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .allowsHitTesting(false)
 
             if showShortcutHelp {
                 ShortcutHelpPanel(title: "通常再生のショートカット", shortcuts: shortcutList) {
@@ -709,6 +720,12 @@ struct VideoPlayerView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .allowsHitTesting(false)
+
+            // スペースキーのタップ（再生/一時停止）と長押し（押している間だけ速く再生）を見分ける。
+            // 押し下げと離しの両方が要り、クリックでフォーカスが移っても届く必要があるので、これもウィンドウ単位で拾う。
+            HoldBoostKeyMonitor(controller: viewModel.holdBoost)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .allowsHitTesting(false)
 
             if areCornerControlsVisible || showShortcutHelp || isVideoStripVisible {
                 VStack(spacing: 10) {
