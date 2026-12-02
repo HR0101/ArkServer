@@ -110,6 +110,156 @@ struct ArkServerTests {
     }
   }
 
+  @Test @MainActor
+  func holdBoostDoesNotPersistTemporaryRateAndRestoresOnRelease() async throws {
+    let fileManager = FileManager.default
+    let temporaryRoot = fileManager.temporaryDirectory.appendingPathComponent(
+      "HoldBoostPlaybackTests-\(UUID().uuidString)"
+    )
+    try fileManager.createDirectory(at: temporaryRoot, withIntermediateDirectories: true)
+    defer { try? fileManager.removeItem(at: temporaryRoot) }
+
+    let defaults = UserDefaults.standard
+    let settingsKeys = ["playback.repeatMode", "playback.autoPlayNext", "playback.rate"]
+    let savedSettings = settingsKeys.map { defaults.object(forKey: $0) }
+    defer {
+      for (key, value) in zip(settingsKeys, savedSettings) {
+        if let value {
+          defaults.set(value, forKey: key)
+        } else {
+          defaults.removeObject(forKey: key)
+        }
+      }
+    }
+    // 長押しの設定は実際の設定を読まないよう，専用の保存先を使う．
+    let holdBoostSuite = "HoldBoostPlaybackTests-\(UUID().uuidString)"
+    let holdBoostDefaults = try #require(UserDefaults(suiteName: holdBoostSuite))
+    defer { holdBoostDefaults.removePersistentDomain(forName: holdBoostSuite) }
+
+    // 長押しの途中で終わらないよう，十分に長い音声を使う．
+    let clipDuration: TimeInterval = 20
+    let audioURL = temporaryRoot.appendingPathComponent("hold.wav")
+    try makeBeatTestAudio(url: audioURL, duration: clipDuration)
+    let video = VideoItem(
+      id: UUID(),
+      originalFilename: audioURL.lastPathComponent,
+      internalFilename: "",
+      duration: clipDuration,
+      importDate: Date(),
+      creationDate: nil,
+      fileHash: "",
+      externalFilePath: audioURL.path
+    )
+    let library = LibraryViewModel(storageEnvironment: LibraryStorageEnvironment(
+      moviesDirectory: { nil },
+      downloadsDirectory: { nil },
+      createDirectory: { _ in }
+    ))
+    library.videos = [video]
+    let watchState = WatchStateStore(store: WebSyncStore(
+      rootURL: temporaryRoot, persistenceEnabled: false
+    ))
+
+    let settings = PlaybackSettings()
+    settings.repeatMode = .off
+    settings.autoPlayNext = false
+    settings.rate = 1.25
+    let clock = TestClock()
+    let holdBoost = HoldBoostController(
+      settings: HoldBoostSettings(defaults: holdBoostDefaults),
+      clock: clock,
+      announce: { _ in }
+    )
+    let model = VideoPlayerViewModel(
+      videos: [video], currentVideo: video, dataManager: library,
+      watchState: watchState, settings: settings, holdBoost: holdBoost
+    )
+    defer { model.cleanup() }
+    model.setupPlayer()
+    try await waitForPlayback { model.player?.rate ?? 0 > 0 }
+    let queue = try #require(model.player as? AVQueuePlayer)
+    #expect(queue.rate == 1.25)
+    #expect(queue.currentItem?.audioTimePitchAlgorithm == .spectral)
+    try await waitForPlayback { model.isReadyForHoldBoost }
+    // AVFoundation は速度の変更を内部の再生エンジンへ非同期に伝える．エンジンが動き出す前に
+    // ミリ秒単位で切り替えると，古い速度の通知が遅れて届いて一時停止を上書きすることがあるので，
+    // 人の操作と同じく「実際に再生位置が進んだ」のを確かめてから次の操作へ進む．
+    try await waitForProgress(of: queue)
+
+    // 再生中の長押し：押している間だけ 2 倍になり，保存される速度は変わらない．
+    holdBoost.handleKeyDown(isRepeat: false)
+    try await advanceHoldBoostClock(clock, by: .milliseconds(300))
+    try await waitForPlayback { queue.rate == 2 }
+    try await waitForProgress(of: queue)
+    #expect(holdBoost.activeBoostRate == 2)
+    #expect(settings.rate == 1.25)
+    #expect(defaults.double(forKey: "playback.rate") == 1.25)
+
+    // 長押し中にメニューで速度を変えたら，戻り先だけが変わる．
+    model.applyRate(1.5)
+    #expect(queue.rate == 2)
+    #expect(defaults.double(forKey: "playback.rate") == 1.5)
+
+    holdBoost.handleKeyUp()
+    try await waitForPlayback { queue.rate == 1.5 }
+    try await waitForProgress(of: queue)
+    #expect(model.effectiveRate == 1.5)
+    #expect(model.isPlaybackPlaying)
+
+    // 一時停止中の長押し：押している間だけ再生し，離したら一時停止へ戻る．
+    model.pause()
+    try await expectStaysPaused(queue)
+    holdBoost.handleKeyDown(isRepeat: false)
+    try await advanceHoldBoostClock(clock, by: .milliseconds(300))
+    try await waitForPlayback { queue.rate == 2 }
+    try await waitForProgress(of: queue)
+    holdBoost.handleKeyUp()
+    try await expectStaysPaused(queue)
+    #expect(!model.isPlaybackPlaying)
+    #expect(queue.defaultRate == 1.5)
+
+    // 長押し中に外から止められたら，一時停止のまま一時的な速度だけをやめる．
+    model.play()
+    try await waitForPlayback { queue.rate == 1.5 }
+    try await waitForProgress(of: queue)
+    holdBoost.handleKeyDown(isRepeat: false)
+    try await advanceHoldBoostClock(clock, by: .milliseconds(300))
+    try await waitForPlayback { queue.rate == 2 }
+    try await waitForProgress(of: queue)
+    model.pause()
+    #expect(holdBoost.activeBoostRate == nil)
+    #expect(model.effectiveRate == 1.5)
+    holdBoost.handleKeyUp()
+    try await expectStaysPaused(queue)
+    #expect(defaults.double(forKey: "playback.rate") == 1.5)
+  }
+
+  /// 再生位置が実際に進むまで待つ．
+  @MainActor
+  private func waitForProgress(of player: AVPlayer) async throws {
+    let requiredAdvance: Double = 0.05
+    let start = player.currentTime().seconds
+    try await waitForPlayback { player.currentTime().seconds >= start + requiredAdvance }
+  }
+
+  /// 止まったうえで，少し待っても勝手に再生へ戻らないことを確かめる．
+  @MainActor
+  private func expectStaysPaused(_ player: AVPlayer) async throws {
+    let settleNanoseconds: UInt64 = 300_000_000
+    try await waitForPlayback { player.rate == 0 }
+    try await Task.sleep(nanoseconds: settleNanoseconds)
+    #expect(player.rate == 0)
+  }
+
+  /// 長押しのタイマーが sleep に入るのを待ってから時間を進める．
+  @MainActor
+  private func advanceHoldBoostClock(_ clock: TestClock, by duration: Duration) async throws {
+    let yieldCount = 20
+    for _ in 0..<yieldCount { await Task.yield() }
+    clock.advance(by: duration)
+    for _ in 0..<yieldCount { await Task.yield() }
+  }
+
   @MainActor
   private func waitForPlayback(_ condition: () -> Bool) async throws {
     let timeoutSeconds: TimeInterval = 5
