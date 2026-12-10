@@ -1376,7 +1376,7 @@ private struct LibraryTourSelectionPanel: View {
     .background(NeomorphicTheme.canvas)
     .foregroundStyle(NeomorphicTheme.ink)
     .tint(NeomorphicTheme.accent)
-    .environment(\.colorScheme, NeomorphicTheme.isDarkBase ? .dark : .light)
+    .appColorScheme()
     .background(LibraryTourPanelFocusBridge { focusedOption = 0 })
     .onKeyPress(.downArrow) { moveFocus(by: 1) }
     .onKeyPress(.upArrow) { moveFocus(by: -1) }

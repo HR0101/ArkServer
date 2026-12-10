@@ -173,7 +173,7 @@ struct AlbumDetailView: View {
                     .padding(20)
                     .background(NeomorphicTheme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(NeomorphicTheme.cardBorder, lineWidth: 0.5))
-                    .environment(\.colorScheme, NeomorphicTheme.isDarkBase ? .dark : .light)
+                    .appColorScheme()
                 }
 
                 // フォルダの中身が多いと動画の尺・撮影日時の読み込みに時間がかかるため、
@@ -191,7 +191,7 @@ struct AlbumDetailView: View {
                     .padding(20)
                     .background(NeomorphicTheme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(NeomorphicTheme.cardBorder, lineWidth: 0.5))
-                    .environment(\.colorScheme, NeomorphicTheme.isDarkBase ? .dark : .light)
+                    .appColorScheme()
                 }
 
                 if isExporting {
@@ -209,7 +209,7 @@ struct AlbumDetailView: View {
                     .padding(20)
                     .background(NeomorphicTheme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(NeomorphicTheme.cardBorder, lineWidth: 0.5))
-                    .environment(\.colorScheme, NeomorphicTheme.isDarkBase ? .dark : .light)
+                    .appColorScheme()
                 }
             }
 
