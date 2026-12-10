@@ -541,6 +541,8 @@ private func audioPeaks(
   }
 }
 
+private final class MusicVideoTuningTestBundleToken {}
+
 @Suite(.serialized)
 struct MusicVideoLookCompositionTests {
   private let render = MusicVideoRenderSettings(width: 320, height: 180, framesPerSecond: 30)
@@ -1027,35 +1029,43 @@ struct MusicVideoLookCompositionTests {
     #expect(peak(in: 1.49...1.51) < 0.1, "つなぎ目の真ん中は絞られる")
   }
 
-  /// macOS 標準の `say` で話し声を作り、44.1kHz モノラルのサンプルにして返す。作れない環境では nil。
-  private func spokenSamples(_ text: String, in directory: URL) throws -> [Float]? {
-    let say = URL(fileURLWithPath: "/usr/bin/say")
-    guard FileManager.default.isExecutableFile(atPath: say.path) else { return nil }
-    let url = directory.appendingPathComponent("speech-\(UUID().uuidString).wav")
-    defer { try? FileManager.default.removeItem(at: url) }
-    let process = Process()
-    process.executableURL = say
-    process.arguments = ["-o", url.path, "--data-format=LEI16@44100", text]
-    try process.run()
-    process.waitUntilExit()
-    guard process.terminationStatus == 0 else { return nil }
+  /// バンドル済みの話し声フィクスチャを読み込み、44.1kHz モノラルのサンプルにして返す。
+  private func bundledSpeechSamples() throws -> [Float] {
+    let bundle = Bundle(for: MusicVideoTuningTestBundleToken.self)
+    let url = try #require(
+      bundle.url(forResource: "speech-sample", withExtension: "m4a", subdirectory: "Resources")
+        ?? bundle.url(forResource: "speech-sample", withExtension: "m4a"),
+      "テスト用音声リソース speech-sample.m4a が見つかりません"
+    )
     let file = try AVAudioFile(forReading: url)
+    #expect(abs(file.processingFormat.sampleRate - 44_100) < 1, "期待した 44.1kHz と異なります: \(file.processingFormat.sampleRate)")
     let format = try #require(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 44_100, channels: 1, interleaved: false))
-    let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(file.length)))
-    try file.read(into: buffer)
-    return Array(UnsafeBufferPointer(start: try #require(buffer.floatChannelData)[0], count: Int(buffer.frameLength)))
+    let chunkCapacity: AVAudioFrameCount = 8_192
+    let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: chunkCapacity))
+    var samples: [Float] = []
+    samples.reserveCapacity(Int(file.length))
+    while file.framePosition < file.length {
+      let remaining = AVAudioFrameCount(min(Int64(chunkCapacity), file.length - file.framePosition))
+      buffer.frameLength = 0
+      try file.read(into: buffer, frameCount: remaining)
+      let count = Int(buffer.frameLength)
+      if count == 0 { break }
+      let channelData = try #require(buffer.floatChannelData)[0]
+      samples.append(contentsOf: UnsafeBufferPointer(start: channelData, count: count))
+    }
+    #expect(!samples.isEmpty, "speech-sample.m4a が空です")
+    let meanSquare = samples.reduce(0.0) { $0 + Double($1) * Double($1) } / Double(samples.count)
+    #expect(sqrt(meanSquare) > 0.01, "speech-sample.m4a が無音です")
+    return samples
   }
 
-  @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: "/usr/bin/say"), "音声合成（say）が使える環境だけ"))
+  @Test
   func choosingPartsKeepsOnlyTheSelectedSounds() async throws {
     let base = try await makeFixture()
     defer { try? FileManager.default.removeItem(at: base.directory) }
     try writeMonoWAV(samples: [Float](repeating: 0, count: 8 * 44_100), sampleRate: 44_100, to: base.music)
 
-    let speech = try #require(try spokenSamples(
-      "Hello everyone, welcome back to the channel. Today we are going to build something really cool together.",
-      in: base.directory
-    ))
+    let speech = try bundledSpeechSamples()
     // 素材の音: 0.4 秒から効果音（雑音の衝撃）、3 秒から話し声。
     var audio = [Float](repeating: 0, count: 14 * 44_100)
     var seed: UInt64 = 99
@@ -1189,7 +1199,7 @@ private struct WaitTimeout: Error, CustomStringConvertible {
   var description: String { "待っていた状態にならないまま時間切れ: \(label)" }
 }
 
-@Suite(.serialized)
+@Suite(.serialized, .timeLimit(.minutes(5)))
 @MainActor
 struct MusicVideoTuningViewModelTests {
   private struct Harness {
@@ -1199,7 +1209,11 @@ struct MusicVideoTuningViewModelTests {
     let library: LibraryViewModel
     let viewModel: MusicVideoViewModel
 
+    @MainActor
     func cleanUp() {
+      viewModel.cancelWork()
+      viewModel.stopAllPlayback()
+      viewModel.player.replaceCurrentItem(with: nil)
       defaults.removePersistentDomain(forName: suite)
       try? FileManager.default.removeItem(at: directory)
     }

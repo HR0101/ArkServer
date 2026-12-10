@@ -69,8 +69,32 @@ nonisolated struct VisualAnalyzer: Sendable {
       )
     }
 
-    guard reader.startReading() else {
-      throw VisualAnalyzerError.readerFailed(reader.error?.localizedDescription ?? "開始できませんでした．")
+    let session = VisualReaderSession(reader: reader, output: output)
+    let rawPoints = try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { continuation in
+        DispatchQueue.global(qos: .userInitiated).async {
+          let result = Result {
+            try self.readRawPoints(session: session, settings: settings)
+          }
+          continuation.resume(with: result)
+        }
+      }
+    } onCancel: {
+      session.cancel()
+    }
+    return makeFeaturePoints(from: rawPoints)
+  }
+
+  private func readRawPoints(
+    session: VisualReaderSession,
+    settings: AnalysisSettings
+  ) throws -> [RawVisualPoint] {
+    defer { session.finish() }
+    if session.isCancelled { throw CancellationError() }
+
+    guard session.startReading() else {
+      if session.isCancelled { throw CancellationError() }
+      throw VisualAnalyzerError.readerFailed(session.readerErrorDescription ?? "開始できませんでした．")
     }
 
     let sampleInterval = 1 / max(1, settings.analysisFramesPerSecond)
@@ -80,8 +104,8 @@ nonisolated struct VisualAnalyzer: Sendable {
     var previousFrameDiff = 0.0
     var rawPoints: [RawVisualPoint] = []
 
-    while let sampleBuffer = output.copyNextSampleBuffer() {
-      try Task.checkCancellation()
+    while let sampleBuffer = session.copyNextSampleBuffer() {
+      if session.isCancelled { throw CancellationError() }
       let presentationTime = CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds
       guard presentationTime.isFinite, presentationTime + 0.000_001 >= nextSampleTime else {
         continue
@@ -114,10 +138,11 @@ nonisolated struct VisualAnalyzer: Sendable {
       previousFrameDiff = frameDiff
     }
 
-    if reader.status == .failed {
-      throw VisualAnalyzerError.readerFailed(reader.error?.localizedDescription ?? "原因不明です．")
+    if session.isCancelled { throw CancellationError() }
+    if session.hasFailed {
+      throw VisualAnalyzerError.readerFailed(session.readerErrorDescription ?? "原因不明です．")
     }
-    return makeFeaturePoints(from: rawPoints)
+    return rawPoints
   }
 
   private func makeLuminanceFrame(from pixelBuffer: CVPixelBuffer) throws -> LuminanceFrame {
@@ -210,6 +235,56 @@ nonisolated struct VisualAnalyzer: Sendable {
         motionDrop: point.motionDrop,
         zScore: (point.frameDiff - mean) / standardDeviation
       )
+    }
+  }
+}
+
+private nonisolated final class VisualReaderSession: @unchecked Sendable {
+  private let reader: AVAssetReader
+  private let output: AVAssetReaderTrackOutput
+  private let lock = NSLock()
+  private var cancelled = false
+
+  init(reader: AVAssetReader, output: AVAssetReaderTrackOutput) {
+    self.reader = reader
+    self.output = output
+  }
+
+  var isCancelled: Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return cancelled
+  }
+
+  var hasFailed: Bool {
+    reader.status == .failed
+  }
+
+  var readerErrorDescription: String? {
+    reader.error?.localizedDescription
+  }
+
+  func startReading() -> Bool {
+    reader.startReading()
+  }
+
+  func copyNextSampleBuffer() -> CMSampleBuffer? {
+    output.copyNextSampleBuffer()
+  }
+
+  func cancel() {
+    lock.lock()
+    let shouldCancel = !cancelled
+    cancelled = true
+    lock.unlock()
+    if shouldCancel {
+      reader.cancelReading()
+    }
+  }
+
+  func finish() {
+    if reader.status == .reading {
+      reader.cancelReading()
     }
   }
 }

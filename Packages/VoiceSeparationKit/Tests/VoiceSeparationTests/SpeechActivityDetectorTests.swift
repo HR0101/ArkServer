@@ -5,28 +5,47 @@ import XCTest
 import VoiceSeparationSoundAnalysis
 
 final class SpeechActivityDetectorTests: XCTestCase {
-  /// macOS 標準の `say` で話し声を作る（実際の音声合成なので、分類器が「話し声」と認める）。
-  private func spokenSignal(_ text: String) throws -> AudioSignal {
-    let say = URL(fileURLWithPath: "/usr/bin/say")
-    try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: say.path), "say が無い環境")
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent("speech-\(UUID().uuidString).wav")
-    defer { try? FileManager.default.removeItem(at: url) }
-    let process = Process()
-    process.executableURL = say
-    process.arguments = ["-o", url.path, "--data-format=LEI16@44100", text]
-    try process.run()
-    process.waitUntilExit()
-    XCTAssertEqual(process.terminationStatus, 0)
+  /// バンドル済みの話し声フィクスチャを読み込む（ヘッドレス CI の `/usr/bin/say` 無音化を回避する）。
+  private func bundledSpeechSignal() throws -> AudioSignal {
+    guard let url = Bundle.module.url(forResource: "speech-sample", withExtension: "m4a", subdirectory: "Resources")
+      ?? Bundle.module.url(forResource: "speech-sample", withExtension: "m4a") else {
+      XCTFail("テスト用音声リソース speech-sample.m4a が見つかりません")
+      throw CocoaError(.fileNoSuchFile)
+    }
 
     let file = try AVAudioFile(forReading: url)
-    let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: file.fileFormat.sampleRate, channels: 1, interleaved: false)!
-    let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(file.length))!
-    try file.read(into: buffer)
-    return AudioSignal(sampleRate: format.sampleRate, channels: [Array(UnsafeBufferPointer(start: buffer.floatChannelData![0], count: Int(buffer.frameLength)))])
+    let sampleRate = file.processingFormat.sampleRate
+    guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false) else {
+      XCTFail("モノラル Float32 フォーマットを作成できません")
+      throw CocoaError(.fileReadCorruptFile)
+    }
+    let chunkCapacity: AVAudioFrameCount = 8192
+    guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: chunkCapacity) else {
+      XCTFail("音声読み込み用バッファを作成できません")
+      throw CocoaError(.fileReadCorruptFile)
+    }
+
+    var samples: [Float] = []
+    samples.reserveCapacity(Int(file.length))
+    while file.framePosition < file.length {
+      let remaining = AVAudioFrameCount(min(Int64(chunkCapacity), file.length - file.framePosition))
+      buffer.frameLength = 0
+      try file.read(into: buffer, frameCount: remaining)
+      let count = Int(buffer.frameLength)
+      if count == 0 { break }
+      if let channelData = buffer.floatChannelData?[0] {
+        samples.append(contentsOf: UnsafeBufferPointer(start: channelData, count: count))
+      }
+    }
+
+    XCTAssertFalse(samples.isEmpty, "speech-sample.m4a から音声サンプルを読み込めませんでした")
+    let meanSquare = samples.reduce(0.0) { $0 + Double($1) * Double($1) } / Double(max(1, samples.count))
+    XCTAssertGreaterThan(sqrt(meanSquare), 0.01, "speech-sample.m4a が無音です")
+    return AudioSignal(sampleRate: sampleRate, channels: [samples])
   }
 
   func testFindsSpeechAndIgnoresSoundEffects() throws {
-    let speech = try spokenSignal("Hello everyone. Welcome back to the channel. Today we are going to build something really cool together.")
+    let speech = try bundledSpeechSignal()
     let rate = speech.sampleRate
     // 前の 4 秒は効果音（雑音の衝撃）だけ、そのあとが話し声、最後に再び効果音。
     let before = TestSignals.noiseBurst(total: 4, start: 0.5, length: 0.6, amplitude: 0.4, seed: 21)
@@ -52,7 +71,7 @@ final class SpeechActivityDetectorTests: XCTestCase {
   }
 
   func testDetectorFeedsTheSeparatorToProtectEffectsBeforeTheVoice() throws {
-    let speech = try spokenSignal("The quick brown fox jumps over the lazy dog, and then it runs away through the forest.")
+    let speech = try bundledSpeechSignal()
     let rate = speech.sampleRate
     let lead = 3.0
     // 先頭の効果音（声の前）が、声の除去で壊れないこと。

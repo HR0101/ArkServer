@@ -571,6 +571,35 @@ struct ClipPoolBuilderTests {
       try await ClipPoolBuilder().build(sources: [], seed: 1)
     }
   }
+
+  @Test
+  func serialAndConcurrentAnalysisProduceIdenticalProfiles() async throws {
+    #expect(ClipPoolBuilder.defaultMaxConcurrentAnalyses >= 1)
+
+    let directory = try temporaryDirectory("clip-pool-concurrency")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let firstURL = directory.appendingPathComponent("first.mp4")
+    let secondURL = directory.appendingPathComponent("second.mp4")
+    try await makeTestVideo(at: firstURL, duration: 4) { ($0 / 2) % 2 == 0 ? 40 : 210 }
+    try await makeTestVideo(at: secondURL, duration: 4) { frame in UInt8(60 + (frame % 30) * 4) }
+
+    let sources = [
+      ClipPoolSource(videoID: UUID(), url: firstURL, duration: 4),
+      ClipPoolSource(videoID: UUID(), url: secondURL, duration: 4)
+    ]
+
+    var serialBuilder = ClipPoolBuilder()
+    serialBuilder.maxConcurrentAnalyses = 1
+    serialBuilder.cacheDirectory = nil
+    let serialProfiles = try await serialBuilder.build(sources: sources, seed: 7)
+
+    var concurrentBuilder = ClipPoolBuilder()
+    concurrentBuilder.maxConcurrentAnalyses = 3
+    concurrentBuilder.cacheDirectory = nil
+    let concurrentProfiles = try await concurrentBuilder.build(sources: sources, seed: 7)
+
+    #expect(serialProfiles == concurrentProfiles)
+  }
 }
 
 /// 進捗コールバックから呼ばれるので、ロックで守った記録用の入れ物。
