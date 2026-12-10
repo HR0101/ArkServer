@@ -149,20 +149,113 @@ struct SQLiteLibraryStoreTests {
 
   // MARK: - 安全策
 
-  @Test func existingLegacyJSONWithoutDatabaseFailsInsteadOfStartingEmpty() throws {
-    let root = try makeRoot(); defer { try? FileManager.default.removeItem(at: root) }
-    let legacy = root.appendingPathComponent("library.json")
-    try Data("{\"videos\":[],\"albums\":[]}".utf8).write(to: legacy)
-    let store = makeStore(root)
+  // MARK: - library.json からの移行（段階 3）
 
-    guard case .failed(let failure) = store.load() else {
-      Issue.record("library.json があって library.sqlite が無いときは，空で始めずに失敗にするはず")
+  /// 移行元の library.json を作る（JSON 版で保存する）．
+  private func writeLegacyLibrary(_ root: URL, videos: [VideoItem], albums: [Album] = []) throws -> URL {
+    let legacy = root.appendingPathComponent("library.json")
+    let jsonStore = JSONLibraryStore(dataFileURL: legacy, appRootURL: root)
+    #expect(jsonStore.save(container(videos: videos, albums: albums)) == nil)
+    return legacy
+  }
+
+  @Test func legacyJSONIsCopiedToSQLiteAndLeftUntouched() throws {
+    let root = try makeRoot(); defer { try? FileManager.default.removeItem(at: root) }
+    let videos = (1...40).map { makeVideo("legacy-\($0).mp4") }
+    let album = Album(id: UUID(), name: "旅行", videoIDs: videos.prefix(10).map(\.id), type: .video)
+    let legacy = try writeLegacyLibrary(root, videos: videos, albums: [album])
+    let legacyBytes = try Data(contentsOf: legacy)
+
+    let store = makeStore(root)
+    guard case .loaded(let migrated) = store.load() else {
+      Issue.record("library.json があって library.sqlite が無いときは，複製して .loaded を返すはず")
       return
     }
-    #expect(failure.reason.contains("移行"))
-    #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("library.sqlite").path), "失敗のときに，データベースを作らない")
-    #expect(try Data(contentsOf: legacy) == Data("{\"videos\":[],\"albums\":[]}".utf8), "library.json は変更しない")
+
+    #expect(migrated.videos.map(\.id) == videos.map(\.id), "動画の件数と並びが元と一致する")
+    let migratedAlbum = try #require(migrated.albums.first { $0.name == "旅行" })
+    #expect(migratedAlbum.id == album.id)
+    #expect(migratedAlbum.videoIDs == album.videoIDs)
+    #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("library.sqlite").path))
+    #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("library.sqlite.migrating").path), "一時ファイルは残らない")
+    #expect(try Data(contentsOf: legacy) == legacyBytes, "library.json は 1 バイトも変えない")
+
+    // 2 回目以降は SQLite から読む（library.json が無くなっても読める）．
+    try FileManager.default.removeItem(at: legacy)
+    let secondStore = makeStore(root)
+    let second = try #require(loaded(secondStore))
+    #expect(second.videos.map(\.id) == videos.map(\.id))
+    #expect(second.albums.first { $0.name == "旅行" }?.id == album.id, "再読み込みしても，保存したアルバムの ID が保たれる")
   }
+
+  @Test func changesAfterMigrationGoToSQLiteOnly() throws {
+    let root = try makeRoot(); defer { try? FileManager.default.removeItem(at: root) }
+    let original = makeVideo("before.mp4")
+    let legacy = try writeLegacyLibrary(root, videos: [original])
+    let legacyBytes = try Data(contentsOf: legacy)
+
+    let store = makeStore(root)
+    var current = try #require(loaded(store))
+    current.videos.append(makeVideo("after.mp4"))
+    #expect(store.save(current) == nil)
+
+    #expect(try #require(loaded(makeStore(root))).videos.map(\.originalFilename) == ["before.mp4", "after.mp4"])
+    #expect(try Data(contentsOf: legacy) == legacyBytes, "移行後の変更は，library.json には書かれない（古いまま）")
+  }
+
+  @Test func corruptLegacyJSONFailsAndCreatesNoDatabase() throws {
+    let root = try makeRoot(); defer { try? FileManager.default.removeItem(at: root) }
+    let legacy = root.appendingPathComponent("library.json")
+    let garbage = Data("これは JSON ではありません".utf8)
+    try garbage.write(to: legacy)
+
+    guard case .failed = makeStore(root).load() else {
+      Issue.record("壊れた library.json は，空の SQLite に置き換えず，失敗にするはず")
+      return
+    }
+    #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("library.sqlite").path))
+    #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("library.sqlite.migrating").path))
+    #expect(try Data(contentsOf: legacy) == garbage, "library.json は書き換えない")
+  }
+
+  @Test func newerLegacyJSONIsNotMigrated() throws {
+    let root = try makeRoot(); defer { try? FileManager.default.removeItem(at: root) }
+    let legacy = root.appendingPathComponent("library.json")
+    let newer = LibraryViewModel.librarySchemaVersion + 1
+    let jsonStore = JSONLibraryStore(dataFileURL: legacy, appRootURL: root)
+    #expect(jsonStore.save(DataContainer(videos: [makeVideo("x.mp4")], albums: [], duplicateCheckStates: nil, schemaVersion: newer)) == nil)
+
+    guard case .failed(let failure) = makeStore(root).load() else {
+      Issue.record("このアプリより新しい形式の library.json は，移行せずに失敗にするはず")
+      return
+    }
+    #expect(failure.kind == .newerSchemaUnreadable)
+    #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("library.sqlite").path))
+  }
+
+  @Test func staleTemporaryFileFromAnInterruptedMigrationIsDiscarded() throws {
+    let root = try makeRoot(); defer { try? FileManager.default.removeItem(at: root) }
+    _ = try writeLegacyLibrary(root, videos: [makeVideo("a.mp4")])
+    // 前回の移行が途中で止まった痕跡（壊れた一時ファイル）．
+    try Data(repeating: 0x42, count: 2048).write(to: root.appendingPathComponent("library.sqlite.migrating"))
+
+    let result = try #require(loaded(makeStore(root)))
+    #expect(result.videos.map(\.originalFilename) == ["a.mp4"])
+    #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("library.sqlite.migrating").path))
+  }
+
+  @Test func emptyLegacyJSONStartsEmptyWithoutCreatingADatabase() throws {
+    let root = try makeRoot(); defer { try? FileManager.default.removeItem(at: root) }
+    try Data().write(to: root.appendingPathComponent("library.json"))   // 書きかけで終わった空ファイル
+
+    guard case .empty = makeStore(root).load() else {
+      Issue.record("空の library.json（バックアップも無い）は，初回と同じ .empty のはず")
+      return
+    }
+    #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("library.sqlite").path))
+  }
+
+  // MARK: - 安全策
 
   @Test func newerDataSchemaOpensReadOnly() throws {
     let root = try makeRoot(); defer { try? FileManager.default.removeItem(at: root) }

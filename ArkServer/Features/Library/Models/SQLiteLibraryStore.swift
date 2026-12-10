@@ -5,8 +5,12 @@ import OSLog
 /// ライブラリを SQLite（GRDB，WAL モード）に保存する窓口（#120 の段階 2）．
 ///
 /// **まだ既定ではありません．** 既定は `JSONLibraryStore`（`library.json`）のままで，設定 `libraryStore=sqlite` のときだけ使います．
-/// この段階では，`library.json` からの移行と，バックアップの世代管理は含みません（段階 3）．
-/// そのため，`library.json` があるのに `library.sqlite` が無いときは，空のライブラリで始めずに読み込みを失敗にして，何も書き込みません．
+///
+/// 初めて使うとき（`library.sqlite` が無く `library.json` がある）は，`library.json` を読んで SQLite へ**複製**します（段階 3）:
+/// 一時ファイルに書き，件数・ID・並びが元と一致することを確かめてから，本来の名前に変える．一致しなければ，一時ファイルを捨てて失敗にする．
+/// **`library.json` は消さず，書き換えもしません**（いつでも `libraryStore` を json に戻せる）．
+/// 移行後は，保存は SQLite にだけ行くので，`library.json` は移行時点の内容のまま古くなります．
+/// バックアップの世代管理（`library.backup*.json`）は，SQLite 版にはまだありません．
 ///
 /// 保存の形:
 /// - 行ごとに，`VideoItem` / `Album` を JSON（`library.json` と同じ符号化）の 1 列として持つ．取り出す項目（名前など）は別の列にも置く．
@@ -19,17 +23,22 @@ nonisolated final class SQLiteLibraryStore: LibraryStore, @unchecked Sendable {
   private static let log = Logger(subsystem: "hr.AllServerForMac", category: "SQLiteLibraryStore")
 
   private let databaseURL: URL
-  private let legacyJSONURL: URL
+  private let legacyStore: JSONLibraryStore
   private let lock = NSLock()
   private var openedQueue: DatabaseQueue?
 
   /// - Parameters:
   ///   - databaseURL: SQLite ファイル（`library.sqlite`）．
-  ///   - legacyJSONURL: 従来の `library.json`．移行前に，空で始めてしまわないための確認にだけ使う（中身は読まない）．
+  ///   - legacyJSONURL: 従来の `library.json`．`library.sqlite` が無いときだけ，読んで移行する．
   init(databaseURL: URL, legacyJSONURL: URL) {
     self.databaseURL = databaseURL
-    self.legacyJSONURL = legacyJSONURL
+    self.legacyStore = JSONLibraryStore(
+      dataFileURL: legacyJSONURL,
+      appRootURL: databaseURL.deletingLastPathComponent()
+    )
   }
+
+  private var legacyJSONURL: URL { legacyStore.dataFileURL }
 
   // MARK: - LibraryStore
 
@@ -38,14 +47,8 @@ nonisolated final class SQLiteLibraryStore: LibraryStore, @unchecked Sendable {
     let databaseExists = fileManager.fileExists(atPath: databaseURL.path)
 
     if !databaseExists {
-      if fileManager.fileExists(atPath: legacyJSONURL.path) {
-        return .failed(LibraryLoadFailure(
-          kind: .unreadable,
-          filePath: databaseURL.path,
-          reason: "SQLite 版のライブラリがまだありません．library.json からの移行は，この版では未対応です．設定 libraryStore を json に戻してください．library.json は変更していません．"
-        ))
-      }
-      return .empty
+      guard fileManager.fileExists(atPath: legacyJSONURL.path) else { return .empty }
+      return migrateFromLegacyJSON()
     }
 
     do {
@@ -88,6 +91,97 @@ nonisolated final class SQLiteLibraryStore: LibraryStore, @unchecked Sendable {
     } catch {
       Self.log.error("library.sqlite に保存できませんでした: \(error.localizedDescription, privacy: .public)")
       return LibrarySaveFailure(filePath: databaseURL.path, reason: LibraryViewModel.describe(error))
+    }
+  }
+
+  // MARK: - library.json からの移行
+
+  /// `library.json` を読み，SQLite へ複製する．成功したら，複製した内容をそのまま読み込み結果にする．
+  /// 失敗したら，`library.sqlite` を作らず，`library.json` にも触れない．
+  private func migrateFromLegacyJSON() -> LibraryLoadResult {
+    let legacyResult = legacyStore.load()
+    let source: DataContainer
+    switch legacyResult {
+    case .empty:
+      return .empty
+    case .failed:
+      // 読めない・壊れている library.json は，空の SQLite に置き換えない．理由はそのまま画面に出す．
+      return legacyResult
+    case .loadedReadOnly(_, let schemaVersion):
+      return .failed(LibraryLoadFailure(
+        kind: .newerSchemaUnreadable,
+        filePath: legacyJSONURL.path,
+        reason: "library.json は，このアプリより新しい形式（v\(schemaVersion)）です．SQLite へは移行しません．"
+      ))
+    case .loaded(let container), .recovered(let container):
+      source = container
+    }
+
+    let temporaryURL = databaseURL.appendingPathExtension("migrating")
+    Self.removeDatabaseFiles(at: temporaryURL)
+    do {
+      try Self.writeMigrationFile(source, to: temporaryURL)
+      try Self.verifyMigrationFile(at: temporaryURL, matches: source)
+      // 検証に通ってから，本来の名前にする（途中の失敗で，半端な library.sqlite を残さない）．
+      try FileManager.default.moveItem(at: temporaryURL, to: databaseURL)
+      Self.log.notice("library.json から library.sqlite へ移行しました（動画 \(source.videos.count) 件，アルバム \(source.albums.count) 件）")
+    } catch {
+      Self.removeDatabaseFiles(at: temporaryURL)
+      Self.log.error("library.json から library.sqlite への移行に失敗しました: \(error.localizedDescription, privacy: .public)")
+      return .failed(LibraryLoadFailure(
+        kind: .unreadable,
+        filePath: databaseURL.path,
+        reason: "library.json から SQLite への移行に失敗しました（\(LibraryViewModel.describe(error))）．library.json は変更していません．設定 libraryStore を json に戻せます．"
+      ))
+    }
+    // 移行したものを，そのまま使う（読み直さない）．
+    return legacyResult
+  }
+
+  /// 一時ファイルへ書く．ジャーナルは既定（WAL にしない）にして，1 ファイルで完結させる．
+  private static func writeMigrationFile(_ container: DataContainer, to url: URL) throws {
+    let queue = try DatabaseQueue(path: url.path)
+    try queue.write { db in
+      try createSchemaIfNeeded(db)
+      try writeContainer(container, in: db)
+    }
+    try queue.close()
+  }
+
+  /// 書いた内容が，元と一致することを確かめる（件数，ID の並び，アルバムの中身）．
+  private static func verifyMigrationFile(at url: URL, matches source: DataContainer) throws {
+    let queue = try DatabaseQueue(path: url.path)
+    let (written, _) = try queue.read { try readContainer($0) }
+    try queue.close()
+
+    guard written.videos.map(\.id) == source.videos.map(\.id) else {
+      throw MigrationError.mismatch("動画の件数または並びが一致しません（元 \(source.videos.count) 件，移行後 \(written.videos.count) 件）")
+    }
+    guard written.albums.map(\.id) == source.albums.map(\.id),
+          written.albums.map(\.videoIDs) == source.albums.map(\.videoIDs) else {
+      throw MigrationError.mismatch("アルバムの件数または中身が一致しません")
+    }
+    guard (written.duplicateCheckStates ?? [:]) == (source.duplicateCheckStates ?? [:]) else {
+      throw MigrationError.mismatch("重複チェックの状態が一致しません")
+    }
+    guard written.schemaVersion == source.schemaVersion else {
+      throw MigrationError.mismatch("データ形式の世代が一致しません")
+    }
+  }
+
+  private enum MigrationError: LocalizedError {
+    case mismatch(String)
+    var errorDescription: String? {
+      switch self {
+      case .mismatch(let detail): return detail
+      }
+    }
+  }
+
+  /// データベース本体と，付随するファイル（`-wal`，`-shm`）を消す．
+  private static func removeDatabaseFiles(at url: URL) {
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+      try? FileManager.default.removeItem(atPath: url.path + suffix)
     }
   }
 
