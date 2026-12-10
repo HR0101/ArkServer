@@ -28,6 +28,7 @@
 - **お気に入りの置き場を `websync.json` ひとつに**: Mac 本体の `library.json`（`VideoItem.isFavorite`）と `websync.json` の 2 か所に持ち，双方向に同期していたのをやめました（#100）。`AppViewModel.bridgeFavorites()` は廃止。旧版の `library.json` に残るお気に入りは，初回の起動で置き場へ 1 回だけ移します（置き場がすでに知っている項目とゴミ箱の中身は移しません）。古い版へ戻すと，新しい版で付けたお気に入りは古い版からは見えません。
 - **HTTP サーバーの既定を Hummingbird 2 に変更**（#119 の段階 4 の前半）: これまで設定で選べた Hummingbird 2 版を既定にしました．Swifter 版は残してあり，`defaults write hr.AllServerForMac serverEngine swifter` で戻せます．Swifter の削除は，しばらく使って問題が無いことを確かめてからにします．詳しくは [development.md](development.md#http-サーバーの実装hummingbird-と-swifter)
 - **外部の字幕ファイル（SRT / WebVTT）の表示**: 動画の隣の `動画名.srt` / `.vtt`（`.ja.srt` などの言語つきも）を自動で読み，再生画面の下寄りに重ねて出します。再生設定メニューから手でも選べ，選択は動画ごとに覚えます。パーサーは `MediaServerKit` の `SubtitleParser` で，SRT / WebVTT・文字コードの判別・上限（5 MB / 2 万件）・WebVTT への変換を持ちます（#123）。ブラウザ UI へは `GET /video/:id/subtitle`（WebVTT）で配信し，再生画面が `<track>` として付けます。
+- **進捗の状態クラス 2 つを `@Observable` に移行**（#109 の最初の一歩）: ホームの「重複チェック」と「リンクフォルダ更新」の進捗を持つ `DuplicateCheckStatus` と `LinkedFolderScanStatus` を，`ObservableObject` から Observation フレームワークの `@Observable` に移しました．画面は，読んでいる項目が変わったときだけ描き直されます．見た目と動作は変わりません．
 
 ### 2026-12-10 サーバーセキュリティ強化
 
