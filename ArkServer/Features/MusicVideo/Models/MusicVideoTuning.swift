@@ -344,6 +344,10 @@ nonisolated struct MusicVideoLookTuning: Codable, Equatable, Sendable {
   var sourceAudio: SourceAudioLevel = .off
   /// 素材の音のうち残す成分。`sourceAudio` が `.off` のときは使わない。
   var sourceParts: SourceAudioParts = .all
+  /// BGM と素材の音量を -14 LUFS 基準へ自動正規化するか。
+  var loudnessNormalizationEnabled: Bool = false
+  /// 素材側の声・ボーカル区間に合わせて BGM を自動減衰（オートダッキング）するか。
+  var autoDuckingEnabled: Bool = false
 
   static let fadeChoices: [Double] = [0, 0.5, 1, 2]
 }
@@ -351,6 +355,7 @@ nonisolated struct MusicVideoLookTuning: Codable, Equatable, Sendable {
 nonisolated extension MusicVideoLookTuning {
   private enum CodingKeys: String, CodingKey {
     case fitMode, transition, fadeSeconds, sourceAudio, sourceParts
+    case loudnessNormalizationEnabled, autoDuckingEnabled
     /// 以前の保存データにあった項目（読むだけ）。`remove` なら、声以外を残す。
     case sourceVoice
   }
@@ -370,6 +375,8 @@ nonisolated extension MusicVideoLookTuning {
     } else {
       sourceParts = defaults.sourceParts
     }
+    loudnessNormalizationEnabled = try container.decodeIfPresent(Bool.self, forKey: .loudnessNormalizationEnabled) ?? defaults.loudnessNormalizationEnabled
+    autoDuckingEnabled = try container.decodeIfPresent(Bool.self, forKey: .autoDuckingEnabled) ?? defaults.autoDuckingEnabled
   }
 
   func encode(to encoder: Encoder) throws {
@@ -379,6 +386,8 @@ nonisolated extension MusicVideoLookTuning {
     try container.encode(fadeSeconds, forKey: .fadeSeconds)
     try container.encode(sourceAudio, forKey: .sourceAudio)
     try container.encode(sourceParts, forKey: .sourceParts)
+    try container.encode(loudnessNormalizationEnabled, forKey: .loudnessNormalizationEnabled)
+    try container.encode(autoDuckingEnabled, forKey: .autoDuckingEnabled)
   }
 }
 

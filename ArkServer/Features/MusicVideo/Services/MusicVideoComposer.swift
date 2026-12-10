@@ -225,27 +225,38 @@ nonisolated struct MusicVideoComposer: Sendable {
       placement = try await placeSingleTrack(plan: plan, sourceURLs: sourceURLs, render: render, look: look, fade: fade, into: composition)
     }
 
-    // 音楽を先に入れる(音声トラックの先頭が音楽)。素材の音は、その上に重ねる。
-    var audioParameters: [AVMutableAudioMixInputParameters] = []
-    if let musicParameters = try await addAudio(
+    // 音楽トラックを先に入れる(音声トラックの先頭が音楽)。素材の音は、その上に重ねる。
+    let placedMusic = try await addAudioTrack(
       from: audioURL,
       to: composition,
       duration: Self.time(plan.duration),
-      startOffset: audioStart,
-      fade: fade
-    ) {
-      audioParameters.append(musicParameters)
-    }
+      startOffset: audioStart
+    )
     let sourceAudioResult = try await addSourceAudio(
       plan: plan,
       sourceURLs: sourceURLs,
       volume: look.sourceAudio.volume,
       fade: fade,
       parts: look.sourceParts,
+      loudnessNormalizationEnabled: look.loudnessNormalizationEnabled,
+      autoDuckingEnabled: look.autoDuckingEnabled,
       audioSeparator: audioSeparator,
       separationFailurePolicy: separationFailurePolicy,
       into: composition
     )
+
+    var audioParameters: [AVMutableAudioMixInputParameters] = []
+    if let placedMusic,
+       let musicParameters = await makeMusicAudioParameters(
+         url: audioURL,
+         placed: placedMusic,
+         fade: fade,
+         loudnessNormalizationEnabled: look.loudnessNormalizationEnabled,
+         autoDuckingEnabled: look.autoDuckingEnabled,
+         speechWindows: sourceAudioResult.speechWindows
+       ) {
+      audioParameters.append(musicParameters)
+    }
     if let sourceParameters = sourceAudioResult.parameters {
       audioParameters.append(sourceParameters)
     }
@@ -600,14 +611,19 @@ nonisolated struct MusicVideoComposer: Sendable {
     )
   }
 
-  /// 音楽を映像の 0 秒に合わせて入れる。`fade` が 0 より大きければ、最初と最後で音量を 0↔1 に変える指定を返す。
-  private func addAudio(
+  private struct PlacedMusicTrack {
+    let track: AVMutableCompositionTrack
+    let sourceRange: CMTimeRange
+    let length: CMTime
+  }
+
+  /// 音楽を映像の 0 秒に合わせてトラックへ挿入する。
+  private func addAudioTrack(
     from url: URL,
     to composition: AVMutableComposition,
     duration: CMTime,
-    startOffset: Double,
-    fade: Double
-  ) async throws -> AVMutableAudioMixInputParameters? {
+    startOffset: Double
+  ) async throws -> PlacedMusicTrack? {
     let asset = AVURLAsset(url: url)
     guard let sourceTrack = try await asset.loadTracks(withMediaType: .audio).first else {
       throw MusicVideoComposerError.noAudioTrack
@@ -623,21 +639,61 @@ nonisolated struct MusicVideoComposer: Sendable {
     let start = min(CMTimeAdd(available.start, offset), available.end)
     let length = min(duration, CMTimeSubtract(available.end, start))
     guard length > .zero else { throw MusicVideoComposerError.noAudioTrack }
+    let sourceRange = CMTimeRange(start: start, duration: length)
     try audioTrack.insertTimeRange(
-      CMTimeRange(start: start, duration: length),
+      sourceRange,
       of: sourceTrack,
       at: .zero
     )
+    return PlacedMusicTrack(track: audioTrack, sourceRange: sourceRange, length: length)
+  }
 
-    guard fade > 0 else { return nil }
-    let fadeTime = Self.time(fade)
-    let parameters = AVMutableAudioMixInputParameters(track: audioTrack)
-    parameters.setVolumeRamp(fromStartVolume: 0, toEndVolume: 1, timeRange: CMTimeRange(start: .zero, duration: fadeTime))
-    parameters.setVolumeRamp(
-      fromStartVolume: 1,
-      toEndVolume: 0,
-      timeRange: CMTimeRange(start: CMTimeSubtract(length, fadeTime), duration: fadeTime)
-    )
+  /// 音楽トラック用の音量・-14 LUFS ラウドネス正規化・オートダッキングミックスを組む。
+  private func makeMusicAudioParameters(
+    url: URL,
+    placed: PlacedMusicTrack,
+    fade: Double,
+    loudnessNormalizationEnabled: Bool,
+    autoDuckingEnabled: Bool,
+    speechWindows: [ClosedRange<Double>]
+  ) async -> AVMutableAudioMixInputParameters? {
+    let baseGain: Float
+    if loudnessNormalizationEnabled {
+      let lufs = await AudioLoudnessAnalyzer.measureIntegratedLUFS(url: url, timeRange: placed.sourceRange)
+      baseGain = AudioLoudnessAnalyzer.gainForTargetLUFS(measuredLUFS: lufs)
+    } else {
+      baseGain = 1.0
+    }
+
+    let applyDucking = autoDuckingEnabled && !speechWindows.isEmpty
+    let needsTap = applyDucking || baseGain > 1.001
+
+    if needsTap {
+      let segments = AudioAutoDuckingPlanner.buildDuckingRamps(
+        activityWindows: applyDucking ? speechWindows : [],
+        totalDuration: placed.length.seconds,
+        baseGain: baseGain,
+        fadeSeconds: fade
+      )
+      return AudioGainEnvelopeTap.makeAudioMixParameters(
+        for: placed.track,
+        segments: segments,
+        defaultGain: baseGain
+      )
+    }
+
+    guard fade > 0 || abs(baseGain - 1.0) > 0.001 else { return nil }
+    let parameters = AVMutableAudioMixInputParameters(track: placed.track)
+    parameters.setVolume(baseGain, at: .zero)
+    if fade > 0 {
+      let fadeTime = Self.time(fade)
+      parameters.setVolumeRamp(fromStartVolume: 0, toEndVolume: baseGain, timeRange: CMTimeRange(start: .zero, duration: fadeTime))
+      parameters.setVolumeRamp(
+        fromStartVolume: baseGain,
+        toEndVolume: 0,
+        timeRange: CMTimeRange(start: CMTimeSubtract(placed.length, fadeTime), duration: fadeTime)
+      )
+    }
     return parameters
   }
 
@@ -680,12 +736,18 @@ nonisolated struct MusicVideoComposer: Sendable {
     volume: Float,
     fade: Double,
     parts: SourceAudioParts,
+    loudnessNormalizationEnabled: Bool,
+    autoDuckingEnabled: Bool,
     audioSeparator: SourceAudioSeparator,
     separationFailurePolicy: SourceAudioSeparationFailurePolicy,
     into composition: AVMutableComposition
-  ) async throws -> (parameters: AVMutableAudioMixInputParameters?, failures: [SourceAudioSeparationFailure]) {
+  ) async throws -> (
+    parameters: AVMutableAudioMixInputParameters?,
+    speechWindows: [ClosedRange<Double>],
+    failures: [SourceAudioSeparationFailure]
+  ) {
     // 音量が 0 か、残す成分が無ければ、素材の音は入れない。
-    guard volume > 0, !parts.isEmpty else { return (nil, []) }
+    guard volume > 0, !parts.isEmpty else { return (nil, [], []) }
     guard let audioTrack = composition.addMutableTrack(
       withMediaType: .audio,
       preferredTrackID: kCMPersistentTrackID_Invalid
@@ -811,43 +873,123 @@ nonisolated struct MusicVideoComposer: Sendable {
     }
 
     // 一部の成分だけを残すときは、使う範囲ごとに、その成分だけの音を作り、それを入れる。
-    guard parts.needsSeparation else {
+    var insertedClips: [(url: URL, range: CMTimeRange, timelineStart: Double, timelineEnd: Double)] = []
+    var failures: [SourceAudioSeparationFailure] = []
+
+    if !parts.needsSeparation {
       for piece in pieces {
         try audioTrack.insertTimeRange(piece.sourceRange, of: piece.track, at: piece.timelineStart)
+        let startSec = piece.timelineStart.seconds
+        insertedClips.append((
+          url: piece.sourceURL,
+          range: piece.sourceRange,
+          timelineStart: startSec,
+          timelineEnd: startSec + piece.sourceRange.duration.seconds
+        ))
       }
-      return (parameters, [])
-    }
-    audioSeparator.trimCache()
-    let processed = try await separateAudio(from: pieces.map { ($0.sourceURL, $0.sourceRange) }, parts: parts, using: audioSeparator)
-    var failures: [SourceAudioSeparationFailure] = []
-    for (piece, result) in zip(pieces, processed) {
-      switch result {
-      case .success(let url):
-        let asset = AVURLAsset(url: url)
-        if let track = try await asset.loadTracks(withMediaType: .audio).first {
-          let available = min(piece.sourceRange.duration, try await asset.load(.duration))
-          if available > .zero {
-            try audioTrack.insertTimeRange(CMTimeRange(start: .zero, duration: available), of: track, at: piece.timelineStart)
-            continue
+    } else {
+      audioSeparator.trimCache()
+      let processed = try await separateAudio(from: pieces.map { ($0.sourceURL, $0.sourceRange) }, parts: parts, using: audioSeparator)
+      for (piece, result) in zip(pieces, processed) {
+        switch result {
+        case .success(let url):
+          let asset = AVURLAsset(url: url)
+          if let track = try await asset.loadTracks(withMediaType: .audio).first {
+            let available = min(piece.sourceRange.duration, try await asset.load(.duration))
+            if available > .zero {
+              let insertedRange = CMTimeRange(start: .zero, duration: available)
+              try audioTrack.insertTimeRange(insertedRange, of: track, at: piece.timelineStart)
+              let startSec = piece.timelineStart.seconds
+              insertedClips.append((
+                url: url,
+                range: insertedRange,
+                timelineStart: startSec,
+                timelineEnd: startSec + available.seconds
+              ))
+              continue
+            }
+          }
+          let reason = SourceAudioSeparatorError.cannotRead("分離後の音声を読み込めませんでした．").localizedDescription
+          failures.append(SourceAudioSeparationFailure(sourceURL: piece.sourceURL, reason: reason))
+          if separationFailurePolicy == .fallbackToOriginal {
+            try audioTrack.insertTimeRange(piece.sourceRange, of: piece.track, at: piece.timelineStart)
+            let startSec = piece.timelineStart.seconds
+            insertedClips.append((
+              url: piece.sourceURL,
+              range: piece.sourceRange,
+              timelineStart: startSec,
+              timelineEnd: startSec + piece.sourceRange.duration.seconds
+            ))
+          }
+
+        case .failure(let error):
+          failures.append(SourceAudioSeparationFailure(sourceURL: piece.sourceURL, reason: error.localizedDescription))
+          if separationFailurePolicy == .fallbackToOriginal {
+            try audioTrack.insertTimeRange(piece.sourceRange, of: piece.track, at: piece.timelineStart)
+            let startSec = piece.timelineStart.seconds
+            insertedClips.append((
+              url: piece.sourceURL,
+              range: piece.sourceRange,
+              timelineStart: startSec,
+              timelineEnd: startSec + piece.sourceRange.duration.seconds
+            ))
           }
         }
-        let reason = SourceAudioSeparatorError.cannotRead("分離後の音声を読み込めませんでした．").localizedDescription
-        failures.append(SourceAudioSeparationFailure(sourceURL: piece.sourceURL, reason: reason))
-        if separationFailurePolicy == .fallbackToOriginal {
-          try audioTrack.insertTimeRange(piece.sourceRange, of: piece.track, at: piece.timelineStart)
-        }
+      }
+      if !failures.isEmpty, separationFailurePolicy == .fail {
+        throw MusicVideoComposerError.audioSeparationFailed(count: failures.count, reason: failures[0].reason)
+      }
+    }
 
-      case .failure(let error):
-        failures.append(SourceAudioSeparationFailure(sourceURL: piece.sourceURL, reason: error.localizedDescription))
-        if separationFailurePolicy == .fallbackToOriginal {
-          try audioTrack.insertTimeRange(piece.sourceRange, of: piece.track, at: piece.timelineStart)
+    var speechWindows: [ClosedRange<Double>] = []
+    if autoDuckingEnabled {
+      for clip in insertedClips {
+        if let pcm = await AudioPCMExtractor.loadMonoPCM(from: clip.url, timeRange: clip.range, sampleRate: 16_000) {
+          let localWindows = AudioAutoDuckingPlanner.detectSpeechActivityWindows(
+            samples: pcm.samples,
+            sampleRate: pcm.sampleRate
+          )
+          for window in localWindows {
+            let shiftedStart = max(0, min(total, clip.timelineStart + window.lowerBound))
+            let shiftedEnd = max(shiftedStart, min(total, clip.timelineStart + window.upperBound))
+            if shiftedEnd > shiftedStart {
+              speechWindows.append(shiftedStart...shiftedEnd)
+            }
+          }
         }
       }
     }
-    if !failures.isEmpty, separationFailurePolicy == .fail {
-      throw MusicVideoComposerError.audioSeparationFailed(count: failures.count, reason: failures[0].reason)
+
+    var finalParameters: AVMutableAudioMixInputParameters = parameters
+    if loudnessNormalizationEnabled, !insertedClips.isEmpty {
+      var cutSegments: [AudioGainSegment] = []
+      var previousEnd = 0.0
+      for clip in insertedClips {
+        let clipStart = max(previousEnd, min(total, clip.timelineStart))
+        let clipEnd = max(clipStart, min(total, clip.timelineEnd))
+        guard clipEnd > clipStart else { continue }
+        if clipStart > previousEnd {
+          cutSegments.append(AudioGainSegment(start: previousEnd, end: clipStart, startGain: volume, endGain: volume))
+        }
+        let lufs = await AudioLoudnessAnalyzer.measureIntegratedLUFS(url: clip.url, timeRange: clip.range)
+        let normGain = AudioLoudnessAnalyzer.gainForTargetLUFS(measuredLUFS: lufs)
+        let combinedGain = volume * normGain
+        cutSegments.append(AudioGainSegment(start: clipStart, end: clipEnd, startGain: combinedGain, endGain: combinedGain))
+        previousEnd = clipEnd
+      }
+      if previousEnd < total {
+        cutSegments.append(AudioGainSegment(start: previousEnd, end: total, startGain: volume, endGain: volume))
+      }
+      if !cutSegments.isEmpty {
+        finalParameters = AudioGainEnvelopeTap.makeAudioMixParameters(
+          for: audioTrack,
+          segments: cutSegments,
+          defaultGain: volume
+        )
+      }
     }
-    return (parameters, failures)
+
+    return (finalParameters, speechWindows, failures)
   }
 
   /// 同時に分ける範囲の数。多すぎると、音の解析でメモリと CPU を使い切る。
