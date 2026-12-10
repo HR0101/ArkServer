@@ -720,6 +720,9 @@ struct VideoPlayerView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .allowsHitTesting(false)
 
+            // 外部の字幕ファイル（.srt / .vtt）の字幕。下の操作帯が出ても隠れない高さに置く。
+            ExternalSubtitleOverlay(subtitles: viewModel.externalSubtitles, time: viewModel.currentTime)
+
             // 再生・前後移動などのボタンをクリックするとSwiftUIのフォーカスがそちらへ移り、
             // .onKeyPress側の数字キー判定が届かなくなるため、ウィンドウレベルのイベント監視で拾う。
             DigitSeekDetector { digit in
@@ -1001,11 +1004,15 @@ struct VideoPlayerView: View {
             }
 
             Divider()
+            externalSubtitleMenu
+
+            Divider()
 
             Toggle("終わったら次の動画へ", isOn: $settings.autoPlayNext)
         } label: {
             HStack(spacing: 4) {
-                if viewModel.selectedSubtitleIndex != VideoPlayerViewModel.MediaTrackChoice.offIndex {
+                if viewModel.selectedSubtitleIndex != VideoPlayerViewModel.MediaTrackChoice.offIndex
+                    || viewModel.externalSubtitles.selected != nil {
                     Image(systemName: "captions.bubble")
                         .font(.system(size: 11, weight: .regular))
                 }
@@ -1084,6 +1091,39 @@ struct VideoPlayerView: View {
         Binding(
             get: { viewModel.selectedAudioIndex },
             set: { viewModel.selectAudioTrack(index: $0) }
+        )
+    }
+
+    /// 外部の字幕ファイル。見つかった字幕の選択と，手で選ぶ入口，読めなかったときの案内。
+    @ViewBuilder
+    private var externalSubtitleMenu: some View {
+        let subtitles = viewModel.externalSubtitles
+        if !subtitles.files.isEmpty {
+            AppChoicePicker("字幕ファイル", selection: externalSubtitleBinding) {
+                Text("オフ").tag(-1)
+                ForEach(Array(subtitles.files.enumerated()), id: \.element.id) { offset, file in
+                    Text(file.displayName).tag(offset)
+                }
+            }
+        }
+        Button("字幕ファイルを選ぶ…") { subtitles.chooseFile() }
+        if let message = subtitles.errorMessage {
+            Text(message)
+                .font(.system(size: 11))
+                .foregroundStyle(.orange)
+        }
+    }
+
+    private var externalSubtitleBinding: Binding<Int> {
+        Binding(
+            get: {
+                let subtitles = viewModel.externalSubtitles
+                return subtitles.selected.flatMap { subtitles.files.firstIndex(of: $0) } ?? -1
+            },
+            set: { index in
+                let subtitles = viewModel.externalSubtitles
+                subtitles.select(subtitles.files.indices.contains(index) ? subtitles.files[index] : nil)
+            }
         )
     }
 

@@ -35,6 +35,8 @@ final class VideoPlayerViewModel: ObservableObject {
     @Published private(set) var subtitleTracks: [MediaTrackChoice] = []
     @Published private(set) var selectedAudioIndex = MediaTrackChoice.offIndex
     @Published private(set) var selectedSubtitleIndex = MediaTrackChoice.offIndex
+    /// 動画の隣にある（または手で選んだ）外部の字幕ファイル（.srt / .vtt）。埋め込み字幕とは別に重ねて出す。
+    let externalSubtitles = ExternalSubtitleController()
     private var chapterGenerationTask: Task<Void, Never>?
     private var playerTimeObserver: Any?
     private weak var observedPlayer: AVPlayer?
@@ -48,6 +50,8 @@ final class VideoPlayerViewModel: ObservableObject {
     private var analyzedLoopVideoIDs = Set<UUID>()
     private var loopPlaybackRanges: [UUID: CMTimeRange] = [:]
     private var cancellables = Set<AnyCancellable>()
+    /// `cleanup()` で消さない購読（外部字幕の変更通知。このモデルの生きている間ずっと要る）。
+    private var subtitleObservers = Set<AnyCancellable>()
     private var preloadTasks: [UUID: Task<Void, Never>] = [:]
     private var assetCache: [UUID: AVURLAsset] = [:]
     private var isSliderEditing = false
@@ -150,6 +154,10 @@ final class VideoPlayerViewModel: ObservableObject {
         // 未設定なら従来どおり全体が収まる表示。
         self.fillsScreen = UserDefaults.standard.bool(forKey: Self.fillsScreenDefaultsKey)
         self.holdBoost.player = self
+        // 外部字幕の候補・選択が変わったら，このモデルを観ているビュー（再生設定メニュー）も描き直す。
+        externalSubtitles.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &subtitleObservers)
     }
 
     func setupPlayer() {
@@ -222,6 +230,7 @@ final class VideoPlayerViewModel: ObservableObject {
         commitProgress()
         nowPlaying.deactivate()
         mediaSelectionTask?.cancel()
+        externalSubtitles.reset()
         resumeNoticeTask?.cancel()
         resumeNotice = nil
         chapterGenerationTask?.cancel()
@@ -806,6 +815,11 @@ final class VideoPlayerViewModel: ObservableObject {
     private func startWatching(_ video: VideoItem, on player: AVPlayer) {
         watchState.recordHistory(videoID: video.id)
         reloadMediaSelections(for: video)
+        // 取り込み時にコピーした動画には元のフォルダが無いので，隣の字幕は探さない（手で選べる）。
+        externalSubtitles.prepare(
+            for: video,
+            siblingVideoURL: video.externalFilePath.map { URL(fileURLWithPath: $0) }
+        )
         refreshFavoriteState()
         refreshNowPlaying()
 
