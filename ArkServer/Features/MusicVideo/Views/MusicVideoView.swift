@@ -91,6 +91,18 @@ struct MusicVideoView: View {
       Text(viewModel.errorMessage ?? "不明なエラーです．")
     }
     .appAlert(
+      "音声分離に失敗しました",
+      isPresented: Binding(
+        get: { viewModel.audioSeparationFailurePrompt != nil },
+        set: { if !$0 { viewModel.clearAudioSeparationFailurePrompt() } }
+      )
+    ) {
+      Button("元の音声で続行") { viewModel.retryWithOriginalAudioFallback() }
+      Button("閉じる", role: .cancel) { viewModel.clearAudioSeparationFailurePrompt() }
+    } message: {
+      Text(viewModel.audioSeparationFailurePrompt ?? "")
+    }
+    .appAlert(
       "書き出しが完了しました",
       isPresented: Binding(
         get: { viewModel.resultMessage != nil },
@@ -152,7 +164,7 @@ struct MusicVideoView: View {
       }
       Spacer(minLength: 8)
       VStack(alignment: .trailing, spacing: 4) {
-        Text(viewModel.renderPreset.displayName)
+        Text("\(viewModel.renderPreset.displayName) · \(viewModel.frameRate.displayName)")
           .font(.appCaptionStrong)
         if let duration = viewModel.targetDuration {
           Text(formatTime(duration))
@@ -681,6 +693,12 @@ struct MusicVideoView: View {
             Text("ファイルが見つからない動画 \(viewModel.missingFileCount)本は使っていません")
               .font(.appMicro)
               .foregroundStyle(NeomorphicTheme.muted)
+          }
+          if let warning = viewModel.audioSeparationWarning {
+            Text(warning)
+              .font(.appMicro)
+              .foregroundStyle(Color.orange)
+              .lineLimit(2)
           }
         }
       }
