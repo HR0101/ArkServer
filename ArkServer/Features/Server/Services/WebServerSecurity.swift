@@ -8,11 +8,12 @@ import Swifter
 /// すべての HTTP 応答に付けるセキュリティヘッダ．
 /// 付与は `secured(_:)` に一本化し，HTML・API・メディア配信の各ルートで抜けが出ないようにする．
 enum ServerSecurityHeaders {
-    /// 内蔵 Web クライアントは，いまはインラインの script / style を使っているため 'unsafe-inline' を許している．
-    /// innerHTML のエスケープ対応（外部 JS への分離）が済んだら，ここを厳しくする．
+    /// スクリプトは，内蔵 Web クライアントに埋め込んだ 1 つ（ハッシュで指定）だけを実行させる．
+    /// `'unsafe-inline'` は許さないので，HTML に紛れ込んだ `<script>` やイベント属性（onerror= など）は実行されない．
+    /// スタイルは，要素の style 属性を広く使っているため，まだ `'unsafe-inline'` を許している．
     static let contentSecurityPolicy = [
         "default-src 'self'",
-        "script-src 'self' 'unsafe-inline'",
+        scriptSource,
         "style-src 'self' 'unsafe-inline'",
         "img-src 'self' data: blob:",
         "media-src 'self' blob:",
@@ -22,6 +23,12 @@ enum ServerSecurityHeaders {
         "form-action 'self'",
         "frame-ancestors 'none'",
     ].joined(separator: "; ")
+
+    /// `script-src` の値．ページのスクリプトのハッシュが取れないとき（読み込み失敗のページ）は，スクリプトを許さない．
+    private static var scriptSource: String {
+        guard let hash = WebClientHTML.scriptHash else { return "script-src 'self'" }
+        return "script-src 'self' '\(hash)'"
+    }
 
     static let headers: [String: String] = [
         "Content-Security-Policy": contentSecurityPolicy,
