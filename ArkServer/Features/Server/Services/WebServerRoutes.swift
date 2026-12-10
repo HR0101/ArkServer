@@ -612,7 +612,12 @@ extension ServerViewModel {
 
         server.delete["/video/:id/proxy"] = protectedDestructive { [weak self] request -> HttpResponse in
             guard let self = self, let dataManager = self.dataManager else { return .internalServerError }
-            DispatchQueue.main.sync { dataManager.deleteAllProxies() }
+            // 指定された動画のプロキシだけを消す．以前は ID を見ずに全動画のプロキシを消していた．
+            // ID はファイル名の一部になるので，UUID として正しいものだけを受け付ける．
+            guard let idString = request.params[":id"], let videoID = UUID(uuidString: idString) else {
+                return .badRequest(.text("Invalid video ID"))
+            }
+            DispatchQueue.main.sync { _ = dataManager.deleteProxies(videoID: videoID.uuidString) }
             return .ok(.text("Deleted"))
         }
 
