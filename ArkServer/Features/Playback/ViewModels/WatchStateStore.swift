@@ -148,6 +148,15 @@ final class WatchStateStore: ObservableObject {
         }
     }
 
+    /// お気に入りか。**お気に入りの置き場はここ（`websync.json`）ひとつだけ**で，
+    /// 一覧・サイドバー・再生・ミュージックビデオは，すべてここへ問い合わせる。
+    func isFavorite(_ id: UUID) -> Bool { favorites[id] == true }
+
+    /// お気に入りの ID 一覧(「外した」記録は含まない)。
+    var favoriteIDs: Set<UUID> {
+        Set(favorites.compactMap { $0.value ? $0.key : nil })
+    }
+
     /// お気に入りを付け外しする。視聴位置と違って回数が少ないので、間引かず即座に反映する。
     func setFavorite(videoIDs: [UUID], isFavorite: Bool) {
         guard !videoIDs.isEmpty else { return }

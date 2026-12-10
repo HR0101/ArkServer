@@ -51,7 +51,7 @@ final class RailCountsModel: ObservableObject {
                 continue
             }
             if needsAvailable { availableIDs.insert(item.id) }
-            if item.isFavorite { favorites += 1 }
+            if watchState.isFavorite(item.id) { favorites += 1 }
             if hasProgress, item.mediaType == .video,
                watchState.resumableSeconds(for: item.id, duration: item.duration) != nil {
                 continueWatching += 1

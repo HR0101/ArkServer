@@ -12,7 +12,6 @@ struct MusicVideoSourceBrowserTests {
     _ name: String,
     duration: Double = 30,
     daysAgo: Double = 0,
-    favorite: Bool = false,
     trashed: Bool = false,
     type: MediaType = .video,
     id: UUID = UUID()
@@ -20,7 +19,7 @@ struct MusicVideoSourceBrowserTests {
     VideoItem(
       id: id, originalFilename: name, internalFilename: "", duration: duration,
       importDate: Date(timeIntervalSince1970: 1_700_000_000 - daysAgo * 86_400),
-      creationDate: nil, fileHash: "", mediaType: type, isFavorite: favorite, isInTrash: trashed
+      creationDate: nil, fileHash: "", mediaType: type, isInTrash: trashed
     )
   }
 
@@ -90,11 +89,11 @@ struct MusicVideoSourceBrowserTests {
   func videosFilterByLengthFavoritesSelectionAndQuery() {
     let short = video("short", duration: 3)
     let normal = video("Beach day", duration: 20)
-    let favorite = video("Party", duration: 40, favorite: true)
+    let favorite = video("Party", duration: 40)
     let all = [short, normal, favorite]
 
     func ids(minimum: Double = 1, favoritesOnly: Bool = false, only: Set<UUID>? = nil, query: String = "") -> [UUID] {
-      MusicVideoSourceBrowser.videos(all, order: .name, minimumLength: minimum, favoritesOnly: favoritesOnly, onlyIDs: only, query: query).map(\.id)
+      MusicVideoSourceBrowser.videos(all, order: .name, minimumLength: minimum, favoritesOnly: favoritesOnly, favoriteIDs: [favorite.id], onlyIDs: only, query: query).map(\.id)
     }
     #expect(ids().count == 3)
     #expect(Set(ids(minimum: 5)) == [normal.id, favorite.id])      // 5秒以上

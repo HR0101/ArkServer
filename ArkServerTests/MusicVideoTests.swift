@@ -878,19 +878,19 @@ struct MusicVideoSelectionTests {
   @MainActor
   private func video(
     _ id: UUID = UUID(), duration: Double = 30, type: MediaType = .video,
-    favorite: Bool = false, trashed: Bool = false
+    trashed: Bool = false
   ) -> VideoItem {
     VideoItem(
       id: id, originalFilename: "\(id.uuidString).mp4", internalFilename: "", duration: duration,
       importDate: Date(), creationDate: nil, fileHash: "", mediaType: type,
-      isFavorite: favorite, isInTrash: trashed
+      isInTrash: trashed
     )
   }
 
   @Test @MainActor
   func combinesAlbumsIndividualVideosAndFavoritesWithoutDuplicates() {
     let (a, b, c, d, e, f) = (UUID(), UUID(), UUID(), UUID(), UUID(), UUID())
-    let videos = [video(a), video(b), video(c), video(d), video(e, favorite: true), video(f)]
+    let videos = [video(a), video(b), video(c), video(d), video(e), video(f)]
     let albums = [
       Album(id: UUID(), name: "one", videoIDs: [a, b], type: .video),
       Album(id: UUID(), name: "two", videoIDs: [b, c], type: .video),
@@ -901,7 +901,8 @@ struct MusicVideoSelectionTests {
       videos: videos, albums: albums,
       selectedAlbumIDs: [albums[0].id, albums[1].id],
       selectedVideoIDs: [d],
-      includeFavorites: true
+      includeFavorites: true,
+      favoriteIDs: [e]
     )
 
     // ライブラリの並び順のまま、重複なし。選ばれていない f は入らない。
@@ -926,13 +927,14 @@ struct MusicVideoSelectionTests {
   @Test @MainActor
   func favoritesOnlyCountWhenTheToggleIsOn() {
     let favorite = UUID()
-    let videos = [video(favorite, favorite: true), video()]
+    let videos = [video(favorite), video()]
 
     let off = MusicVideoSourceSelection.candidateIDs(
       videos: videos, albums: [], selectedAlbumIDs: [], selectedVideoIDs: [], includeFavorites: false
     )
     let on = MusicVideoSourceSelection.candidateIDs(
-      videos: videos, albums: [], selectedAlbumIDs: [], selectedVideoIDs: [], includeFavorites: true
+      videos: videos, albums: [], selectedAlbumIDs: [], selectedVideoIDs: [], includeFavorites: true,
+      favoriteIDs: [favorite]
     )
 
     #expect(off.isEmpty)

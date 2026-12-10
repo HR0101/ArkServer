@@ -339,7 +339,8 @@ final class MusicVideoViewModel: ObservableObject {
       albums: dataManager.albums,
       selectedAlbumIDs: selectedAlbumIDs,
       selectedVideoIDs: selectedVideoIDs,
-      includeFavorites: includeFavorites
+      includeFavorites: includeFavorites,
+      favoriteIDs: dataManager.favoriteIDs
     ).count
   }
 
@@ -911,7 +912,8 @@ final class MusicVideoViewModel: ObservableObject {
       albums: dataManager.albums,
       selectedAlbumIDs: selectedAlbumIDs,
       selectedVideoIDs: selectedVideoIDs,
-      includeFavorites: includeFavorites
+      includeFavorites: includeFavorites,
+      favoriteIDs: dataManager.favoriteIDs
     )
     let wanted = Set(ids).subtracting(excludedVideoIDs)
     var sources: [ClipPoolSource] = []
