@@ -9,10 +9,15 @@ enum PlayerThumbnailGenerator {
 
     /// 指定された時間からサムネイルを生成する。真っ黒なフレームの場合は少し先で再試行する。
     static func generateLiveThumbnail(for asset: AVAsset, at time: CMTime) async -> CGImage? {
+        let duration = (try? await asset.load(.duration).seconds) ?? 0
         let generator = AVAssetImageGenerator(asset: asset)
-        generator.appliesPreferredTrackTransform = true
-        generator.requestedTimeToleranceBefore = .zero
-        generator.requestedTimeToleranceAfter = .zero
+        VideoThumbnailExtractionPolicy.configure(
+            generator,
+            purpose: .timedPreview,
+            duration: duration,
+            targetSize: CGSize(width: 640, height: 640),
+            isOriginal: true
+        )
 
         let maxAttempts = 5
         let retryTimeOffset: Double = 2.0

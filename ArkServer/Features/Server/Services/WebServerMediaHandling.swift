@@ -235,12 +235,17 @@ extension ServerViewModel {
 
     private func generateVideoThumbnail(url: URL, targetSize: CGSize, compression: Double, isOriginal: Bool, requestedTime: Double?) async -> Data? {
         let asset = AVURLAsset(url: url)
-        let generator = AVAssetImageGenerator(asset: asset)
-        generator.appliesPreferredTrackTransform = true
-        generator.requestedTimeToleranceBefore = .zero
-        generator.requestedTimeToleranceAfter = .zero
-
         let duration = (try? await asset.load(.duration).seconds) ?? 0
+        let purpose: VideoThumbnailPurpose = requestedTime != nil ? .timedPreview : .listThumbnail
+
+        let generator = AVAssetImageGenerator(asset: asset)
+        VideoThumbnailExtractionPolicy.configure(
+            generator,
+            purpose: purpose,
+            duration: duration,
+            targetSize: targetSize,
+            isOriginal: isOriginal
+        )
 
         var bestCGImage: CGImage? = nil
         var fallbackImage: CGImage? = nil
