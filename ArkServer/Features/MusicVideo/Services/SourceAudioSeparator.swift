@@ -20,6 +20,20 @@ nonisolated enum SourceAudioSeparatorError: LocalizedError {
   }
 }
 
+/// 素材音声の成分分離に失敗したときの扱い。
+nonisolated enum SourceAudioSeparationFailurePolicy: String, Codable, CaseIterable, Hashable, Sendable {
+  /// 失敗時はエラーを上位へ返し、無音化を隠さない。
+  case fail
+  /// 失敗したカットは元の素材音声へフォールバックし、警告情報として返す。
+  case fallbackToOriginal
+}
+
+/// 素材音声の成分分離で発生した失敗の記録。
+nonisolated struct SourceAudioSeparationFailure: Equatable, Sendable {
+  let sourceURL: URL
+  let reason: String
+}
+
 /// 素材動画の音のうち、使う範囲から、選んだ成分（音楽・声・効果音）だけを残した音声ファイルを作る。
 ///
 /// 声・音楽・効果音に分ける処理は `VoiceSeparationKit` が行う。ここでは素材から音を読み出し、
@@ -155,6 +169,9 @@ nonisolated struct SourceAudioSeparator: Sendable {
     )
     guard reader.startReading() else {
       throw SourceAudioSeparatorError.cannotRead(reader.error?.localizedDescription ?? "読み出しを始められません．")
+    }
+    defer {
+      if reader.status == .reading { reader.cancelReading() }
     }
 
     guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Self.sampleRate, channels: 2, interleaved: false) else {

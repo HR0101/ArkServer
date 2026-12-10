@@ -2,7 +2,117 @@
 
 import AVFoundation
 import CoreGraphics
+import CoreVideo
 import Foundation
+import VideoToolbox
+
+/// 映像の色空間・ダイナミックレンジ種別。
+nonisolated enum MusicVideoColorSpace: String, Codable, Equatable, Hashable, Sendable {
+  case sdrRec709
+  case sdrDisplayP3
+  case hdrHLG
+  case hdrPQ
+
+  var isHDR: Bool {
+    self == .hdrHLG || self == .hdrPQ
+  }
+
+  var colorPrimaries: String {
+    switch self {
+    case .sdrRec709: return AVVideoColorPrimaries_ITU_R_709_2
+    case .sdrDisplayP3: return AVVideoColorPrimaries_P3_D65
+    case .hdrHLG, .hdrPQ: return AVVideoColorPrimaries_ITU_R_2020
+    }
+  }
+
+  var transferFunction: String {
+    switch self {
+    case .sdrRec709, .sdrDisplayP3: return AVVideoTransferFunction_ITU_R_709_2
+    case .hdrHLG: return AVVideoTransferFunction_ITU_R_2100_HLG
+    case .hdrPQ: return AVVideoTransferFunction_SMPTE_ST_2084_PQ
+    }
+  }
+
+  var yCbCrMatrix: String {
+    switch self {
+    case .sdrRec709, .sdrDisplayP3: return AVVideoYCbCrMatrix_ITU_R_709_2
+    case .hdrHLG, .hdrPQ: return AVVideoYCbCrMatrix_ITU_R_2020
+    }
+  }
+
+  var avVideoColorProperties: [String: String] {
+    [
+      AVVideoColorPrimariesKey: colorPrimaries,
+      AVVideoTransferFunctionKey: transferFunction,
+      AVVideoYCbCrMatrixKey: yCbCrMatrix
+    ]
+  }
+
+  static func detect(
+    primaries: String?,
+    transferFunction: String?,
+    isHDRCharacteristic: Bool
+  ) -> MusicVideoColorSpace {
+    if transferFunction == AVVideoTransferFunction_ITU_R_2100_HLG || transferFunction == "ITU_R_2100_HLG" {
+      return .hdrHLG
+    }
+    if transferFunction == AVVideoTransferFunction_SMPTE_ST_2084_PQ || transferFunction == "SMPTE_ST_2084_PQ" {
+      return .hdrPQ
+    }
+    if isHDRCharacteristic {
+      return .hdrHLG
+    }
+    if primaries == AVVideoColorPrimaries_P3_D65 || primaries == "P3_D65" {
+      return .sdrDisplayP3
+    }
+    return .sdrRec709
+  }
+
+  static func detect(from track: AVAssetTrack) async -> MusicVideoColorSpace {
+    let isHDRCharacteristic = track.hasMediaCharacteristic(.containsHDRVideo)
+    let descriptions = (try? await track.load(.formatDescriptions)) ?? []
+    var primaries: String?
+    var transferFunction: String?
+    for description in descriptions {
+      if primaries == nil {
+        primaries = CMFormatDescriptionGetExtension(
+          description,
+          extensionKey: kCMFormatDescriptionExtension_ColorPrimaries
+        ) as? String
+      }
+      if transferFunction == nil {
+        transferFunction = CMFormatDescriptionGetExtension(
+          description,
+          extensionKey: kCMFormatDescriptionExtension_TransferFunction
+        ) as? String
+      }
+    }
+    return detect(
+      primaries: primaries,
+      transferFunction: transferFunction,
+      isHDRCharacteristic: isHDRCharacteristic
+    )
+  }
+
+  static func resolve(sources: [MusicVideoColorSpace]) -> MusicVideoColorSpace {
+    if sources.contains(.hdrHLG) { return .hdrHLG }
+    if sources.contains(.hdrPQ) { return .hdrPQ }
+    if sources.contains(.sdrDisplayP3) { return .sdrDisplayP3 }
+    return .sdrRec709
+  }
+
+  static func resolveExportColorSpace(
+    source: MusicVideoColorSpace,
+    codec: MusicVideoExportCodec
+  ) -> MusicVideoColorSpace {
+    switch codec {
+    case .hevc10Bit:
+      return source
+    case .h264:
+      return .sdrRec709
+    }
+  }
+}
 
 /// 完成映像の画面サイズとフレームレート。
 nonisolated struct MusicVideoRenderSettings: Equatable, Sendable {
@@ -27,6 +137,7 @@ nonisolated enum MusicVideoComposerError: LocalizedError {
   case cannotCreateExporter
   case exportFailed(String)
   case invalidOutput(String)
+  case audioSeparationFailed(count: Int, reason: String)
 
   var errorDescription: String? {
     switch self {
@@ -46,6 +157,8 @@ nonisolated enum MusicVideoComposerError: LocalizedError {
       return "書き出しに失敗しました．\(reason)"
     case .invalidOutput(let reason):
       return "書き出した動画が正しくありません．\(reason)"
+    case .audioSeparationFailed(let count, let reason):
+      return "素材の音声分離に\(count)件失敗しました．（\(reason)）"
     }
   }
 }
@@ -60,6 +173,10 @@ nonisolated struct MusicVideoComposition: @unchecked Sendable {
   let duration: Double
   /// 画面サイズとフレームレート。書き出しのビットレートの計算にも使う。
   let render: MusicVideoRenderSettings
+  /// 合成前の素材から判定した色空間・HDR 種別。
+  var sourceColorSpace: MusicVideoColorSpace = .sdrRec709
+  /// フォールバックで元音声へ戻した際の音声分離失敗一覧。
+  var audioSeparationFailures: [SourceAudioSeparationFailure] = []
 
   func makePlayerItem() -> AVPlayerItem {
     let item = AVPlayerItem(asset: composition)
@@ -92,7 +209,8 @@ nonisolated struct MusicVideoComposer: Sendable {
     render: MusicVideoRenderSettings,
     look: MusicVideoLookTuning = MusicVideoLookTuning(),
     audioStart: Double = 0,
-    audioSeparator: SourceAudioSeparator = .standard
+    audioSeparator: SourceAudioSeparator = .standard,
+    separationFailurePolicy: SourceAudioSeparationFailurePolicy = .fail
   ) async throws -> MusicVideoComposition {
     guard !plan.cuts.isEmpty else { throw MusicVideoComposerError.emptyPlan }
 
@@ -118,15 +236,17 @@ nonisolated struct MusicVideoComposer: Sendable {
     ) {
       audioParameters.append(musicParameters)
     }
-    if let sourceParameters = try await addSourceAudio(
+    let sourceAudioResult = try await addSourceAudio(
       plan: plan,
       sourceURLs: sourceURLs,
       volume: look.sourceAudio.volume,
       fade: fade,
       parts: look.sourceParts,
       audioSeparator: audioSeparator,
+      separationFailurePolicy: separationFailurePolicy,
       into: composition
-    ) {
+    )
+    if let sourceParameters = sourceAudioResult.parameters {
       audioParameters.append(sourceParameters)
     }
     var audioMix: AVAudioMix?
@@ -150,17 +270,19 @@ nonisolated struct MusicVideoComposer: Sendable {
     )
     videoComposition.renderSize = render.size
     videoComposition.frameDuration = CMTime(value: 1, timescale: CMTimeScale(render.framesPerSecond))
-    // 色の扱いを BT.709 に固定する(書き出し側の指定と揃えて、色味が変わらないようにする)。
-    videoComposition.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
-    videoComposition.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
-    videoComposition.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
+    videoComposition.colorPrimaries = placement.colorSpace.colorPrimaries
+    videoComposition.colorTransferFunction = placement.colorSpace.transferFunction
+    videoComposition.colorYCbCrMatrix = placement.colorSpace.yCbCrMatrix
+    videoComposition.perFrameHDRDisplayMetadataPolicy = placement.colorSpace.isHDR ? .propagate : .generate
 
     return MusicVideoComposition(
       composition: composition,
       videoComposition: videoComposition,
       audioMix: audioMix,
       duration: composition.duration.seconds,
-      render: render
+      render: render,
+      sourceColorSpace: placement.colorSpace,
+      audioSeparationFailures: sourceAudioResult.failures
     )
   }
 
@@ -173,6 +295,7 @@ nonisolated struct MusicVideoComposer: Sendable {
     let timeRange: CMTimeRange
     let naturalSize: CGSize
     let preferredTransform: CGAffineTransform
+    let colorSpace: MusicVideoColorSpace
   }
 
   /// 映像の1つの層。どのトラックを、どの変換で映すか。
@@ -195,6 +318,7 @@ nonisolated struct MusicVideoComposer: Sendable {
 
   private struct Placement {
     var segments: [Segment]
+    var colorSpace: MusicVideoColorSpace
   }
 
   // 背景色は RGB で指定する(グレースケールの色は AVFoundation に無視されて、常に黒になる)。
@@ -231,6 +355,7 @@ nonisolated struct MusicVideoComposer: Sendable {
 
     var sources: [UUID: SourceTrack] = [:]
     var placed: [(cutIndex: Int, start: CMTime, transform: CGAffineTransform)] = []
+    var usedColorSpaces: [MusicVideoColorSpace] = []
 
     for (index, cut) in plan.cuts.enumerated() {
       try Task.checkCancellation()
@@ -254,17 +379,22 @@ nonisolated struct MusicVideoComposer: Sendable {
         at: start
       )
       placed.append((index, start, Self.transform(for: source, renderSize: render.size, fit: look.fitMode)))
+      usedColorSpaces.append(source.colorSpace)
     }
 
     let videoEnd = videoTrack.timeRange.end
     guard !placed.isEmpty else { throw MusicVideoComposerError.emptyPlan }
+    let resolvedColorSpace = MusicVideoColorSpace.resolve(sources: usedColorSpaces)
 
     // そのまま切り替えるなら、全体で1つの区間にして、変換だけを時刻ごとに差し替える。
     if look.transition == .cut {
       let layer = LayerSpec(track: videoTrack, transforms: placed.map { ($0.start, $0.transform) })
-      return Placement(segments: [
-        Segment(range: CMTimeRange(start: .zero, end: videoEnd), layers: [layer], background: Self.black)
-      ])
+      return Placement(
+        segments: [
+          Segment(range: CMTimeRange(start: .zero, end: videoEnd), layers: [layer], background: Self.black)
+        ],
+        colorSpace: resolvedColorSpace
+      )
     }
 
     // フラッシュ: 各カットの頭で、白い背景から映像が 0→1 に戻る短い区間を挟む。
@@ -300,7 +430,7 @@ nonisolated struct MusicVideoComposer: Sendable {
         ))
       }
     }
-    return Placement(segments: segments)
+    return Placement(segments: segments, colorSpace: resolvedColorSpace)
   }
 
   /// 映像トラックを2本、交互に使い、切り替えの前後を重ねて消し合う(クロスフェード)。
@@ -342,10 +472,12 @@ nonisolated struct MusicVideoComposer: Sendable {
 
     var sources: [UUID: SourceTrack] = [:]
     var transforms: [CGAffineTransform] = []
+    var usedColorSpaces: [MusicVideoColorSpace] = []
     for (index, cut) in cuts.enumerated() {
       try Task.checkCancellation()
       let source = try await loadedSource(for: cut.videoID, urls: sourceURLs, cache: &sources)
       transforms.append(Self.transform(for: source, renderSize: render.size, fit: look.fitMode))
+      usedColorSpaces.append(source.colorSpace)
 
       // このカットが占める時間: 前の切り替えの半分だけ早く始まり、次の切り替えの半分だけ遅く終わる。
       let timelineStart = CMTimeSubtract(bounds[index], half(index))
@@ -391,7 +523,7 @@ nonisolated struct MusicVideoComposer: Sendable {
       ))
     }
     guard !segments.isEmpty else { throw MusicVideoComposerError.emptyPlan }
-    return Placement(segments: segments)
+    return Placement(segments: segments, colorSpace: MusicVideoColorSpace.resolve(sources: usedColorSpaces))
   }
 
   /// 切り替えが、最初・最後のフェードと重なるか。重なるときは、切り替えの効果は付けない(透明度の指定が競合するため)。
@@ -457,12 +589,14 @@ nonisolated struct MusicVideoComposer: Sendable {
       throw MusicVideoComposerError.noVideoTrack(url.lastPathComponent)
     }
     let (timeRange, naturalSize, transform) = try await track.load(.timeRange, .naturalSize, .preferredTransform)
+    let colorSpace = await MusicVideoColorSpace.detect(from: track)
     return SourceTrack(
       asset: asset,
       track: track,
       timeRange: timeRange,
       naturalSize: naturalSize,
-      preferredTransform: transform
+      preferredTransform: transform,
+      colorSpace: colorSpace
     )
   }
 
@@ -507,9 +641,33 @@ nonisolated struct MusicVideoComposer: Sendable {
     return parameters
   }
 
-  /// カットのつなぎ目の前後で、素材の音を 0 まで絞る時間(秒)。音が飛ぶ所で出る「ぷつっ」という雑音を防ぐ。
-  /// AVFoundation の音量は約 30ms より速く変えられない(これより短いと 0 まで下がりきらない)ので、その長さにする。
+  /// カットのつなぎ目の前後で、素材の音を 0 まで絞る時間の最大値(秒)。音が飛ぶ所で出る「ぷつっ」という雑音を防ぐ。
   private static let sourceAudioSeam = 0.03
+
+  /// カットのつなぎ目（境界）前後に適用するフェード時間（秒）を返す。
+  /// 60ms 以下の短尺カットでも隣り合う境界のフェードと重ならない範囲（各カット長の 45% 上限）へ適応的にクランプする。
+  static func sourceAudioSeamDurations(
+    previousDuration: Double,
+    currentDuration: Double,
+    boundaryTime: Double,
+    fade: Double,
+    totalDuration: Double,
+    maximumSeam: Double = sourceAudioSeam
+  ) -> (fadeOut: Double, fadeIn: Double) {
+    guard previousDuration > 0, currentDuration > 0, maximumSeam > 0 else {
+      return (0, 0)
+    }
+    if fade > 0, boundaryTime <= fade || boundaryTime >= totalDuration - fade {
+      return (0, 0)
+    }
+    var fadeOut = min(maximumSeam, previousDuration * 0.45)
+    var fadeIn = min(maximumSeam, currentDuration * 0.45)
+    if fade > 0 {
+      fadeOut = min(fadeOut, max(0, boundaryTime - fade))
+      fadeIn = min(fadeIn, max(0, (totalDuration - fade) - boundaryTime))
+    }
+    return (max(0, fadeOut), max(0, fadeIn))
+  }
 
   /// 各カットの素材の音を、映像と同じ位置に入れる。`volume` が 0 なら何も入れない。
   ///
@@ -523,10 +681,11 @@ nonisolated struct MusicVideoComposer: Sendable {
     fade: Double,
     parts: SourceAudioParts,
     audioSeparator: SourceAudioSeparator,
+    separationFailurePolicy: SourceAudioSeparationFailurePolicy,
     into composition: AVMutableComposition
-  ) async throws -> AVMutableAudioMixInputParameters? {
+  ) async throws -> (parameters: AVMutableAudioMixInputParameters?, failures: [SourceAudioSeparationFailure]) {
     // 音量が 0 か、残す成分が無ければ、素材の音は入れない。
-    guard volume > 0, !parts.isEmpty else { return nil }
+    guard volume > 0, !parts.isEmpty else { return (nil, []) }
     guard let audioTrack = composition.addMutableTrack(
       withMediaType: .audio,
       preferredTrackID: kCMPersistentTrackID_Invalid
@@ -557,7 +716,6 @@ nonisolated struct MusicVideoComposer: Sendable {
       return loaded
     }
 
-    let seam = Self.time(Self.sourceAudioSeam)
     let total = plan.duration
     let fadeTime = Self.time(fade)
     let parameters = AVMutableAudioMixInputParameters(track: audioTrack)
@@ -581,6 +739,7 @@ nonisolated struct MusicVideoComposer: Sendable {
       let timelineStart: CMTime
     }
     var pieces: [Piece] = []
+    var lastRampEnd = fade > 0 ? fadeTime : .zero
 
     for (index, cut) in plan.cuts.enumerated() {
       try Task.checkCancellation()
@@ -611,24 +770,44 @@ nonisolated struct MusicVideoComposer: Sendable {
         }
       }
 
-      // つなぎ目(カットの頭)の前後を一瞬だけ絞る。前後のカットが短すぎるときと、フェードの間は入れない。
+      // つなぎ目(カットの頭)の前後を適応的に絞る（60ms以下の短尺カットでも安全にフェードを掛ける）。
       guard index > 0 else { continue }
       let previousLength = plan.cuts[index - 1].duration
-      let seamSeconds = Self.sourceAudioSeam
-      guard cut.duration > seamSeconds * 2, previousLength > seamSeconds * 2 else { continue }
-      let seamStart = cut.timelineStart - seamSeconds
-      let seamEnd = cut.timelineStart + seamSeconds
-      guard fade == 0 || (seamStart >= fade && seamEnd <= total - fade) else { continue }
-      parameters.setVolumeRamp(
-        fromStartVolume: volume,
-        toEndVolume: 0,
-        timeRange: CMTimeRange(start: CMTimeSubtract(start, seam), duration: seam)
+      let seamDurations = Self.sourceAudioSeamDurations(
+        previousDuration: previousLength,
+        currentDuration: cut.duration,
+        boundaryTime: cut.timelineStart,
+        fade: fade,
+        totalDuration: total
       )
-      parameters.setVolumeRamp(
-        fromStartVolume: 0,
-        toEndVolume: volume,
-        timeRange: CMTimeRange(start: start, duration: seam)
-      )
+      let audioTimescale: CMTimeScale = 44_100
+      let fadeOutTime = CMTime(seconds: seamDurations.fadeOut, preferredTimescale: audioTimescale)
+      let fadeInTime = CMTime(seconds: seamDurations.fadeIn, preferredTimescale: audioTimescale)
+
+      let fadeOutStart = max(lastRampEnd, CMTimeSubtract(start, fadeOutTime))
+      let clampedFadeOutDuration = CMTimeSubtract(start, fadeOutStart)
+      if clampedFadeOutDuration > .zero {
+        parameters.setVolumeRamp(
+          fromStartVolume: volume,
+          toEndVolume: 0,
+          timeRange: CMTimeRange(start: fadeOutStart, duration: clampedFadeOutDuration)
+        )
+        lastRampEnd = start
+      }
+
+      if fadeInTime > .zero {
+        let fadeInStart = max(lastRampEnd, start)
+        let fadeInEnd = CMTimeAdd(start, fadeInTime)
+        let clampedFadeInDuration = CMTimeSubtract(fadeInEnd, fadeInStart)
+        if clampedFadeInDuration > .zero {
+          parameters.setVolumeRamp(
+            fromStartVolume: 0,
+            toEndVolume: volume,
+            timeRange: CMTimeRange(start: fadeInStart, duration: clampedFadeInDuration)
+          )
+          lastRampEnd = fadeInEnd
+        }
+      }
     }
 
     // 一部の成分だけを残すときは、使う範囲ごとに、その成分だけの音を作り、それを入れる。
@@ -636,33 +815,52 @@ nonisolated struct MusicVideoComposer: Sendable {
       for piece in pieces {
         try audioTrack.insertTimeRange(piece.sourceRange, of: piece.track, at: piece.timelineStart)
       }
-      return parameters
+      return (parameters, [])
     }
     audioSeparator.trimCache()
     let processed = try await separateAudio(from: pieces.map { ($0.sourceURL, $0.sourceRange) }, parts: parts, using: audioSeparator)
-    for (piece, url) in zip(pieces, processed) {
-      // 分けられなかった範囲は、選んでいない成分が混ざらないよう、無音にする。
-      guard let url else { continue }
-      let asset = AVURLAsset(url: url)
-      guard let track = try await asset.loadTracks(withMediaType: .audio).first else { continue }
-      let available = min(piece.sourceRange.duration, try await asset.load(.duration))
-      guard available > .zero else { continue }
-      try audioTrack.insertTimeRange(CMTimeRange(start: .zero, duration: available), of: track, at: piece.timelineStart)
+    var failures: [SourceAudioSeparationFailure] = []
+    for (piece, result) in zip(pieces, processed) {
+      switch result {
+      case .success(let url):
+        let asset = AVURLAsset(url: url)
+        if let track = try await asset.loadTracks(withMediaType: .audio).first {
+          let available = min(piece.sourceRange.duration, try await asset.load(.duration))
+          if available > .zero {
+            try audioTrack.insertTimeRange(CMTimeRange(start: .zero, duration: available), of: track, at: piece.timelineStart)
+            continue
+          }
+        }
+        let reason = SourceAudioSeparatorError.cannotRead("分離後の音声を読み込めませんでした．").localizedDescription
+        failures.append(SourceAudioSeparationFailure(sourceURL: piece.sourceURL, reason: reason))
+        if separationFailurePolicy == .fallbackToOriginal {
+          try audioTrack.insertTimeRange(piece.sourceRange, of: piece.track, at: piece.timelineStart)
+        }
+
+      case .failure(let error):
+        failures.append(SourceAudioSeparationFailure(sourceURL: piece.sourceURL, reason: error.localizedDescription))
+        if separationFailurePolicy == .fallbackToOriginal {
+          try audioTrack.insertTimeRange(piece.sourceRange, of: piece.track, at: piece.timelineStart)
+        }
+      }
     }
-    return parameters
+    if !failures.isEmpty, separationFailurePolicy == .fail {
+      throw MusicVideoComposerError.audioSeparationFailed(count: failures.count, reason: failures[0].reason)
+    }
+    return (parameters, failures)
   }
 
   /// 同時に分ける範囲の数。多すぎると、音の解析でメモリと CPU を使い切る。
   private static let separationConcurrency = 4
 
-  /// 各範囲から、選んだ成分だけを残したファイルを作る。失敗した範囲は nil（キャンセルのときは投げ直す）。順序は入力と同じ。
+  /// 各範囲から、選んだ成分だけを残したファイルを作る。失敗理由も `.failure` として返し、キャンセルは投げ直す。順序は入力と同じ。
   private func separateAudio(
     from ranges: [(url: URL, range: CMTimeRange)],
     parts: SourceAudioParts,
     using separator: SourceAudioSeparator
-  ) async throws -> [URL?] {
-    var results = [URL?](repeating: nil, count: ranges.count)
-    try await withThrowingTaskGroup(of: (Int, URL?).self) { group in
+  ) async throws -> [Result<URL, Error>] {
+    var results = [Result<URL, Error>?](repeating: nil, count: ranges.count)
+    try await withThrowingTaskGroup(of: (Int, Result<URL, Error>).self) { group in
       var next = 0
       func addNext() {
         guard next < ranges.count else { return }
@@ -674,21 +872,21 @@ nonisolated struct MusicVideoComposer: Sendable {
             let url = try await separator.audio(
               source: item.url, start: item.range.start.seconds, duration: item.range.duration.seconds, parts: parts
             )
-            return (index, url)
+            return (index, .success(url))
           } catch is CancellationError {
             throw CancellationError()
           } catch {
-            return (index, nil)
+            return (index, .failure(error))
           }
         }
       }
       for _ in 0..<Self.separationConcurrency { addNext() }
-      while let (index, url) = try await group.next() {
-        results[index] = url
+      while let (index, outcome) = try await group.next() {
+        results[index] = outcome
         addNext()
       }
     }
-    return results
+    return results.map { $0 ?? .failure(SourceAudioSeparatorError.cannotRead("音声分離処理が完了しませんでした．")) }
   }
 
   /// 素材を画面に収める変換。向き（回転）も反映する。
@@ -717,12 +915,46 @@ nonisolated struct MusicVideoComposer: Sendable {
 
   // MARK: - 書き出し
 
-  /// 合成した映像を mp4(H.264 + AAC)に書き出す。`progress` には 0〜1 が渡される。
-  /// 画面サイズは保ったまま、`quality` に応じた映像のビットレートで書き出す。
+  /// 進捗コールバックの非同期順序逆転を防ぎ、単調増加で直列に通知するリレー。
+  final class ExportProgressRelay: @unchecked Sendable {
+    private let continuation: AsyncStream<Double>.Continuation
+    private let consumerTask: Task<Void, Never>
+
+    init(handler: @escaping @Sendable (Double) async -> Void) {
+      let (stream, continuation) = AsyncStream<Double>.makeStream()
+      self.continuation = continuation
+      self.consumerTask = Task {
+        var highest = 0.0
+        var hasEmitted = false
+        for await raw in stream {
+          let clamped = min(1, max(0, raw))
+          guard clamped >= highest else { continue }
+          if clamped > highest || !hasEmitted {
+            highest = clamped
+            hasEmitted = true
+            await handler(clamped)
+          }
+        }
+      }
+    }
+
+    func yield(_ value: Double) {
+      continuation.yield(value)
+    }
+
+    func finish() async {
+      continuation.finish()
+      await consumerTask.value
+    }
+  }
+
+  /// 合成した映像を mp4(H.264 / HEVC 10-bit + AAC)に書き出す。`progress` には 0〜1 が単調増加で渡される。
+  /// 画面サイズ・フレームレートは保ったまま、`quality` と `codec` に応じた映像設定で書き出す。
   func export(
     _ composed: MusicVideoComposition,
     to outputURL: URL,
     quality: MusicVideoExportQuality = .high,
+    codec: MusicVideoExportCodec = .h264,
     progress: @escaping @Sendable (Double) async -> Void = { _ in }
   ) async throws {
     try? FileManager.default.removeItem(at: outputURL)
@@ -731,7 +963,7 @@ nonisolated struct MusicVideoComposer: Sendable {
       withIntermediateDirectories: true
     )
 
-    let job = try ExportJob(composed: composed, outputURL: outputURL, quality: quality)
+    let job = try ExportJob(composed: composed, outputURL: outputURL, quality: quality, codec: codec)
     do {
       try await withTaskCancellationHandler {
         try await job.run(progress: progress)
@@ -751,7 +983,7 @@ nonisolated struct MusicVideoComposer: Sendable {
     try await validateOutput(at: outputURL, expectedDuration: composed.duration)
   }
 
-  /// 読み出し(合成済みの映像と音声)と書き込み(H.264 + AAC)をつなぎ、順に流し込む。
+  /// 読み出し(合成済みの映像と音声)と書き込み(H.264 / HEVC 10-bit + AAC)をつなぎ、順に流し込む。
   private final class ExportJob: @unchecked Sendable {
     private let reader: AVAssetReader
     private let writer: AVAssetWriter
@@ -767,18 +999,38 @@ nonisolated struct MusicVideoComposer: Sendable {
     private var isCancelled = false
     private var phase: Phase = .idle
 
-    init(composed: MusicVideoComposition, outputURL: URL, quality: MusicVideoExportQuality) throws {
+    init(
+      composed: MusicVideoComposition,
+      outputURL: URL,
+      quality: MusicVideoExportQuality,
+      codec: MusicVideoExportCodec
+    ) throws {
       let render = composed.render
       duration = composed.duration
       reader = try AVAssetReader(asset: composed.composition)
 
+      let targetColorSpace = MusicVideoColorSpace.resolveExportColorSpace(
+        source: composed.sourceColorSpace,
+        codec: codec
+      )
+      let exportVideoComposition = (composed.videoComposition.mutableCopy() as? AVMutableVideoComposition)
+        ?? composed.videoComposition
+      exportVideoComposition.colorPrimaries = targetColorSpace.colorPrimaries
+      exportVideoComposition.colorTransferFunction = targetColorSpace.transferFunction
+      exportVideoComposition.colorYCbCrMatrix = targetColorSpace.yCbCrMatrix
+      exportVideoComposition.perFrameHDRDisplayMetadataPolicy = targetColorSpace.isHDR ? .propagate : .generate
+
+      let pixelFormat: OSType = (codec == .hevc10Bit || targetColorSpace.isHDR)
+        ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+        : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+
       videoOutput = AVAssetReaderVideoCompositionOutput(
         videoTracks: composed.composition.tracks(withMediaType: .video),
         videoSettings: [
-          kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+          kCVPixelBufferPixelFormatTypeKey as String: pixelFormat
         ]
       )
-      videoOutput.videoComposition = composed.videoComposition
+      videoOutput.videoComposition = exportVideoComposition
       videoOutput.alwaysCopiesSampleData = false
       guard reader.canAdd(videoOutput) else { throw MusicVideoComposerError.cannotCreateExporter }
       reader.add(videoOutput)
@@ -806,24 +1058,30 @@ nonisolated struct MusicVideoComposer: Sendable {
         audioOutput = output
       }
 
+      var compressionProperties: [String: Any] = [
+        AVVideoAverageBitRateKey: quality.videoBitRate(for: render, codec: codec),
+        AVVideoMaxKeyFrameIntervalKey: render.framesPerSecond * 2,
+        AVVideoExpectedSourceFrameRateKey: render.framesPerSecond
+      ]
+      let videoCodec: AVVideoCodecType
+      switch codec {
+      case .h264:
+        videoCodec = .h264
+        compressionProperties[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel
+      case .hevc10Bit:
+        videoCodec = .hevc
+        compressionProperties[kVTCompressionPropertyKey_ProfileLevel as String] = kVTProfileLevel_HEVC_Main10_AutoLevel as String
+      }
+
       writer = try AVAssetWriter(outputURL: outputURL, fileType: .mp4)
       videoInput = AVAssetWriterInput(
         mediaType: .video,
         outputSettings: [
-          AVVideoCodecKey: AVVideoCodecType.h264,
+          AVVideoCodecKey: videoCodec,
           AVVideoWidthKey: render.width,
           AVVideoHeightKey: render.height,
-          AVVideoColorPropertiesKey: [
-            AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
-            AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
-            AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2
-          ],
-          AVVideoCompressionPropertiesKey: [
-            AVVideoAverageBitRateKey: quality.videoBitRate(for: render),
-            AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
-            AVVideoMaxKeyFrameIntervalKey: render.framesPerSecond * 2,
-            AVVideoExpectedSourceFrameRateKey: render.framesPerSecond
-          ]
+          AVVideoColorPropertiesKey: targetColorSpace.avVideoColorProperties,
+          AVVideoCompressionPropertiesKey: compressionProperties
         ]
       )
       videoInput.expectsMediaDataInRealTime = false
@@ -917,6 +1175,7 @@ nonisolated struct MusicVideoComposer: Sendable {
     ) async {
       let queue = DispatchQueue(label: "musicvideo.export.\(input.mediaType.rawValue)")
       let total = max(duration, 0.001)
+      let relay = progress.map { ExportProgressRelay(handler: $0) }
       // 書き出し側は、閉じた後も「受け取れます」と呼び出し直してくることがある。
       // そのとき、解放済みの読み出し側に触らないよう、(1)終わったら何もしない (2)呼び出しが続く間は reader を保持する。
       let reader = self.reader
@@ -939,17 +1198,18 @@ nonisolated struct MusicVideoComposer: Sendable {
                 continuation.resume()
                 return
               }
-              if let progress {
+              if let relay {
                 let fraction = min(1, max(0, CMSampleBufferGetPresentationTimeStamp(buffer).seconds / total))
                 if fraction - lastReported >= 0.01 {
                   lastReported = fraction
-                  Task { await progress(fraction) }
+                  relay.yield(fraction)
                 }
               }
             }
           }
         }
       }
+      await relay?.finish()
     }
   }
 

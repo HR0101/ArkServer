@@ -12,6 +12,7 @@ enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable {
   case export
   case updates
   case shortcuts
+  case licenses
 
   var id: String { rawValue }
 
@@ -25,6 +26,7 @@ enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable {
     case .export: return "エクスポート"
     case .updates: return "アップデート"
     case .shortcuts: return "ショートカットキー"
+    case .licenses: return "ライセンス"
     }
   }
 
@@ -38,6 +40,7 @@ enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable {
     case .export: return "square.and.arrow.up"
     case .updates: return "arrow.triangle.2.circlepath"
     case .shortcuts: return "keyboard"
+    case .licenses: return "doc.text"
     }
   }
 
@@ -53,7 +56,7 @@ enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable {
     switch self {
     case .connection, .appearance: return .general
     case .data, .protection, .performance, .export: return .library
-    case .updates, .shortcuts: return .app
+    case .updates, .shortcuts, .licenses: return .app
     }
   }
 

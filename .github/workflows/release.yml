@@ -119,8 +119,7 @@ jobs:
           PY
       # テストは並列にしない。並列のままだと約 90 件が同時に動き、手元でも再生まわりのテストが不安定になる。
       # CI の仮想環境では固まって打ち切られていた(並列を止めると同時に動くのは最大 3 件)。
-      # 仮想環境では 3 本以上の動画の同時復号(ClipPoolBuilder)や AVPlayer 再生を伴うテストが固まるほか、
-      # ヘッドレス環境では /usr/bin/say の音声ユニットが無音になるため、該当テストを CI から除外する。
+      # 画面のない仮想環境では全画面ウィンドウ操作テストのみ TEST_RUNNER_CI=true で飛ばし、
       # 万一固まっても、ジョブ全体の時間切れを待たずに、このステップを 20 分で止める。
       - name: Test
         timeout-minutes: 20
@@ -132,10 +131,15 @@ jobs:
             -destination 'platform=macOS' -only-testing:ArkServerTests \
             -derivedDataPath "$RUNNER_TEMP/ArkServerDerivedData" \
             -parallel-testing-enabled NO \
-            '-skip-testing:ArkServerTests/MusicVideoPipelineTests/exportedFramesMatchThePlannedSourcePositions()' \
-            '-skip-testing:ArkServerTests/MusicVideoLookCompositionTests/choosingPartsKeepsOnlyTheSelectedSounds()' \
-            '-skip-testing:ArkServerTests/MusicVideoTuningViewModelTests' \
             CODE_SIGNING_ALLOWED=NO
+      # テストが使った Debug のビルド成果物は，以降の工程で使わない。残しておくと，
+      # 後ろの universal ビルドと DMG の作成でランナーのディスクが足りなくなる(No space left on device)。
+      - name: Free disk space used by tests
+        if: always()
+        run: |
+          echo "--- 掃除の前"; df -h / "$RUNNER_TEMP" | cat
+          rm -rf "$RUNNER_TEMP/ArkServerDerivedData"
+          echo "--- 掃除の後"; df -h / "$RUNNER_TEMP" | cat
       - name: Build universal release
         run: >-
           xcodebuild build -project ArkServer.xcodeproj -scheme ArkServer
@@ -144,6 +148,14 @@ jobs:
           ARCHS='arm64 x86_64' ONLY_ACTIVE_ARCH=NO
           MARKETING_VERSION="$APP_VERSION" CURRENT_PROJECT_VERSION="$APP_BUILD"
           CODE_SIGNING_ALLOWED=NO
+      # DMG に入れるのは ArkServer.app だけ。中間生成物は，パッケージの前に消してディスクを空ける。
+      - name: Free disk space before packaging
+        run: |
+          REL="$RUNNER_TEMP/ArkServerRelease"
+          echo "--- 掃除の前"; df -h / "$RUNNER_TEMP" | cat
+          rm -rf "$REL/Build/Intermediates.noindex" "$REL/ModuleCache.noindex" "$REL/SourcePackages" "$REL/Index.noindex" "$REL/Logs"
+          echo "--- 掃除の後"; df -h / "$RUNNER_TEMP" | cat
+          du -sh "$REL/Build/Products/Release/ArkServer.app"
       - name: Import Developer ID certificate
         if: env.SIGNING_ENABLED == 'true'
         env:

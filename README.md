@@ -113,6 +113,7 @@ flowchart LR
 | [差分切り替え再生](docs/variant-playback.md) | 似た動画の探し方，位置合わせ，見比べて消す削除モード |
 | [チャンネル・巡回・シーン抽出](docs/scene-tools.md) | 気分ミックス，プレビュー巡回，動画解析とシーンの書き出し |
 | [HTTP API](docs/api.md) | クライアントが使う API の抜粋 |
+| [リモートアクセス](docs/remote-access.md) | ポート開放不要の Tailscale / Cloudflare Tunnel 連携手順と Host / Origin 設定 |
 | [開発者向け情報](docs/development.md) | 動作環境，ビルド，データの保存場所，ソース構成 |
 | [更新履歴](docs/CHANGELOG.md) | 大きな更新の記録 |
 | [アップデート配信ルール](RELEASING.md) | リリース担当者向けの手順，タグとバージョン番号のルール |
@@ -131,4 +132,5 @@ Xcode で `ArkServer.xcodeproj` を開き，ターゲット `ArkServer` を実�
 
 ## ライセンス / クレジット
 
-個人プロジェクト。HTTP サーバーに [Swifter](https://github.com/httpswift/swifter) を利用しています。
+- **ArkServer**: [MIT License](LICENSE)（Copyright (c) 2024-2026 HR0101）
+- **サードパーティライセンス**: HTTP サーバーに [Swifter](https://github.com/httpswift/swifter)（BSD-3-Clause）を利用しています．ライセンス全文は [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) およびアプリ内「設定 ＞ ライセンス」に収録しています．

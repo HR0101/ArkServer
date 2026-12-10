@@ -42,6 +42,14 @@ public struct VoiceSeparationConfiguration: Equatable, Sendable {
   public var musicStationarySeconds = 0.8
   /// 声を取り除く強さ（0...1）。1 で、見つけた声をできるだけ取り除く。
   public var removalStrength: Float = 1.0
+  /// 2チャンネルステレオ時に Mid/Side 分離を使い、サイドに定位した効果音・BGM を保護するか。
+  public var usesMidSideStereo: Bool = true
+  /// 2D HPSS により、声と重なる打撃音・突発的効果音をどれだけ保護するか（0...1）。
+  public var percussiveProtectionStrength: Float = 0.85
+  /// HPSS（声分離ステージ）の周波数方向半窓（ビン数）。倍音1本より広く取り、広帯域の衝撃音を検出する。
+  public var hpssFrequencyWindowBins: Int = 12
+  /// HPSS（声分離ステージ）の時間方向半窓（フレーム数）。ピッチの揺れを含む声を調和音側に保つため短めにする。
+  public var hpssTimeWindowFrames: Int = 4
 
   public init() {}
 }

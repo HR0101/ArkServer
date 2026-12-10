@@ -1,3 +1,6 @@
+#if canImport(Accelerate)
+import Accelerate
+#endif
 import Foundation
 
 /// 複数チャンネルの音声。サンプルは 32bit 浮動小数点（ふつう -1...1）で、チャンネルごとに配列を持つ。
@@ -19,13 +22,108 @@ public struct AudioSignal: Equatable, Sendable {
   public func monoMix() -> [Float] {
     guard let first = channels.first else { return [] }
     guard channels.count > 1 else { return first }
-    var mix = [Float](repeating: 0, count: first.count)
+    let count = first.count
+    var mix = [Float](repeating: 0, count: count)
+    guard count > 0 else { return mix }
+
+    #if canImport(Accelerate)
+    let n = vDSP_Length(count)
     for channel in channels {
-      for index in 0..<mix.count { mix[index] += channel[index] }
+      channel.withUnsafeBufferPointer { ch in
+        mix.withUnsafeMutableBufferPointer { out in
+          guard let chPtr = ch.baseAddress, let outPtr = out.baseAddress else { return }
+          vDSP_vadd(outPtr, 1, chPtr, 1, outPtr, 1, n)
+        }
+      }
+    }
+    var scale = 1.0 / Float(channels.count)
+    mix.withUnsafeMutableBufferPointer { out in
+      guard let outPtr = out.baseAddress else { return }
+      vDSP_vsmul(outPtr, 1, &scale, outPtr, 1, n)
+    }
+    #else
+    for channel in channels {
+      for index in 0..<count { mix[index] += channel[index] }
     }
     let scale = 1 / Float(channels.count)
-    for index in 0..<mix.count { mix[index] *= scale }
+    for index in 0..<count { mix[index] *= scale }
+    #endif
     return mix
+  }
+
+  // MARK: - ベクトル演算ヘルパー
+
+  static func add(_ a: [Float], _ b: [Float]) -> [Float] {
+    let count = min(a.count, b.count)
+    var out = [Float](repeating: 0, count: count)
+    guard count > 0 else { return out }
+    #if canImport(Accelerate)
+    a.withUnsafeBufferPointer { aPtr in
+      b.withUnsafeBufferPointer { bPtr in
+        out.withUnsafeMutableBufferPointer { outPtr in
+          vDSP_vadd(aPtr.baseAddress!, 1, bPtr.baseAddress!, 1, outPtr.baseAddress!, 1, vDSP_Length(count))
+        }
+      }
+    }
+    #else
+    for i in 0..<count { out[i] = a[i] + b[i] }
+    #endif
+    return out
+  }
+
+  /// `a - b` を計算する。
+  static func subtract(_ a: [Float], _ b: [Float]) -> [Float] {
+    let count = min(a.count, b.count)
+    var out = [Float](repeating: 0, count: count)
+    guard count > 0 else { return out }
+    #if canImport(Accelerate)
+    // 注意: vDSP_vsub(B, 1, A, 1, C, 1, N) は A - B を計算する（第2ベクタ - 第1ベクタ）。
+    b.withUnsafeBufferPointer { bPtr in
+      a.withUnsafeBufferPointer { aPtr in
+        out.withUnsafeMutableBufferPointer { outPtr in
+          vDSP_vsub(bPtr.baseAddress!, 1, aPtr.baseAddress!, 1, outPtr.baseAddress!, 1, vDSP_Length(count))
+        }
+      }
+    }
+    #else
+    for i in 0..<count { out[i] = a[i] - b[i] }
+    #endif
+    return out
+  }
+
+  static func scale(_ a: [Float], by factor: Float) -> [Float] {
+    guard !a.isEmpty else { return [] }
+    var out = [Float](repeating: 0, count: a.count)
+    #if canImport(Accelerate)
+    var f = factor
+    a.withUnsafeBufferPointer { aPtr in
+      out.withUnsafeMutableBufferPointer { outPtr in
+        vDSP_vsmul(aPtr.baseAddress!, 1, &f, outPtr.baseAddress!, 1, vDSP_Length(a.count))
+      }
+    }
+    #else
+    for i in 0..<a.count { out[i] = a[i] * factor }
+    #endif
+    return out
+  }
+
+  static func logFloor(_ values: [Float], floor floorLevel: Float) -> [Float] {
+    let count = values.count
+    var out = [Float](repeating: 0, count: count)
+    guard count > 0 else { return out }
+    #if canImport(Accelerate)
+    var offset = floorLevel
+    var n = Int32(count)
+    values.withUnsafeBufferPointer { vPtr in
+      out.withUnsafeMutableBufferPointer { outPtr in
+        vDSP_vsadd(vPtr.baseAddress!, 1, &offset, outPtr.baseAddress!, 1, vDSP_Length(count))
+        vvlogf(outPtr.baseAddress!, outPtr.baseAddress!, &n)
+      }
+    }
+    #else
+    for i in 0..<count { out[i] = log(values[i] + floorLevel) }
+    #endif
+    return out
   }
 }
 

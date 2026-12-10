@@ -2,45 +2,109 @@
 
 [← README に戻る](../README.md)
 
-iPhone アプリやブラウザ UI が使っている HTTP API の抜粋です．
+iPhone アプリやブラウザ UI が使っている HTTP API の一覧です．
 
 ## 目次
 
-- [HTTP API（抜粋）](#http-api抜粋)
+- [認証ポリシー](#認証ポリシー)
+- [HTTP API 一覧](#http-api-一覧)
+  - [Web UI・ログイン（PIN 不要）](#web-uiログインpin-不要)
+  - [ライブラリ閲覧・メディア配信](#ライブラリ閲覧メディア配信)
+  - [ライブラリ操作・削除](#ライブラリ操作削除)
+  - [視聴状態同期](#視聴状態同期)
+  - [Mac リモコン再生](#mac-リモコン再生)
+  - [サーバー制御](#サーバー制御)
 - [認証とセキュリティ](#認証とセキュリティ)
 
-## HTTP API（抜粋）
+## 認証ポリシー
 
-すべて PIN 認証が有効なときは認可が必要です（`/` とサムネイルの一部を除く）。
+PIN 認証が有効なときは，**次の 4 ルートを除く全エンドポイント**で認可（`X-Auth-PIN` ヘッダまたは `pin` Cookie）が必要です：
+
+- `GET /`（ブラウザ用 Web UI のログイン画面／本体）
+- `GET /manifest.webmanifest`
+- `GET /pwa-icon.png`
+- `POST /login`（フォーム送信された `X-Auth-PIN` を検証し，認証 Cookie を発行するルート）
+
+> `GET /thumbnail/:id` と `GET /video/:id` も **PIN 認証の対象** です（免除されません）．ヘッダを付けられない `<img>` / `<video>` タグ向けに限り，`?pin=` クエリでの PIN 指定を追加で許可しています．
+
+---
+
+## HTTP API 一覧
+
+### Web UI・ログイン（PIN 不要）
 
 | メソッド | パス | 説明 |
 |---|---|---|
-| GET | `/` | ブラウザ用 Web UI |
+| GET | `/` | ブラウザ用 Web UI（HTML） |
+| GET | `/manifest.webmanifest` | PWA マニフェスト（JSON） |
+| GET | `/pwa-icon.png` | PWA アプリアイコン（PNG） |
+| POST | `/login` | Web UI ログイン．`X-Auth-PIN` ヘッダを検証し，正しければ `HttpOnly; SameSite=Strict` の Cookie（`pin`）を発行 |
+
+### ライブラリ閲覧・メディア配信
+
+| メソッド | パス | 説明 |
+|---|---|---|
 | GET | `/albums` | アルバム一覧（JSON） |
 | GET | `/albums/:id/videos` | アルバム内のメディア一覧（JSON） |
-| GET | `/video/:id?q=original\|1080p` | 動画ストリーム（プロキシがあれば配信、無ければオリジナル） |
-| GET | `/video/:id/prepare?q=1080p` | 1080p プロキシをオンデマンド生成し、進捗を返す（`{state, progress}`） |
-| DELETE | `/video/:id/proxy` | オンデマンドプロキシを全削除（視聴終了時のクリーンアップ）。削除系の認可（下記） |
-| GET | `/thumbnail/:id` | サムネイル（JPEG）。`?time=秒` で動画の指定位置（1 秒単位に丸め，動画の長さまで） |
-| POST | `/login` | Web UI のログイン。ヘッダ `X-Auth-PIN` が正しければ `HttpOnly` の認証 Cookie を発行 |
-| GET | `/server/status` | 稼働時間（JSON） |
-| POST | `/server/shutdown` | サーバーを完全終了 |
-| POST | `/albums/create` | アルバム作成 |
-| DELETE | `/albums/:id` | アルバム削除 |
-| POST | `/move` | 動画をアルバム間で移動 |
-| POST | `/deleteVideos` | 動画削除（ゴミ箱へ移動）。削除系の認可（下記） |
+| GET | `/albums/:id/variants` | アルバム内の差分動画グループ一覧（JSON．`?tolerance=`, `?distance=`, `?title=` 指定可） |
+| GET | `/trash` | ゴミ箱内のメディア一覧（JSON） |
+| GET | `/video/:id` | 動画・画像ストリーム配信（Range 対応・`?q=original\|1080p`・`?pin=` 可．プロキシがあれば優先） |
+| GET | `/video/:id/prepare` | 1080p プロキシのオンデマンド生成と進捗取得（`?q=1080p`・JSON `{state, progress}`） |
+| GET | `/thumbnail/:id` | サムネイル JPEG（`?time=秒` で 1 秒単位丸め・`?original=true`・`?max=400..3000`・`?pin=` 可） |
+
+### ライブラリ操作・削除
+
+| メソッド | パス | 認可 | 説明 |
+|---|---|---|---|
+| POST | `/albums/create` | 通常保護 | アルバム作成 |
+| POST | `/albums/:id/rename` | 通常保護 | アルバム名変更 |
+| DELETE | `/albums/:id` | **削除系保護** | アルバム削除 |
+| POST | `/albums/delete` | **削除系保護** | アルバム削除（POST 版） |
+| POST | `/move` | 通常保護 | メディアのアルバム間移動 |
+| POST | `/upload` | 通常保護 | メディアアップロード（上限は `/server/status` の `maxUploadBytes`） |
+| POST | `/deleteVideos` | **削除系保護** | 選択メディアをアプリ内ゴミ箱へ移動 |
+| POST | `/deleteVideosCompletely` | **削除系保護** | 選択メディアを完全削除 |
+| POST | `/moveVideosToSystemTrash` | **削除系保護** | 選択メディアを macOS ゴミ箱へ移動 |
+| POST | `/trash/restore` | 通常保護 | ゴミ箱からメディアを復元 |
+| DELETE | `/trash` | **削除系保護** | ゴミ箱を空にする |
+| DELETE | `/video/:id/proxy` | **削除系保護** | 指定した動画のオンデマンドプロキシの削除（視聴終了時のクリーンアップ．ほかの動画のプロキシには触れない） |
+
+### 視聴状態同期
+
+| メソッド | パス | 説明 |
+|---|---|---|
+| GET | `/sync` | 視聴位置・再生履歴・お気に入り等の同期状態を取得（JSON） |
+| PUT | `/sync` | 同期状態の保存・更新（JSON） |
+| POST | `/sync` | 同期状態の保存・更新（`PUT /sync` と同等．`navigator.sendBeacon` 等向け） |
+
+### Mac リモコン再生
+
+| メソッド | パス | 説明 |
+|---|---|---|
+| GET | `/remote/playback` | Mac 上の現在再生セッション状態を取得（JSON） |
+| POST | `/remote/playback/open` | Mac 側プレイヤーで指定メディアを再生開始（JSON `{videoID, albumID?}`） |
+| POST | `/remote/playback/command` | 再生・一時停止・シーク・音量・前/次などの操作コマンドを送信し更新後の状態を返す |
+
+### サーバー制御
+
+| メソッド | パス | 認可 | 説明 |
+|---|---|---|---|
+| GET | `/server/status` | 通常保護 | 稼働時間（`uptime`）やアップロード上限（`maxUploadBytes`）を取得（JSON） |
+| POST | `/server/shutdown` | **削除系保護** | HTTP サーバーを完全終了 |
+
+---
 
 ## 認証とセキュリティ
 
-- **PIN の渡し方**：ヘッダ `X-Auth-PIN` を基本とします。Web UI は `POST /login` で発行される Cookie `pin`（`HttpOnly; SameSite=Strict`）を使います。
-- **`?pin=` クエリ**：ヘッダを付けられない画像・動画の取得に限り，`GET /thumbnail/:id` と `GET /video/:id` でだけ受け付けます。その他の API では無効です（URL は履歴やログに残りうるため）。
-- **削除系の認可**：`/server/shutdown`，`DELETE /albums/:id`，`POST /albums/delete`，`/deleteVideos`，`/deleteVideosCompletely`，`/moveVideosToSystemTrash`，`DELETE /trash`，`DELETE /video/:id/proxy` は，PIN 認証がオフでも，設定「削除時のみ PIN」がオンなら PIN を求めます。
-- **Host の検証（DNS Rebinding 対策）**：Host ヘッダが IP アドレス，`localhost`，ドットを含まない名前，`*.local`，この Mac のホスト名のいずれかでないと `403` を返します。独自ドメインや Tailscale の名前で接続する場合は，ターミナルで次のように許可する名前を足します（カンマ区切り，アプリを起動し直すと有効）。
+- **PIN の渡し方**：ヘッダ `X-Auth-PIN` を基本とします．Web UI は `POST /login` で発行される Cookie `pin`（`HttpOnly; SameSite=Strict`）を使います．
+- **`?pin=` クエリ**：ヘッダを付けられない画像・動画の取得に限り，`GET /thumbnail/:id` と `GET /video/:id` でだけ受け付けます．その他の API では無効です（URL は履歴やログに残りうるため）．
+- **削除系の認可（`protectedDestructive`）**：`POST /server/shutdown`，`DELETE /albums/:id`，`POST /albums/delete`，`POST /deleteVideos`，`POST /deleteVideosCompletely`，`POST /moveVideosToSystemTrash`，`DELETE /trash`，`DELETE /video/:id/proxy` は，PIN 認証がオフでも，設定「認証オフでも削除操作にはPINを要求」がオンなら PIN を求めます．
+- **Host の検証（DNS Rebinding 対策）**：`Host` ヘッダが IP アドレス，`localhost`，ドットを含まない名前，`*.local`，この Mac のホスト名のいずれかでないと `403`（`forbidden_host`）を返します．Tailscale（MagicDNS）や Cloudflare Tunnel などの独自ホスト名で接続する場合は，Mac アプリの「設定 ＞ サーバー保護 ＞ リモートアクセス」から追加するか，ターミナルで次のように登録します（カンマ区切り・設定後はサーバー再起動が必要）．詳しくは[リモートアクセスガイド](remote-access.md)を参照してください．
 
   ```bash
   defaults write hr.AllServerForMac extraAllowedHostNames "ark.example.net,mac.tailnet.ts.net"
   ```
 
-- **Origin の検証（CSRF 対策）**：ブラウザが `Origin` を付けたリクエストは，Host と同じオリジンのものだけ通します。アプリ（Origin なし）には影響しません。
-- **セキュリティヘッダ**：すべての応答に `Content-Security-Policy`，`X-Content-Type-Options: nosniff`，`X-Frame-Options: DENY`，`Referrer-Policy: no-referrer` を付けます。
-- **総当たり対策**：IP ごとに失敗を数えて指数的にロックします。記録は最大 1,024 件で，最後の失敗から 1 時間たつと忘れます。
+- **Origin の検証（CSRF 対策）**：ブラウザが `Origin` を付けたリクエストは，`Host` と同じオリジンのものだけ通します（不一致時は `403` `forbidden_origin`）．アプリ（`Origin` なし）には影響しません．
+- **セキュリティヘッダ**：すべての応答に `Content-Security-Policy`，`X-Content-Type-Options: nosniff`，`X-Frame-Options: DENY`，`Referrer-Policy: no-referrer` を付けます．
+- **総当たり対策**：IP ごとに失敗を数えて指数的にロックします．記録は最大 1,024 件で，最後の失敗から 1 時間たつと忘れます．

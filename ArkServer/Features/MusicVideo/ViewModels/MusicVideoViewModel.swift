@@ -58,7 +58,15 @@ final class MusicVideoViewModel: ObservableObject {
       tuningDidChange(.composition, title: "画面サイズ")
     }
   }
+  @Published var frameRate: MusicVideoFrameRate = .fps30 {
+    didSet {
+      guard frameRate != oldValue else { return }
+      savePreferences()
+      tuningDidChange(.composition, title: "フレームレート")
+    }
+  }
   @Published var exportQuality: MusicVideoExportQuality = .high { didSet { savePreferences() } }
+  @Published var exportCodec: MusicVideoExportCodec = .h264 { didSet { savePreferences() } }
   /// カット割りに効く項目(最短・最長のカット長、動きの合わせ方、動画のばらけ具合、切り替えのタイミング)。
   @Published var cutTuning = MusicVideoCutTuning() {
     didSet {
@@ -71,6 +79,10 @@ final class MusicVideoViewModel: ObservableObject {
   @Published var lookTuning = MusicVideoLookTuning() {
     didSet {
       guard lookTuning != oldValue else { return }
+      if lookTuning.sourceParts != oldValue.sourceParts {
+        allowOriginalAudioFallback = false
+        audioSeparationWarning = nil
+      }
       savePreferences()
       tuningDidChange(.composition, title: Self.changedTitle(from: oldValue, to: lookTuning))
     }
@@ -107,6 +119,10 @@ final class MusicVideoViewModel: ObservableObject {
   @Published var isMuted = false { didSet { player.isMuted = isMuted } }
   @Published var errorMessage: String?
   @Published var resultMessage: String?
+  /// 元音声フォールバックで続行したときの警告メッセージ。
+  @Published private(set) var audioSeparationWarning: String?
+  /// 音声分離失敗時にフォールバック選択を促すメッセージ。
+  @Published var audioSeparationFailurePrompt: String?
   /// 実際に使った動画の本数。
   @Published private(set) var usedVideoCount = 0
   /// 選ばれていたが、実ファイルが見つからなかった動画の本数。
@@ -129,6 +145,8 @@ final class MusicVideoViewModel: ObservableObject {
   private weak var dataManager: LibraryViewModel?
   private var libraryObservation: AnyCancellable?
   private let preferencesStore: MusicVideoPreferencesStore
+  private let audioSeparator: SourceAudioSeparator
+  private var allowOriginalAudioFallback = false
   private var preferences = MusicVideoPreferences()
   private var isRestoringPreferences = false
 
@@ -200,6 +218,14 @@ final class MusicVideoViewModel: ObservableObject {
     guard let fullAnalysis else { return nil }
     return range.map { fullAnalysis.trimmed(to: $0) } ?? fullAnalysis
   }
+  var currentRenderSettings: MusicVideoRenderSettings {
+    renderPreset.settings(frameRate: frameRate)
+  }
+
+  var composedColorSpace: MusicVideoColorSpace? {
+    composed?.sourceColorSpace
+  }
+
   var canExport: Bool { composed != nil && plan != nil && !isWorking && !isApplyingEdit }
   var canEdit: Bool { plan != nil && !isWorking && !isApplyingEdit }
   var canUndo: Bool { canEdit && undoDepth > 0 }
@@ -216,8 +242,12 @@ final class MusicVideoViewModel: ObservableObject {
   }
 
   /// - Parameter preferencesStore: 設定の保存先。テストでは、実際の設定を書き換えないよう別の保存先を渡す。
-  init(preferencesStore: MusicVideoPreferencesStore = MusicVideoPreferencesStore()) {
+  init(
+    preferencesStore: MusicVideoPreferencesStore = MusicVideoPreferencesStore(),
+    audioSeparator: SourceAudioSeparator = .standard
+  ) {
     self.preferencesStore = preferencesStore
+    self.audioSeparator = audioSeparator
     let interval = CMTime(seconds: 0.05, preferredTimescale: 600)
     timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
       MainActor.assumeIsolated {
@@ -264,7 +294,9 @@ final class MusicVideoViewModel: ObservableObject {
     cutStyle = stored.cutStyle
     // 基本は横。縦は一時的な選択なので、保存されていても、同じ画質の横に読み替える。
     renderPreset = stored.renderPreset.landscapeEquivalent
+    frameRate = stored.frameRate
     exportQuality = stored.exportQuality
+    exportCodec = stored.exportCodec
     cutTuning = stored.cutTuning
     lookTuning = stored.lookTuning
     sourceLimit = stored.sourceLimit
@@ -282,7 +314,9 @@ final class MusicVideoViewModel: ObservableObject {
     preferences.cutStyle = cutStyle
     // 縦は保存しない(開き直したときは横から始める)。
     preferences.renderPreset = renderPreset.landscapeEquivalent
+    preferences.frameRate = frameRate
     preferences.exportQuality = exportQuality
+    preferences.exportCodec = exportCodec
     preferences.cutTuning = cutTuning
     preferences.lookTuning = lookTuning
     preferences.sourceLimit = sourceLimit
@@ -336,6 +370,9 @@ final class MusicVideoViewModel: ObservableObject {
     preview.stop()
     cancelWork()
     clearResult()
+    allowOriginalAudioFallback = false
+    audioSeparationWarning = nil
+    audioSeparationFailurePrompt = nil
     musicURL = url
     analysis = nil
     fullAnalysis = nil
@@ -390,7 +427,9 @@ final class MusicVideoViewModel: ObservableObject {
     let look = lookTuning
     let settings = currentSettings
     let sourceLimit = self.sourceLimit
-    let render = renderPreset.settings
+    let render = currentRenderSettings
+    let audioSeparator = self.audioSeparator
+    let failurePolicy: SourceAudioSeparationFailurePolicy = allowOriginalAudioFallback ? .fallbackToOriginal : .fail
     let sourceIDs = Set(sources.map(\.videoID))
     // 素材の組み合わせも、素材の本数の上限も前回と同じなら、解析済みの動きを使い回す。
     let reusablePool = (sourceIDs == poolSourceIDs && sourceLimit == poolSourceLimit && !pool.isEmpty) ? pool : nil
@@ -433,7 +472,9 @@ final class MusicVideoViewModel: ObservableObject {
           audioURL: musicURL,
           render: render,
           look: look,
-          audioStart: settings.musicRange?.start ?? 0
+          audioStart: settings.musicRange?.start ?? 0,
+          audioSeparator: audioSeparator,
+          separationFailurePolicy: failurePolicy
         )
         try Task.checkCancellation()
 
@@ -456,12 +497,17 @@ final class MusicVideoViewModel: ObservableObject {
         self.plan = cutPlan
         self.composed = result
         self.selectedCutIndex = nil
+        self.updateAudioSeparationWarning(from: result)
         self.player.replaceCurrentItem(with: result.makePlayerItem())
         await self.player.seek(to: .zero)
         self.phase = .ready
       } catch is CancellationError {
         self?.phase = .idle
         self?.estimatedRemaining = nil
+      } catch MusicVideoComposerError.audioSeparationFailed(let count, let reason) {
+        self?.phase = .idle
+        self?.estimatedRemaining = nil
+        self?.presentAudioSeparationFailurePrompt(count: count, reason: reason)
       } catch {
         self?.phase = .idle
         self?.estimatedRemaining = nil
@@ -702,16 +748,25 @@ final class MusicVideoViewModel: ObservableObject {
   /// - Parameter newAnalysis: カット割りを作った範囲の解析結果。曲の範囲を変えたときだけ渡す。
   private func recompose(_ newPlan: CutPlan, analysis newAnalysis: MusicAnalysis? = nil) {
     guard let musicURL else { return }
-    let render = renderPreset.settings
+    let render = currentRenderSettings
     let look = lookTuning
     let audioStart = appliedSettings?.musicRange?.start ?? 0
     let urls = sourceURLs
+    let audioSeparator = self.audioSeparator
+    let failurePolicy: SourceAudioSeparationFailurePolicy = allowOriginalAudioFallback ? .fallbackToOriginal : .fail
     isApplyingEdit = true
     editTask?.cancel()
     editTask = Task { [weak self] in
       do {
         let result = try await MusicVideoComposer().makeComposition(
-          plan: newPlan, sourceURLs: urls, audioURL: musicURL, render: render, look: look, audioStart: audioStart
+          plan: newPlan,
+          sourceURLs: urls,
+          audioURL: musicURL,
+          render: render,
+          look: look,
+          audioStart: audioStart,
+          audioSeparator: audioSeparator,
+          separationFailurePolicy: failurePolicy
         )
         guard let self, !Task.isCancelled else { return }
         let time = self.player.currentTime()
@@ -721,12 +776,16 @@ final class MusicVideoViewModel: ObservableObject {
         self.planStats = MusicVideoPlanStats(plan: newPlan, pool: self.pool, analysis: self.analysis)
         self.composed = result
         self.usedVideoCount = Set(newPlan.cuts.map(\.videoID)).count
+        self.updateAudioSeparationWarning(from: result)
         self.player.replaceCurrentItem(with: result.makePlayerItem())
         await self.player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
         if wasPlaying { self.player.play() }
         self.isApplyingEdit = false
       } catch is CancellationError {
         self?.isApplyingEdit = false
+      } catch MusicVideoComposerError.audioSeparationFailed(let count, let reason) {
+        self?.isApplyingEdit = false
+        self?.presentAudioSeparationFailurePrompt(count: count, reason: reason)
       } catch {
         self?.isApplyingEdit = false
         self?.errorMessage = error.localizedDescription
@@ -767,12 +826,20 @@ final class MusicVideoViewModel: ObservableObject {
     let temporaryURL = FileManager.default.temporaryDirectory
       .appendingPathComponent("musicvideo-\(UUID().uuidString).mp4")
     let quality = exportQuality
+    let codec = exportCodec
 
     workTask = Task { [weak self] in
       defer { try? FileManager.default.removeItem(at: temporaryURL) }
       do {
-        try await MusicVideoComposer().export(composed, to: temporaryURL, quality: quality) { fraction in
-          await MainActor.run { self?.phase = .exporting(progress: fraction) }
+        try await MusicVideoComposer().export(composed, to: temporaryURL, quality: quality, codec: codec) { fraction in
+          await MainActor.run {
+            guard let self else { return }
+            if case .exporting(let current) = self.phase {
+              self.phase = .exporting(progress: max(current, fraction))
+            } else {
+              self.phase = .exporting(progress: fraction)
+            }
+          }
         }
         try Task.checkCancellation()
         let message = try await finish(temporaryURL)
@@ -969,6 +1036,33 @@ final class MusicVideoViewModel: ObservableObject {
     playbackTime = 0
   }
 
+  /// 音声分離失敗時に、元の音声へフォールバックして作り直す。
+  func retryWithOriginalAudioFallback() {
+    audioSeparationFailurePrompt = nil
+    allowOriginalAudioFallback = true
+    if let currentPlan = plan {
+      recompose(currentPlan)
+    } else if let dataManager {
+      generate(dataManager: dataManager, newSeed: false)
+    }
+  }
+
+  private func updateAudioSeparationWarning(from result: MusicVideoComposition) {
+    if result.audioSeparationFailures.isEmpty {
+      audioSeparationWarning = nil
+    } else {
+      let count = result.audioSeparationFailures.count
+      let reason = result.audioSeparationFailures[0].reason
+      audioSeparationWarning = "素材の音声分離に\(count)件失敗したため，該当カットは元の音声を使用しました．（\(reason)）"
+    }
+  }
+
+  private func presentAudioSeparationFailurePrompt(count: Int, reason: String) {
+    audioSeparationFailurePrompt = "素材の音声分離に\(count)件失敗しました（\(reason)）．\n分離できなかったカットは元の音声を使って続行できます．"
+  }
+
   func clearError() { errorMessage = nil }
   func clearResultMessage() { resultMessage = nil }
+  func clearAudioSeparationWarning() { audioSeparationWarning = nil }
+  func clearAudioSeparationFailurePrompt() { audioSeparationFailurePrompt = nil }
 }

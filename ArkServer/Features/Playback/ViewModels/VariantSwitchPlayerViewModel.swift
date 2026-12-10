@@ -28,6 +28,8 @@ final class VariantSwitchPlayerViewModel: ObservableObject {
     @Published private(set) var commonDuration: Double = 1
     @Published private(set) var isPlaying = false
     @Published private(set) var hasReachedEnd = false
+    @Published private(set) var playbackRate: Double = 1.0
+    let holdBoost: HoldBoostController
     @Published private(set) var isAligningByContent = false
     @Published private(set) var alignmentErrorMessage: String?
     @Published private(set) var alignmentSummary: String?
@@ -144,14 +146,10 @@ final class VariantSwitchPlayerViewModel: ObservableObject {
     }
 
     /// 通常時は従来の更新頻度を保ち，拍同期中だけ切り替え誤差を小さくする．
-    private static let standardTickSeconds: Double = 0.1
+    private static let tickIntervalSeconds: Double = 0.1
     private static let beatSynchronizedTickSeconds: Double = 0.025
     /// 1拍未満の刻みでは0.025秒の取りこぼしでも位置がずれて聞こえるため，さらに細かくする．
     private static let subBeatTickSeconds: Double = 0.01
-    /// これ以上ずれたら揃え直す。60fps で 15 フレームぶん＝切り替えたときに気づく大きさ。
-    private static let driftThreshold: Double = 0.25
-    /// ずれの点検間隔．差分切り替えとは独立して定期確認し，必要な場合だけ揃え直す．
-    private static let driftCheckSeconds: Double = 4
 
     /// 読み込んだ差分の実体。削除したあとに組み直すため、URL ごと持っておく。
     private struct PlayableItem {
@@ -170,7 +168,6 @@ final class VariantSwitchPlayerViewModel: ObservableObject {
     private var beatAnalysisTask: Task<Void, Never>?
     private var switchTask: Task<Void, Never>?
     private var isSliderEditing = false
-    private var secondsSinceDriftCheck: Double = 0
     private var audioLevels: [Double?] = []
     private var audioNormalizationGains: [Float] = []
     private var detectedBeatGrid: VariantBeatGrid?
@@ -179,8 +176,10 @@ final class VariantSwitchPlayerViewModel: ObservableObject {
     init(
         videos: [VideoItem],
         dataManager: LibraryViewModel,
-        alignmentMode: VariantPlaybackAlignmentMode = .sameTime
+        alignmentMode: VariantPlaybackAlignmentMode = .sameTime,
+        holdBoost: HoldBoostController? = nil
     ) {
+        self.holdBoost = holdBoost ?? HoldBoostController()
         let playable = videos.compactMap { item -> PlayableItem? in
             guard let url = dataManager.fileURL(for: item) else { return nil }
             return PlayableItem(
@@ -206,6 +205,7 @@ final class VariantSwitchPlayerViewModel: ObservableObject {
 
         wireGroup()
         applyAudio()
+        self.holdBoost.player = self
     }
 
     private func wireGroup() {
@@ -297,11 +297,13 @@ final class VariantSwitchPlayerViewModel: ObservableObject {
     }
 
     private func makePlayerGroup() -> SynchronizedPlayerGroup {
-        SynchronizedPlayerGroup(
+        let newGroup = SynchronizedPlayerGroup(
             urls: playable.map(\.url),
             timelineMappings: playable.map(\.timelineMapping),
             commonTimelineDuration: alignedCommonDuration
         )
+        newGroup.setPlaybackRate(playbackRate)
+        return newGroup
     }
 
     private func makeAlignmentSummary(_ alignment: VariantContentAlignment) -> String {
@@ -320,8 +322,14 @@ final class VariantSwitchPlayerViewModel: ObservableObject {
         )
     }
 
+    func setPlaybackRate(_ rate: Double) {
+        group.setPlaybackRate(rate)
+        playbackRate = group.playbackRate
+    }
+
     func togglePlayPause() {
         if isPlaying {
+            holdBoost.interrupt(.playbackPausedExternally)
             isPlaying = false
             group.pause()
         } else {
@@ -359,6 +367,7 @@ final class VariantSwitchPlayerViewModel: ObservableObject {
     }
 
     private func handlePlayToEnd() {
+        holdBoost.interrupt(.playbackPausedExternally)
         hasReachedEnd = true
         isPlaying = false
         secondsUntilSwitch = 0
@@ -694,6 +703,7 @@ final class VariantSwitchPlayerViewModel: ObservableObject {
             timelineMappings: remaining.map(\.timelineMapping),
             commonTimelineDuration: alignedCommonDuration
         )
+        group.setPlaybackRate(playbackRate)
         wireGroup()
         applyAudio()
         prepareBGMVolumeNormalization(force: true)
@@ -717,7 +727,7 @@ final class VariantSwitchPlayerViewModel: ObservableObject {
 
     /// 自動切り替えの時計の細かさ．拍同期と選んだ刻みで変える．
     private var tickSeconds: Double {
-        guard synchronizesSwitchesToBeats else { return Self.standardTickSeconds }
+        guard synchronizesSwitchesToBeats else { return Self.tickIntervalSeconds }
         return switchQuarterBeats < VariantSwitchSettings.quarterBeatsPerBeat
             ? Self.subBeatTickSeconds
             : Self.beatSynchronizedTickSeconds
@@ -730,20 +740,14 @@ final class VariantSwitchPlayerViewModel: ObservableObject {
                 guard let tickSeconds = self?.tickSeconds else { return }
                 try? await Task.sleep(nanoseconds: UInt64(tickSeconds * 1_000_000_000))
                 guard let self, !Task.isCancelled else { return }
-                self.tick(elapsed: tickSeconds)
+                self.tick()
             }
         }
     }
 
     /// 一時停止中は時計も止める（残り時間が減らない＝再開したところから続く）。
-    private func tick(elapsed: TimeInterval) {
+    private func tick() {
         guard isPlaying else { return }
-
-        secondsSinceDriftCheck += elapsed
-        if secondsSinceDriftCheck >= Self.driftCheckSeconds {
-            secondsSinceDriftCheck = 0
-            group.resyncIfDrifting(threshold: Self.driftThreshold)
-        }
 
         guard isAutoSwitching, variantCount > 1 else { return }
         guard let scheduledSwitchTimelineTime else {
@@ -758,6 +762,7 @@ final class VariantSwitchPlayerViewModel: ObservableObject {
     }
 
     func cleanup() {
+        holdBoost.reset()
         alignmentTask?.cancel()
         alignmentTask = nil
         audioNormalizationTask?.cancel()
@@ -767,5 +772,28 @@ final class VariantSwitchPlayerViewModel: ObservableObject {
         switchTask?.cancel()
         switchTask = nil
         group.cleanup()
+    }
+}
+
+extension VariantSwitchPlayerViewModel: HoldBoostPlayer {
+    var isReadyForHoldBoost: Bool {
+        !isAligningByContent && group.isReadyForPlayback && group.canPlayFastForward
+    }
+
+    var isPlayingForHoldBoost: Bool { isPlaying }
+
+    var baseRateForHoldBoost: Double { playbackRate }
+
+    func beginTemporaryRate(_ rate: Double) {
+        hasReachedEnd = false
+        isPlaying = true
+        group.beginTemporaryRate(rate)
+    }
+
+    func endTemporaryRate(restoresPause: Bool) {
+        group.endTemporaryRate(restoresPause: restoresPause)
+        if restoresPause {
+            isPlaying = false
+        }
     }
 }

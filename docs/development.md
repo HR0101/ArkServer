@@ -2,12 +2,13 @@
 
 [← README に戻る](../README.md)
 
-ビルドに必要な環境，データの保存場所，ソースコードの構成をまとめています．
+ビルドに必要な環境，テスト方法，データの保存場所，ソースコードの構成をまとめています．
 
 ## 目次
 
 - [動作環境](#動作環境)
 - [ビルドと起動](#ビルドと起動)
+- [テストの実行](#テストの実行)
 - [データの保存場所](#データの保存場所)
 - [ソース構成](#ソース構成)
 
@@ -15,17 +16,36 @@
 
 - macOS 15.5 以降
 - Xcode（Swift / SwiftUI）
-- 依存: Swifter（Swift Package Manager で導入済み）
-- App Sandbox: **無効**（`launchctl` / `pmset` / LaunchAgent 書き込みのため）。エンタイトルメントは `com.apple.developer.networking.multicast` のみ。
+- 依存パッケージ:
+  - 外部（SwiftPM）: [Swifter](https://github.com/httpswift/swifter) 1.5.0（`BSD-3-Clause`）
+  - ローカルパッケージ: `Packages/MediaServerKit`（セキュリティポリシー・リクエスト検証・サムネイル時刻パース），`Packages/VoiceSeparationKit`（倍音除去・成分分離・SoundAnalysis による発話区間検出）
+- App Sandbox: **無効**（`launchctl` / `pmset` / LaunchAgent 書き込みのため）．`ArkServer/ArkServer.entitlements` の定義は現在空（`<dict/>`）です．
 
 ## ビルドと起動
 
 1. `ArkServer.xcodeproj` を Xcode で開く
 2. ターゲット `ArkServer` を実行（▶）
 3. アプリ画面で **ポート番号**（既定 8080）を確認し「開始」を押す
-4. 同じ Wi‑Fi 上の iPhone で VideoPlayer を開くと、サーバーが自動的に一覧に出ます
+4. 同じ Wi‑Fi 上の iPhone で VideoPlayer を開くと，サーバーが自動的に一覧に出ます
 
-> スケジュール起動を使う場合は、ビルドしたアプリを `/Applications` など**固定の場所**へ配置してから設定画面で「適用」してください（plist にアプリのパスを書き込むため）。
+> スケジュール起動を使う場合は，ビルドしたアプリを `/Applications` など**固定の場所**へ配置してから設定画面で「適用」してください（LaunchAgent plist にアプリのパスを書き込むため）．
+
+## テストの実行
+
+Xcode から `ArkServer` スキームのテストを実行するか，ターミナルから `xcodebuild` / `swift test` を実行します．
+
+```bash
+# macOS アプリ本体と ArkServerTests を実行（CI 用環境変数付き）
+TEST_RUNNER_CI=true xcodebuild test \
+  -project ArkServer.xcodeproj \
+  -scheme ArkServer \
+  -destination 'platform=macOS' \
+  -parallel-testing-enabled NO
+
+# ローカル Swift パッケージの単体テスト
+swift test --package-path Packages/MediaServerKit
+swift test --package-path Packages/VoiceSeparationKit
+```
 
 ## データの保存場所
 
@@ -43,40 +63,49 @@
 
 ## ソース構成
 
-macOSアプリは，機能単位のMVVM構成です．画面を追加・変更するときは，まず対象の`Features`配下を確認してください．複数機能から共有する実装だけを`Common`へ配置します．
+macOS アプリは機能単位の MVVM 構成に加え，ドメイン固有の再利用ロジックを `Packages/` へ切り出しています．プロジェクトは Xcode の `PBXFileSystemSynchronizedRootGroup` を使用しているため，`ArkServer/` や `ArkServerTests/` 配下へ新規ファイルを追加した際に `project.pbxproj` の手動編集は通常不要です．
 
 ```text
-ArkServer/
-├── App/
-│   ├── Models/          # アプリ全体の画面選択など
-│   ├── ViewModels/      # Feature間の依存を組み立てるAppViewModel
-│   └── Views/           # ルート画面とウインドウ設定
-├── Common/
-│   ├── DesignSystem/    # 色，余白，共通ViewModifier
-│   ├── Utilities/       # 画像処理，排他制御などの汎用処理
-│   └── Views/           # 複数Featureで使う共通View
-└── Features/
-    ├── Dashboard/
-    ├── Library/
-    ├── MediaAnalysis/
-    ├── Navigation/
-    ├── Playback/
-    ├── Server/
-    ├── Settings/
-    └── Storage/
+.
+├── ArkServer/
+│   ├── App/
+│   │   ├── Models/          # アプリ全体の画面選択など
+│   │   ├── ViewModels/      # Feature間の依存を組み立てる AppViewModel
+│   │   └── Views/           # ルート画面とウィンドウ設定
+│   ├── Common/
+│   │   ├── DesignSystem/    # 色，余白，共通ViewModifier，設定UI部品
+│   │   ├── Utilities/       # 画像処理，排他制御などの汎用処理
+│   │   └── Views/           # 複数Featureで使う共通View
+│   └── Features/
+│       ├── Dashboard/       # ホーム画面・接続情報カード
+│       ├── Library/         # ライブラリ管理・取り込み・アルバム・グリッド表示
+│       ├── MediaAnalysis/   # 差分動画検出・類似メディア探索・落書き整理
+│       ├── MusicVideo/      # ミュージックビデオ生成・拍解析・音声分離書き出し
+│       ├── Navigation/      # サイドバー遷移・レイアウト骨格
+│       ├── Playback/        # 通常/分割/同時/差分/巡回プレイヤー・PiP・リモコン
+│       ├── SceneExtraction/ # 動き・変化に基づくシーン抽出とクリップ書き出し
+│       ├── Server/          # HTTP サーバー（Swifter）・ルート・セキュリティ・同期
+│       ├── Settings/        # サイドバー式設定画面・リモートアクセス許可設定・ショートカット
+│       ├── Storage/         # ストレージ統計・プロキシ/サムネイルキャッシュ整理
+│       └── Updates/         # 自動アップデート・リリースノート表示
+├── Packages/
+│   ├── MediaServerKit/      # HTTP 認可判定・Host/Origin ガード・サムネイル時刻パース
+│   └── VoiceSeparationKit/  # STFT/ピッチ追跡/倍音除去・音楽/効果音分離・発話区間検出
+├── ArkServerTests/          # アプリ本体ユニット・結合テスト（Swift Testing / XCTest）
+└── ArkServerUITests/        # UI テスト
 ```
 
-各Featureは，必要に応じて次のフォルダを持ちます．
+各 Feature は，必要に応じて次のフォルダを持ちます．
 
 | フォルダ | 役割 |
 |---|---|
 | `Models/` | 永続化データ，値オブジェクト，画面状態の型 |
-| `ViewModels/` | 画面状態とユーザー操作を扱う`ObservableObject` |
-| `Views/` | SwiftUIによる表示と入力イベントの受け渡し |
-| `Services/` | HTTP，ファイルI/O，メディア変換などの副作用 |
-| `Components/` | Feature内だけで共有する小さなViewや再生部品 |
+| `ViewModels/` | 画面状態とユーザー操作を扱う `ObservableObject` |
+| `Views/` | SwiftUI による表示と入力イベントの受け渡し |
+| `Services/` | HTTP，ファイル I/O，メディア変換などの副作用 |
+| `Components/` | Feature 内だけで共有する小さな View や再生部品 |
 
-主要な依存関係は，`AppViewModel`が`LibraryViewModel`，`ServerViewModel`，`PlaybackCoordinator`，`AppSettings`，`WatchStateStore`，`PlaybackSettings`を生成し，`ContentView`から各Featureへ渡す形です．Viewは表示とイベント通知を担当し，ライブラリ操作，サーバー制御，ストレージ集計などの状態変更はViewModelまたはServiceへ集約します．Feature固有の型を`Common`へ置かず，`Common`から`Features`へは依存させない方針です．
+主要な依存関係は，`AppViewModel` が `LibraryViewModel`，`ServerViewModel`，`PlaybackCoordinator`，`AppSettings`，`WatchStateStore`，`PlaybackSettings` を生成し，`ContentView` から各 Feature へ渡す形です．View は表示とイベント通知を担当し，ライブラリ操作，サーバー制御，ストレージ集計などの状態変更は ViewModel または Service へ集約します．Feature 固有の型を `Common` へ置かず，`Common` から `Features` へは依存させない方針です．
 
 | 主な実装 | 役割 |
 |---|---|
@@ -84,18 +113,18 @@ ArkServer/
 | `App/ViewModels/AppViewModel.swift` | アプリ全体の依存関係と画面選択の管理 |
 | `Features/Library/ViewModels/LibraryViewModel.swift` | ライブラリ状態の基点 |
 | `Features/Library/ViewModels/LibraryViewModel+*.swift` | 取り込み，リンクフォルダ，重複検出，保存などの責務別処理 |
-| `Features/Server/ViewModels/ServerViewModel.swift` | HTTPサーバー，認証，Bonjour，起動・停止状態の管理 |
+| `Features/Server/ViewModels/ServerViewModel.swift` | HTTP サーバー，認証，Bonjour，起動・停止状態の管理 |
+| `Features/Server/Services/WebServerRoutes.swift` | API・メディア配信・リモコン操作・ゴミ箱のルート定義 |
+| `Features/Server/Services/WebServerSecurity.swift` | `Host` / `Origin` 検証，CSP ヘッダ，`/login` Cookie 認証 |
 | `Features/Playback/ViewModels/` | 動画，写真，分割再生，スライドショー，差分切り替えの再生状態 |
-| `Features/Playback/Services/SynchronizedPlayerGroup.swift` | 複数`AVPlayer`の完全同期（同時再生と差分切り替え再生が共有） |
-| `Features/Playback/Components/PlayerChromeController.swift` | シークバー等の自動的な出し入れ（各プレイヤーが共有） |
+| `Features/Playback/Services/SynchronizedPlayerGroup.swift` | 複数 `AVPlayer` の完全同期（同時再生と差分切り替え再生が共有） |
+| `Features/Playback/Services/HoldBoostController.swift` | スペースキー長押し 2 倍速再生の状態機械とタイマー制御 |
 | `Features/Playback/ViewModels/WatchStateStore.swift` | 視聴位置と再生履歴（実体は `WebSyncStore`＝ブラウザ / iOS / Android と共有） |
-| `Features/Playback/Models/PlaybackSettings.swift` | 自動再生・リピート・シャッフル・再生速度（UserDefaults） |
-| `Common/Utilities/ScreenSleepBlocker.swift` | 再生中のスリープ抑止（`PlaybackCoordinator` が持つ） |
-| `Features/Playback/Components/PlayerLayerView.swift` | 通常再生の映像面（`AVPlayerLayer` 直載せ。PiP を繋ぐため） |
-| `Features/Playback/Services/PictureInPictureCoordinator.swift` | ピクチャインピクチャの開始・終了 |
-| `Features/Playback/Services/NowPlayingCenter.swift` | コントロールセンター表示とメディアキー |
-| `Features/Playback/Services/ScrubPreviewGenerator.swift` | シークバーのホバープレビュー |
 | `Features/MediaAnalysis/Models/VariantVideoDetector.swift` | 尺＋複数フレームの知覚ハッシュ＋ファイル名による差分動画の検出 |
-| `Features/MediaAnalysis/Models/TitleSimilarity.swift` | ファイル名の近さ（最長共通部分文字列の Dice 正規化） |
-| `Features/MediaAnalysis/Services/VariantSignatureStore.swift` | フレーム指紋のディスクキャッシュ（作り直しを避ける） |
+| `Features/MusicVideo/` | 音楽の拍・構造解析と素材クリップの自動カット割り・書き出し |
+| `Features/SceneExtraction/` | 映像フレーム間の動き変化検出とシーン候補の一括切り出し |
+| `Features/Updates/` | GitHub Releases API を使った自動アップデート確認・適用 |
+| `Features/Settings/` | 接続・外観・データ保全・サーバー保護・リモートアクセス設定画面 |
 | `Features/Storage/ViewModels/StorageViewModel.swift` | 容量集計とストレージ整理操作 |
+| `Packages/MediaServerKit/` | サーバーの純粋ロジック（`RequestGuard`, `ServerSecurityPolicy` 等） |
+| `Packages/VoiceSeparationKit/` | 歌声/台詞除去と伴奏/効果音分離エンジン（Core Audio/SoundAnalysis 連携） |
