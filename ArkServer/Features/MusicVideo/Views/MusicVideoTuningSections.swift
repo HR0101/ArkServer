@@ -192,6 +192,23 @@ struct MusicVideoTuningSections: View {
           .foregroundStyle(Color.orange)
           .fixedSize(horizontal: false, vertical: true)
       }
+      MusicVideoField(
+        title: "音量バランス（-14 LUFS）",
+        detail: "音楽と素材カット間の音量差を -14 LUFS 基準で均します．"
+      ) {
+        Toggle("ラウドネス正規化を有効にする", isOn: $viewModel.lookTuning.loudnessNormalizationEnabled)
+          .toggleStyle(.switch)
+      }
+      MusicVideoField(
+        title: "オートダッキング",
+        detail: viewModel.lookTuning.sourceAudio == .off
+          ? "「素材の音」を入れると声・セリフ区間で BGM を自動減衰できます．"
+          : "素材内の声・ボーカル区間を検出し，BGM を自動で少し下げて聞き取りやすくします．"
+      ) {
+        Toggle("声・セリフ区間で BGM を減衰する", isOn: $viewModel.lookTuning.autoDuckingEnabled)
+          .toggleStyle(.switch)
+      }
+      .disabled(viewModel.lookTuning.sourceAudio == .off)
       MusicVideoFoldout(title: "映像と音のフェード", summary: viewModel.lookTuning.fadeSeconds == 0 ? "なし" : Self.seconds(viewModel.lookTuning.fadeSeconds)) {
         MusicVideoParameterBar(
           title: "最初と最後のフェード", options: MusicVideoLookTuning.fadeChoices,

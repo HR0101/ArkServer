@@ -113,13 +113,23 @@ struct MultiVideoPlayerView: View {
                 .allowsHitTesting(false)
             // 「同期再生」と速度を，操作の帯が隠れていても分かるようにする。
             // 右上は操作群，左上は各タイルの番号札があるので，操作群の下へ置く。
-            PlaybackStatusBadgesView(
-                badges: PlaybackStatusBadges.forSynchronized(
-                    videoCount: viewModel.players.count,
-                    rate: viewModel.playbackRate,
-                    isMuted: false
+            VStack(alignment: .trailing, spacing: 6) {
+                PlaybackStatusBadgesView(
+                    badges: PlaybackStatusBadges.forSynchronized(
+                        videoCount: viewModel.players.count,
+                        rate: viewModel.playbackRate,
+                        isMuted: false
+                    )
                 )
-            )
+                if let notice = viewModel.audioAlignmentNotice {
+                    Text(notice)
+                        .font(.appCaption)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(.black.opacity(0.65)))
+                }
+            }
             .padding(.trailing, 16)
             .padding(.top, PlayerCornerControls.titlebarClearance + 16 + 44)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
@@ -350,6 +360,7 @@ struct MultiVideoPlayerView: View {
                 .font(.system(size: 12, weight: .medium).monospacedDigit())
                 .foregroundStyle(PlayerChrome.iconMuted)
                 .frame(minWidth: 44, alignment: .leading)
+            audioAlignmentButton
             rateMenu
         }
         .padding(.horizontal, 14)
@@ -358,6 +369,38 @@ struct MultiVideoPlayerView: View {
         .environment(\.colorScheme, .dark)
         .padding(16)
         .frame(maxWidth: 1200)
+    }
+
+    @ViewBuilder
+    private var audioAlignmentButton: some View {
+        if viewModel.players.count >= 2 {
+            Button {
+                if viewModel.audioAlignmentOffsets != nil {
+                    viewModel.resetAudioAlignment()
+                } else {
+                    viewModel.autoAlignByAudio()
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    if viewModel.isAligningAudio {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Image(systemName: viewModel.audioAlignmentOffsets != nil ? "waveform.badge.checkmark" : "waveform")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    Text(viewModel.audioAlignmentOffsets != nil ? "同期解除" : "音声同期")
+                        .font(.system(size: 12, weight: .medium))
+                }
+                .foregroundStyle(viewModel.audioAlignmentOffsets != nil ? Color.accentColor : PlayerChrome.icon)
+                .padding(.horizontal, 8)
+                .frame(height: 30)
+            }
+            .buttonStyle(.plain)
+            .disabled(viewModel.isAligningAudio)
+            .help(viewModel.audioAlignmentOffsets != nil ? "音声相関による同期オフセットをリセット" : "音声波形（GCC-PHAT）から開始位置を自動同期")
+            .accessibilityLabel(viewModel.audioAlignmentOffsets != nil ? "音声同期を解除" : "音声で自動同期")
+        }
     }
 
     private var rateMenu: some View {
