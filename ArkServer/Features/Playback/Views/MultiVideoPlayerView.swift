@@ -111,6 +111,18 @@ struct MultiVideoPlayerView: View {
                 .padding(.top, PlayerCornerControls.titlebarClearance + 16)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .allowsHitTesting(false)
+            // 「同期再生」と速度を，操作の帯が隠れていても分かるようにする。
+            // 右上は操作群，左上は各タイルの番号札があるので，操作群の下へ置く。
+            PlaybackStatusBadgesView(
+                badges: PlaybackStatusBadges.forSynchronized(
+                    videoCount: viewModel.players.count,
+                    rate: viewModel.playbackRate,
+                    isMuted: false
+                )
+            )
+            .padding(.trailing, 16)
+            .padding(.top, PlayerCornerControls.titlebarClearance + 16 + 44)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
             HoldBoostKeyMonitor(controller: viewModel.holdBoost)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .allowsHitTesting(false)

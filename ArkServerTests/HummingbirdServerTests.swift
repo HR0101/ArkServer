@@ -116,6 +116,10 @@ final class HummingbirdServerTests: XCTestCase {
     let settings: LockedBox<ServerAuthSettings>
     let lockout = PINLockoutTracker()
     let records = LockedBox<[HBAccessRecord]>([])
+    /// アクセスログ（ステータスと所要時間つき）．
+    let accessLogs = LockedBox<[AccessLogRecord]>([])
+    /// `/healthz` が読む，ライブラリの状態とディスクの空き．
+    let healthInputs = LockedBox<HealthInputs>(.healthy)
     let library = FakeLibrary()
     let media = FakeMedia()
     let engine = HummingbirdServerEngine()
@@ -138,7 +142,9 @@ final class HummingbirdServerTests: XCTestCase {
         status: { HBServerStatus(uptime: 42, maxUploadBytes: 1_000) },
         library: library.services,
         media: media.services,
-        onAccess: { [records] record in records.value.append(record) }
+        onAccess: { [records] record in records.value.append(record) },
+        accessLog: { [accessLogs] record in accessLogs.value.append(record) },
+        health: { [healthInputs] in healthInputs.value }
       )
       port = try await engine.start(port: 0, dependencies: dependencies)
     }
@@ -821,6 +827,98 @@ final class HummingbirdServerTests: XCTestCase {
       XCTAssertEqual(server.library.calls.value, [
         "removeFromAlbum 1 \(a)", "deleteVideos 1", "systemTrash 1", "emptyTrash",
       ])
+    }
+  }
+
+  // MARK: 死活監視（/healthz）
+
+  func testHealthzWithoutPINReturnsOnlyTheStatus() async throws {
+    try await withServer { server in
+      let reply = try await send(server, path: "/healthz")
+      XCTAssertEqual(reply.status, 200)
+      XCTAssertEqual(reply.body, #"{"status":"ok"}"#)
+      XCTAssertEqual(reply.headers["cache-control"], "no-store")
+      XCTAssertEqual(reply.headers["x-frame-options"], "DENY", "セキュリティヘッダーは付く")
+    }
+  }
+
+  func testHealthzWithAValidPINReturnsDetails() async throws {
+    try await withServer { server in
+      server.healthInputs.value = HealthInputs(library: .readOnly, freeDiskBytes: 5 << 30)
+      let reply = try await send(server, path: "/healthz", headers: Self.pinHeader)
+      XCTAssertEqual(reply.status, 200, "読み取り専用は動いているので 200")
+      let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(reply.body.utf8)) as? [String: Any])
+      XCTAssertEqual(object["status"] as? String, "degraded")
+      XCTAssertEqual(object["library"] as? String, "readOnly")
+      XCTAssertEqual(object["uptime"] as? Int, 42)
+      XCTAssertEqual(object["freeDiskBytes"] as? Int, 5 << 30)
+    }
+  }
+
+  /// 間違った PIN でも 401 にせず，簡易な応答にする（監視ツールが止まらないように）．
+  func testHealthzWithAWrongPINIsStillAnsweredWithoutDetails() async throws {
+    try await withServer { server in
+      let reply = try await send(server, path: "/healthz", headers: ["X-Auth-PIN": "000000"])
+      XCTAssertEqual(reply.status, 200)
+      XCTAssertEqual(reply.body, #"{"status":"ok"}"#)
+    }
+  }
+
+  func testHealthzIsA503WhenTheLibraryCannotBeUsed() async throws {
+    try await withServer { server in
+      server.healthInputs.value = HealthInputs(library: .failed, freeDiskBytes: 5 << 30)
+      let anonymous = try await send(server, path: "/healthz")
+      XCTAssertEqual(anonymous.status, 503)
+      XCTAssertEqual(anonymous.body, #"{"status":"error"}"#)
+      let detailed = try await send(server, path: "/healthz", headers: Self.pinHeader)
+      XCTAssertEqual(detailed.status, 503)
+      XCTAssertTrue(detailed.body.contains(#""library":"failed""#))
+    }
+  }
+
+  func testHealthzShowsDetailsWhenAuthenticationIsOff() async throws {
+    try await withServer(authEnabled: false) { server in
+      let reply = try await send(server, path: "/healthz")
+      XCTAssertTrue(reply.body.contains(#""uptime":42"#))
+    }
+  }
+
+  func testHealthzStillRejectsAForgedHost() async throws {
+    try await withServer { server in
+      let reply = try await send(server, path: "/healthz", host: "evil.example.com")
+      XCTAssertEqual(reply.status, 403)
+    }
+  }
+
+  // MARK: アクセスログ
+
+  func testAccessLogRecordsStatusMethodAndPathWithoutQuery() async throws {
+    try await withServer { server in
+      // クエリ（?pin= を含む）は，パスに入れない。
+      _ = try await send(server, path: "/server/status?pin=\(Self.testPIN)", headers: Self.pinHeader)
+      let records = server.accessLogs.value
+      XCTAssertEqual(records.count, 1)
+      XCTAssertEqual(records.first?.status, 200)
+      XCTAssertEqual(records.first?.method, "GET")
+      XCTAssertEqual(records.first?.target, "/server/status")
+      XCTAssertGreaterThanOrEqual(records.first?.durationMilliseconds ?? -1, 0)
+      XCTAssertFalse(AccessLogFormatter.line(for: records[0]).contains(Self.testPIN))
+    }
+  }
+
+  func testAccessLogRecordsRejectedAndMissingRequests() async throws {
+    try await withServer { server in
+      _ = try await send(server, path: "/albums")  // PIN なし → 401
+      _ = try await send(server, path: "/albums", host: "evil.example.com", headers: Self.pinHeader)  // 偽の Host → 403
+      _ = try await send(server, path: "/no-such-route", headers: Self.pinHeader)  // ルート無し → 404
+      XCTAssertEqual(server.accessLogs.value.map(\.status), [401, 403, 404])
+    }
+  }
+
+  func testAccessLogRecordsTheClientIP() async throws {
+    try await withServer { server in
+      _ = try await send(server, path: "/")
+      XCTAssertTrue(["127.0.0.1", "::1"].contains(server.accessLogs.value.first?.clientIP ?? ""))
     }
   }
 

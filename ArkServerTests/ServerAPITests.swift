@@ -140,4 +140,42 @@ final class ServerAPITests: XCTestCase {
     XCTAssertEqual(custom.tolerance, 0.5)
     XCTAssertEqual(custom.distance, 10, "数値でなければ既定値")
   }
+
+  // MARK: 死活監視（/healthz）
+
+  private func healthBody(_ response: APIResponse) -> [String: Any]? {
+    let data: Data
+    switch response {
+    case .json(let body, _), .serviceUnavailable(let body): data = body
+    default: return nil
+    }
+    return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+  }
+
+  func testHealthWithoutDetailIsOnlyTheStatus() throws {
+    let inputs = HealthInputs(library: .ready, freeDiskBytes: 50 << 30)
+    let body = try XCTUnwrap(healthBody(HealthAPI.response(inputs: inputs, uptime: 99, detailed: false)))
+    XCTAssertEqual(Set(body.keys), ["status"])
+    XCTAssertEqual(body["status"] as? String, "ok")
+  }
+
+  func testHealthWithDetailIncludesUptimeLibraryAndDisk() throws {
+    let inputs = HealthInputs(library: .ready, freeDiskBytes: 50 << 30)
+    let body = try XCTUnwrap(healthBody(HealthAPI.response(inputs: inputs, uptime: 99, detailed: true)))
+    XCTAssertEqual(body["uptime"] as? Int, 99)
+    XCTAssertEqual(body["library"] as? String, "ready")
+    XCTAssertEqual(body["freeDiskBytes"] as? Int, 50 << 30)
+    XCTAssertEqual(body["lowDisk"] as? Bool, false)
+  }
+
+  func testHealthIsA503OnlyWhenTheLibraryIsUnusable() {
+    let failed = HealthAPI.response(inputs: HealthInputs(library: .failed, freeDiskBytes: nil), uptime: 0, detailed: false)
+    guard case .serviceUnavailable = failed else { return XCTFail("読み込めないライブラリは 503: \(failed)") }
+    let readOnly = HealthAPI.response(inputs: HealthInputs(library: .readOnly, freeDiskBytes: nil), uptime: 0, detailed: false)
+    guard case .json = readOnly else { return XCTFail("読み取り専用は 200: \(readOnly)") }
+  }
+
+  func testHealthFreeDiskBytesIsReadableForARealFolder() {
+    XCTAssertNotNil(HealthAPI.freeDiskBytes(at: FileManager.default.temporaryDirectory))
+  }
 }

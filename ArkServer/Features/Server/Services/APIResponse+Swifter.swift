@@ -20,6 +20,8 @@ extension APIResponse {
             return .raw(409, "Conflict", ["Content-Type": "text/plain"], { try? $0.write(Array(message.utf8)) })
         case .payloadTooLarge(let message):
             return .raw(413, "Payload Too Large", ["Content-Type": "text/plain"], { try? $0.write(Array(message.utf8)) })
+        case .serviceUnavailable(let data):
+            return .raw(503, "Service Unavailable", ["Content-Type": "application/json", "Cache-Control": "no-store"], { try? $0.write([UInt8](data)) })
         case .internalError:
             return .internalServerError
         }

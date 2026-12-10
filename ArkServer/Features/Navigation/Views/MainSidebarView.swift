@@ -1,4 +1,5 @@
 import SwiftUI
+import OSLog
 import UniformTypeIdentifiers
 
 struct MainSidebarView: View {
@@ -1059,13 +1060,13 @@ struct MainSidebarView: View {
             panel.message = "アルバムとしてインポートするフォルダを選択してください"
 
             guard panel.runModal() == .OK, let folderURL = panel.url else {
-                print("⚠️ [IMPORT-BTN] パネルがキャンセルされたか，フォルダURLが取得できませんでした")
+                AppLog.importer.warning("取り込みパネルがキャンセルされたか，フォルダの URL を取得できませんでした")
                 return
             }
-            print("📥 [IMPORT-BTN] フォルダ選択: \(folderURL.path)")
+            AppLog.importer.info("フォルダを選択しました: \(folderURL.path)")
 
             let counts = dataManager.scanFolder(folderURL: folderURL)
-            print("📥 [IMPORT-BTN] フォルダ内訳: 動画=\(counts.videoCount)件 画像=\(counts.photoCount)件")
+            AppLog.importer.info("フォルダの内訳: 動画 \(counts.videoCount) 件，画像 \(counts.photoCount) 件")
             if counts.videoCount > 0 && counts.photoCount > 0 {
                 sidebarMixedContentInfo = "動画: \(counts.videoCount)件, 画像: \(counts.photoCount)件"
                 pendingSidebarFolderURL = folderURL
@@ -1073,42 +1074,42 @@ struct MainSidebarView: View {
                 return
             }
             if counts.videoCount == 0 && counts.photoCount == 0 {
-                print("⚠️ [IMPORT-BTN] フォルダ内に対応するメディアが見つかりませんでした: \(folderURL.path)")
+                AppLog.importer.warning("フォルダ内に対応するメディアが見つかりませんでした: \(folderURL.path)")
             }
 
             let albumType: AlbumType = counts.photoCount > 0 ? .photo : .video
             Task {
-                print("📥 [IMPORT-BTN] importFolder開始: \(folderURL.path) as \(albumType)")
+                AppLog.importer.info("importFolder を開始します: \(folderURL.path)（\(String(describing: albumType), privacy: .public)）")
                 await dataManager.importFolder(folderURL: folderURL, as: albumType)
-                print("📥 [IMPORT-BTN] importFolder完了: \(folderURL.path)")
+                AppLog.importer.info("importFolder が完了しました: \(folderURL.path)")
             }
         }
     }
 
     private func handleDropOnSidebar(providers: [NSItemProvider]) -> Bool {
-        print("📥 [DROP] サイドバーへのドロップを受け取りました: providers=\(providers.count)")
+        AppLog.drop.info("サイドバーへのドロップを受け取りました: providers=\(providers.count)")
         loadDroppedURLs(from: providers) { urls in
-            print("📥 [DROP] URL解決結果: \(urls.count)件 \(urls.map { $0.path })")
+            AppLog.drop.info("URL の解決結果: \(urls.count) 件")
             var folderURLs: [URL] = []
             var fileURLs: [URL] = []
             for url in urls {
                 var isDirectory: ObjCBool = false
                 guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
-                    print("⚠️ [DROP] fileExists=false: \(url.path)")
+                    AppLog.drop.warning("ファイルが存在しません: \(url.path)")
                     continue
                 }
                 if isDirectory.boolValue { folderURLs.append(url) } else { fileURLs.append(url) }
             }
-            print("📥 [DROP] 分類結果: フォルダ=\(folderURLs.count)件 ファイル=\(fileURLs.count)件")
+            AppLog.drop.info("分類結果: フォルダ \(folderURLs.count) 件，ファイル \(fileURLs.count) 件")
 
             guard !folderURLs.isEmpty || !fileURLs.isEmpty else {
-                print("⚠️ [DROP] フォルダ・ファイルどちらも見つからなかったため何もしません")
+                AppLog.drop.warning("フォルダもファイルも見つからなかったため，何もしません")
                 return
             }
 
             if folderURLs.count == 1, fileURLs.isEmpty, let folderURL = folderURLs.first {
                 let counts = dataManager.scanFolder(folderURL: folderURL)
-                print("📥 [DROP] フォルダ内訳: 動画=\(counts.videoCount)件 画像=\(counts.photoCount)件")
+                AppLog.drop.info("フォルダの内訳: 動画 \(counts.videoCount) 件，画像 \(counts.photoCount) 件")
                 if counts.videoCount > 0 && counts.photoCount > 0 {
                     self.sidebarMixedContentInfo = "動画: \(counts.videoCount)件, 画像: \(counts.photoCount)件"
                     self.pendingSidebarFolderURL = folderURL
@@ -1116,7 +1117,7 @@ struct MainSidebarView: View {
                     return
                 }
                 if counts.videoCount == 0 && counts.photoCount == 0 {
-                    print("⚠️ [DROP] フォルダ内に対応するメディアが見つかりませんでした: \(folderURL.path)")
+                    AppLog.drop.warning("フォルダ内に対応するメディアが見つかりませんでした: \(folderURL.path)")
                 }
             }
 
@@ -1125,9 +1126,9 @@ struct MainSidebarView: View {
                     for folderURL in folderURLs {
                         let counts = dataManager.scanFolder(folderURL: folderURL)
                         let albumType: AlbumType = counts.photoCount > 0 ? .photo : .video
-                        print("📥 [DROP] importFolder開始: \(folderURL.path) as \(albumType)")
+                        AppLog.drop.info("importFolder を開始します: \(folderURL.path)（\(String(describing: albumType), privacy: .public)）")
                         await dataManager.importFolder(folderURL: folderURL, as: albumType)
-                        print("📥 [DROP] importFolder完了: \(folderURL.path)")
+                        AppLog.drop.info("importFolder が完了しました: \(folderURL.path)")
                     }
                 }
             }
@@ -1135,7 +1136,7 @@ struct MainSidebarView: View {
             // フォルダではなく個別ファイル（写真・動画）を直接ドロップした場合は、
             // 取り込み先のアルバム名が自明ではないため、名前を入力してもらってから新規アルバムに取り込む。
             if !fileURLs.isEmpty {
-                print("📥 [DROP] 個別ファイルのアルバム名入力アラートを表示します")
+                AppLog.drop.info("個別ファイルのアルバム名の入力アラートを表示します")
                 self.pendingSidebarFileURLs = fileURLs
                 self.newAlbumNameForSidebarFileImport = ""
                 self.isShowingSidebarFileImportAlbumNameAlert = true
@@ -1160,7 +1161,7 @@ struct MainSidebarView: View {
         func loadNextProvider(at index: Int) {
             guard index < providers.count else {
                 if loadedURLs.count != providers.count {
-                    print("⚠️ [DROP] \(providers.count)件中\(loadedURLs.count)件のURLを取得しました．")
+                    AppLog.drop.warning("\(providers.count) 件中 \(loadedURLs.count) 件の URL を取得しました")
                 }
                 completion(loadedURLs)
                 return

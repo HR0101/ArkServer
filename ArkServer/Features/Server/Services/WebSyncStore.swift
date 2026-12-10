@@ -118,7 +118,7 @@ final class WebSyncStore: @unchecked Sendable {
     private let saveDelay: TimeInterval
     /// バックアップを作り直す最短の間隔（秒）．通常の保存で毎回コピーしないための歯止め．
     private let backupInterval: TimeInterval
-    private static let log = Logger(subsystem: "hr.AllServerForMac", category: "websync")
+    private static let log = AppLog.sync
     /// HTTP ワーカースレッドと Mac 本体で共有するデータの読み書き専用。
     /// このキューを保持したまま通知先（特にメインスレッド）を待ってはいけない。
     private let queue = DispatchQueue(label: "com.allserverformac.websync", qos: .utility)
@@ -341,12 +341,12 @@ final class WebSyncStore: @unchecked Sendable {
             let stamp = Int(Date().timeIntervalSince1970)
             let corruptedURL = rootURL.appendingPathComponent("websync.corrupted-\(stamp).json")
             try? data.write(to: corruptedURL, options: .atomic)
-            print("⚠️ [SYNC] websync.json が破損していたため \(corruptedURL.lastPathComponent) へ退避しました．")
+            AppLog.sync.error("websync.json が破損していたため \(corruptedURL.lastPathComponent, privacy: .public) へ退避しました")
 
             if let backup = try? Data(contentsOf: backupURL),
                let decoded = try? JSONDecoder().decode(SyncDoc.self, from: backup) {
                 doc = decoded
-                print("♻️ [SYNC] websync.backup.json から復旧しました．")
+                AppLog.sync.notice("websync.backup.json から復旧しました")
                 return
             }
             doc = SyncDoc()

@@ -50,6 +50,12 @@ extension APIResponse {
             return Self.plain(.conflict, message)
         case .payloadTooLarge(let message):
             return Self.plain(.contentTooLarge, message)
+        case .serviceUnavailable(let data):
+            return Response(
+                status: .serviceUnavailable,
+                headers: [.contentType: "application/json", .cacheControl: "no-store"],
+                body: .init(byteBuffer: ByteBuffer(bytes: data))
+            )
         case .internalError:
             return Self.plain(.internalServerError, "Internal Server Error")
         }

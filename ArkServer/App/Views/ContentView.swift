@@ -443,6 +443,10 @@ struct ContentView: View {
             showPreferences: { viewModel.openSettings() },
             showStorageManager: { viewModel.isShowingStorageManager = true },
             showAccessLog: { viewModel.isShowingAccessLog = true },
+            exportDiagnostics: {
+                DiagnosticsExporter.export(
+                    dataManager: dataManager, server: viewModel.webServerManager, isServerRunning: viewModel.isServerRunning)
+            },
             showHome: { viewModel.selection = .home },
             showAllVideos: {
                 selectSystemAlbum(named: LibraryViewModel.allVideosAlbumName)

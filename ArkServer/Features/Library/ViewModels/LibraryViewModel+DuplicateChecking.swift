@@ -1,4 +1,5 @@
 import AppKit
+import OSLog
 import AVFoundation
 import Combine
 import CryptoKit
@@ -303,7 +304,7 @@ extension LibraryViewModel {
                 }
             } catch {
                 failedHashCount += 1
-                print("⚠️ [DUPLICATE] \(candidate.item.originalFilename) のハッシュ計算に失敗しました: \(error)")
+                AppLog.duplicate.error("\(candidate.item.originalFilename) のハッシュ計算に失敗しました: \(error.localizedDescription)")
             }
         }
 

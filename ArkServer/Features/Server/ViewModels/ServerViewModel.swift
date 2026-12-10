@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 import Swifter
 import AVFoundation
 import AppKit
@@ -8,7 +9,7 @@ import MediaServerKit
 
 
 class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
-    let server = HttpServer()
+    let server = AccessLoggingHttpServer()
 
     /// 使う HTTP サーバーの実装．既定は Swifter．
     /// 実験的に，設定 `serverEngine` を `hummingbird` にすると Hummingbird 2 版を使う（#119 の移行中．
@@ -204,7 +205,7 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
             let message = notification.userInfo?[WebSyncStore.saveStatusMessageKey] as? String
             MainActor.assumeIsolated { self?.syncSaveFailureMessage = message }
         }
-        print("✅ [LIFECYCLE] ServerViewModel initialized.")
+        AppLog.server.info("ServerViewModel を初期化しました")
         setupRoutes()
 
         NotificationCenter.default.addObserver(
@@ -226,7 +227,7 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
     }
 
     deinit {
-        print("🛑 [LIFECYCLE] ServerViewModel deinitialized.")
+        AppLog.server.info("ServerViewModel を解放しました")
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -267,7 +268,7 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
     }
 
     /// 認可レベルに応じて，リクエストが許可されるかを判定する（判定そのものは MediaServerKit の共通ロジック）．
-    private func isAuthorized(_ request: HttpRequest, level: AuthLevel) -> Bool {
+    func isAuthorized(_ request: HttpRequest, level: AuthLevel) -> Bool {
         ServerAuthPolicy.authorize(
             level: level,
             settings: authSettingsBox.value,
@@ -406,6 +407,7 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
 
     /// Hummingbird 版に渡す依存．アプリの状態そのものではなく，スレッドセーフな値と関数だけを渡す．
     private func makeHummingbirdDependencies(dataManager: LibraryViewModel) -> HBServerDependencies {
+        dataManager.refreshHealthSnapshot()
         let startTime = snapshotServerStartTime
         let uploadLimit = maxUploadBytesBox
         return HBServerDependencies(
@@ -421,8 +423,17 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
             media: makeHummingbirdMediaServices(dataManager: dataManager),
             onAccess: { [weak self] record in
                 self?.recordAccess(ip: record.ip, method: record.method, path: record.path, authorized: record.authorized)
-            }
+            },
+            accessLog: { AccessLogFile.record($0) },
+            health: Self.healthProbe(dataManager: dataManager)
         )
+    }
+
+    /// `GET /healthz` が使う，ライブラリの状態とディスクの空き．HTTP のスレッドから呼ばれるので，スナップショットだけを読む．
+    nonisolated static func healthProbe(dataManager: LibraryViewModel) -> @Sendable () -> HealthInputs {
+        let health = dataManager.snapshotHealth
+        let storage = dataManager.videoStorageURL
+        return { HealthInputs(library: health.value, freeDiskBytes: HealthAPI.freeDiskBytes(at: storage)) }
     }
 
     /// Hummingbird 版のルートが使う，動画配信・サムネイル・アップロード・プロキシ・終了への入口．
@@ -615,6 +626,8 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
         server.stop()
         let engine = hummingbirdEngine
         Task { await engine.stop() }
+        // 溜まっているアクセスログを書き終える（停止・終了の直前の分を失わない）
+        AccessLogFile.flush()
 
         DispatchQueue.main.async {
             self.serverStartTime = nil

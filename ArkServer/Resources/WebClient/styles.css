@@ -571,6 +571,16 @@ body.shorts-mode { overflow: hidden; }
     border-radius: 999px; font-size: 13.5px; z-index: 300; opacity: 0; transition: opacity 0.25s; pointer-events: none;
 }
 .toast.show { opacity: 1; }
+#conn-banner {
+    position: fixed; top: 0; left: 0; right: 0; z-index: 400;
+    display: flex; align-items: center; justify-content: center; gap: 12px; flex-wrap: wrap;
+    padding: calc(env(safe-area-inset-top, 0px) + 8px) 16px 8px;
+    background: #3A2F12; color: #FFD479; border-bottom: 1px solid rgba(255,212,121,0.35);
+    font-size: 13px; text-align: center;
+}
+#conn-banner[hidden] { display: none; }
+#conn-banner .pill { background: rgba(255,212,121,0.16); color: #FFD479; }
+#conn-banner .pill:disabled { opacity: 0.5; }
 #sync-dot {
     position: fixed; right: 12px; bottom: calc(var(--tabbar) + var(--safe-b) + 12px);
     width: 8px; height: 8px; border-radius: 50%; background: var(--text-2); opacity: 0;

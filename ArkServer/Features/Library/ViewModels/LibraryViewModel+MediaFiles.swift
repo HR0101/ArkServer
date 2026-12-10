@@ -1,4 +1,5 @@
 import AppKit
+import OSLog
 import AVFoundation
 import Combine
 import CryptoKit
@@ -223,7 +224,7 @@ extension LibraryViewModel {
                     try FileManager.default.copyItem(at: source.url, to: destinationURL)
                     return true
                 } catch {
-                    print("⚠️ [EXPORT] \(source.filename) の書き出しに失敗しました: \(error)")
+                    AppLog.exporter.error("\(source.filename) の書き出しに失敗しました: \(error.localizedDescription)")
                     return false
                 }
             }.value

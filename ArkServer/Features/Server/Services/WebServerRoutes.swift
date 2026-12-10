@@ -1,4 +1,5 @@
 import AppKit
+import OSLog
 import Foundation
 import MediaServerKit
 import Swifter
@@ -6,6 +7,8 @@ import Swifter
 extension ServerViewModel {
     // MARK: - API Routes
     func setupRoutes() {
+        // 起動時のライブラリの状態を，/healthz が読むスナップショットへ反映する
+        dataManager?.refreshHealthSnapshot()
 
         // 全ルートより先に Host / Origin を検証し，ログイン用ルートを登録する（WebServerSecurity.swift）
         installRequestGuard()
@@ -37,6 +40,23 @@ extension ServerViewModel {
             return ServerSecurityHeaders.secured(.raw(200, "OK", headers, { writer in
                 try? writer.write(self.pwaIconData)
             }))
+        }
+
+        // 死活監視用．PIN なしでは状態の 1 値だけ，PIN が合う（認証オフを含む）と詳細を返す。
+        // PIN を提示して間違えた場合も 401 にはせず，簡易な応答にする（監視ツールが止まらないように）。
+        server["/healthz"] = { [weak self] request -> HttpResponse in
+            guard let self = self, let dataManager = self.dataManager else {
+                return ServerSecurityHeaders.secured(APIResponse.serviceUnavailable(Data(#"{"status":"error"}"#.utf8)).swifterResponse)
+            }
+            self.logAccess(request, authorized: true)
+            let detailed = self.isAuthorized(request, level: .standard)
+            let uptime = self.snapshotServerStartTime.value.map { Int(Date().timeIntervalSince($0)) } ?? 0
+            let inputs = HealthInputs(
+                library: dataManager.snapshotHealth.value,
+                freeDiskBytes: HealthAPI.freeDiskBytes(at: dataManager.videoStorageURL)
+            )
+            return ServerSecurityHeaders.secured(
+                HealthAPI.response(inputs: inputs, uptime: uptime, detailed: detailed).swifterResponse)
         }
 
         server["/albums"] = protected { [weak self] _ -> HttpResponse in
@@ -575,7 +595,7 @@ extension ServerViewModel {
 
         setupSyncRoutes()
 
-        print("✅ [SETUP] API routes configured.")
+        AppLog.server.info("API のルートを設定しました")
     }
 
 }
