@@ -19,26 +19,9 @@ struct APIDocsDriftTests {
   }
 
   /// docs/api.md に書かれていない，いまも実装にあるルート。
-  /// 記載の追加は #92 で行う。書いたら，ここから外す。
-  private static let knownUndocumented: Set<String> = [
-    "* /manifest.webmanifest",
-    "* /pwa-icon.png",
-    "* /albums/:id/variants",
-    "* /remote/playback",
-    "POST /remote/playback/open",
-    "POST /remote/playback/command",
-    "POST /albums/delete",
-    "POST /albums/:id/rename",
-    "POST /deleteVideosCompletely",
-    "POST /moveVideosToSystemTrash",
-    "* /trash",
-    "POST /trash/restore",
-    "DELETE /trash",
-    "POST /upload",
-    "GET /sync",
-    "PUT /sync",
-    "POST /sync"
-  ]
+  /// 新しいルートを足すときは，まず docs/api.md に書く。どうしても後回しにするときだけ，ここへ足す。
+  /// 書いたら，ここから外す(外さないと，一覧が古いと検出して失敗する)。
+  private static let knownUndocumented: Set<String> = []
 
   private static let repositoryRoot = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent()

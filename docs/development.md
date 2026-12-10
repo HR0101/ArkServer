@@ -8,15 +8,18 @@
 
 - [動作環境](#動作環境)
 - [ビルドと起動](#ビルドと起動)
+- [テスト](#テスト)
 - [データの保存場所](#データの保存場所)
 - [ソース構成](#ソース構成)
+- [Swift パッケージ](#swift-パッケージ)
+- [リリース](#リリース)
 
 ## 動作環境
 
 - macOS 15.5 以降
 - Xcode（Swift / SwiftUI）
-- 依存: Swifter（Swift Package Manager で導入済み）
-- App Sandbox: **無効**（`launchctl` / `pmset` / LaunchAgent 書き込みのため）。エンタイトルメントは `com.apple.developer.networking.multicast` のみ。
+- 依存: Swifter（HTTP サーバー．Swift Package Manager で導入済み）と，リポジトリ内のパッケージ `MediaServerKit`，`VoiceSeparationKit`（[Swift パッケージ](#swift-パッケージ)）
+- App Sandbox: **無効**（`launchctl` / `pmset` / LaunchAgent 書き込みのため）。エンタイトルメントのファイル（`ArkServer/ArkServer.entitlements`）は，**中身が空**です（付けている権限はありません）。
 
 ## ビルドと起動
 
@@ -26,6 +29,24 @@
 4. 同じ Wi‑Fi 上の iPhone で VideoPlayer を開くと、サーバーが自動的に一覧に出ます
 
 > スケジュール起動を使う場合は、ビルドしたアプリを `/Applications` など**固定の場所**へ配置してから設定画面で「適用」してください（plist にアプリのパスを書き込むため）。
+
+## テスト
+
+テストは，アプリ本体（`ArkServerTests`，Swift Testing）と，パッケージごとのテストの 2 か所にあります．CI（`.github/workflows/macos-ci.yml`）と同じ順で動かす手順は，次のとおりです．
+
+```bash
+# 1. パッケージのテスト（Xcode なしで動く）
+(cd Packages/MediaServerKit && swift test)
+
+# 2. アプリのテスト（並列にしない．画面を使うテストを飛ばす目印として CI=true を渡す）
+TEST_RUNNER_CI=true xcodebuild test \
+  -project ArkServer.xcodeproj -scheme ArkServer -destination 'platform=macOS' \
+  -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO
+```
+
+- **自分のライブラリを使わせない**：環境変数 `ARKSERVER_DATA_PARENT=<フォルダ>` を付けると，ライブラリの保存先が `<フォルダ>/Movies/MacVideoServerData` になります．テストを動かすときは，`TEST_RUNNER_ARKSERVER_DATA_PARENT=<フォルダ>` として渡すと，普段使っているライブラリに触れません．
+- **CI で除外しているテスト**：仮想環境で固まる，動画の同時復号を伴うテストなど（`macos-ci.yml` の `-skip-testing` を参照）．手元では，除外せずに動かせます．
+- **API ドキュメントとのずれ**：`APIDocsDriftTests` が，`docs/api.md` と実装したルートを突き合わせます．ルートを足したり消したりしたときは，[API](api.md) も更新してください．
 
 ## データの保存場所
 
@@ -38,6 +59,8 @@
 | 差分検出のフレーム指紋 | `~/Movies/MacVideoServerData/VariantSignatures.json`（作り直せるので消しても可） |
 | 視聴位置・履歴・お気に入り（クライアント共有） | `~/Movies/MacVideoServerData/websync.json`（1世代前は `websync.backup.json`） |
 | ダウンロード取込先 | `~/Downloads/VideoServerForMac_Media/` |
+
+保存先を変える環境変数 `ARKSERVER_DATA_PARENT` は，開発・テスト用です（[テスト](#テスト)）．
 
 起動時に上記の保存先を準備できない場合は，空のライブラリで処理を続けず，ライブラリ読み込みとHTTPサーバーを停止します．画面に表示される対象パスとエラー理由を確認し，フォルダの読み書き権限，ディスクの空き容量，保存先ボリュームの接続状態を解決してからアプリを再起動してください．
 
@@ -59,11 +82,14 @@ ArkServer/
     ├── Dashboard/
     ├── Library/
     ├── MediaAnalysis/
+    ├── MusicVideo/      # 曲の拍に合わせた動画の自動編集（ミュージックビデオ）
     ├── Navigation/
     ├── Playback/
+    ├── SceneExtraction/ # 動画解析と場面の切り出し
     ├── Server/
     ├── Settings/
-    └── Storage/
+    ├── Storage/
+    └── Updates/         # アプリ内アップデート（Models などの分けはなく，2 ファイル）
 ```
 
 各Featureは，必要に応じて次のフォルダを持ちます．
@@ -99,3 +125,22 @@ ArkServer/
 | `Features/MediaAnalysis/Models/TitleSimilarity.swift` | ファイル名の近さ（最長共通部分文字列の Dice 正規化） |
 | `Features/MediaAnalysis/Services/VariantSignatureStore.swift` | フレーム指紋のディスクキャッシュ（作り直しを避ける） |
 | `Features/Storage/ViewModels/StorageViewModel.swift` | 容量集計とストレージ整理操作 |
+| `Features/Server/Services/WebServerRoutes.swift` ほか | HTTP のルート登録．同期は `WebServerSyncRoutes.swift`，認証・Host/Origin の検証・ヘッダは `WebServerSecurity.swift` |
+| `Features/Server/Services/WebSyncStore.swift` | 視聴位置・履歴・お気に入りの保存とマージ（`websync.json`） |
+| `Features/Server/Services/WebClientHTML.swift` | ブラウザ用 Web UI（1 枚の HTML として配信） |
+| `Features/MusicVideo/` | 曲の拍・構造の解析（`BeatAnalyzer`，`MusicStructureAnalyzer`），カット割り（`CutPlanner`），合成と書き出し（`MusicVideoComposer`） |
+| `Features/SceneExtraction/` | 動画の解析（`VideoAnalysisPipeline`）と，盛り上がりの候補の検出・書き出し（`CandidateDetector`，`ClipExporter`） |
+| `Features/Updates/AppUpdater.swift` | GitHub Releases の確認，DMG のダウンロード・検証，アプリの差し替え |
+
+## Swift パッケージ
+
+`Packages/` に，Xcode プロジェクトから参照するローカルパッケージが 2 つあります．どちらも `swift test` だけで動かせます．
+
+| パッケージ | 役割 |
+|---|---|
+| `MediaServerKit` | HTTP サーバーの判定ロジック（UI やフレームワークに依存しない純粋な部分）．PIN の検証と総当たり対策（`PINSecurity`），`Range` の解析（`RangeHeader`），アップロードのファイル名の検査（`UploadFilename`），サムネイルの要求の検証（`ThumbnailRequest`），同時に処理するリクエスト数の上限（`InFlightLimiter`），Host / Origin の検証（`RequestGuard`），クライアントとやりとりする型（`RemoteModels`） |
+| `VoiceSeparationKit` | 音声の成分分離．声の倍音を削って声以外の音を残す処理（`HarmonicRemover`），声がある区間の検出（`SpeechActivityDetector`，Apple の音分類を使用），声と背景への分離（`VoiceSeparator`）．ミュージックビデオの素材動画の音声の調整で使う |
+
+## リリース
+
+`main` への反映で，署名・公証済みの DMG を GitHub Releases に公開します．手順と注意点は，[アップデート配信ルール](../RELEASING.md)を参照してください．
