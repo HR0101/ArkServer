@@ -62,6 +62,45 @@ nonisolated struct HBSecurityHeadersMiddleware: RouterMiddleware {
     }
 }
 
+/// 1 リクエストごとに，結果（ステータスと所要時間）を記録する．Swifter 版の `AccessLoggingHttpServer` と同じ内容．
+/// ルーターが投げるエラー（404 など）も，ステータスを読み取ってから，そのまま投げ直す．
+nonisolated struct HBAccessLogMiddleware: RouterMiddleware {
+    typealias Context = ArkRequestContext
+
+    let record: @Sendable (AccessLogRecord) -> Void
+
+    func handle(_ request: Request, context: Context, next: @concurrent (Request, Context) async throws -> Response) async throws -> Response {
+        let clock = ContinuousClock()
+        let start = clock.now
+        let status: Int
+        do {
+            let response = try await next(request, context)
+            status = Int(response.status.code)
+            log(request, context, status: status, since: start, clock: clock)
+            return response
+        } catch let error as any HTTPResponseError {
+            log(request, context, status: Int(error.status.code), since: start, clock: clock)
+            throw error
+        } catch {
+            log(request, context, status: 500, since: start, clock: clock)
+            throw error
+        }
+    }
+
+    private func log(_ request: Request, _ context: Context, status: Int, since start: ContinuousClock.Instant, clock: ContinuousClock) {
+        let elapsed = start.duration(to: clock.now)
+        let milliseconds = Int(elapsed.components.seconds * 1_000 + elapsed.components.attoseconds / 1_000_000_000_000_000)
+        record(AccessLogRecord(
+            date: Date(),
+            clientIP: context.clientIP,
+            method: request.method.rawValue,
+            target: request.uri.path,
+            status: status,
+            durationMilliseconds: milliseconds
+        ))
+    }
+}
+
 /// Host / Origin の検証（DNS Rebinding と CSRF の対策）．判定は MediaServerKit の `RequestGuard`．
 nonisolated struct HBRequestGuardMiddleware: RouterMiddleware {
     typealias Context = ArkRequestContext

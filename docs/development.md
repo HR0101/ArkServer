@@ -10,6 +10,7 @@
 - [ビルドと起動](#ビルドと起動)
 - [テストの実行](#テストの実行)
 - [データの保存場所](#データの保存場所)
+- [ログ](#ログ)
 - [ソース構成](#ソース構成)
 
 ## 動作環境
@@ -60,6 +61,37 @@ swift test --package-path Packages/VoiceSeparationKit
 | ダウンロード取込先 | `~/Downloads/VideoServerForMac_Media/` |
 
 起動時に上記の保存先を準備できない場合は，空のライブラリで処理を続けず，ライブラリ読み込みとHTTPサーバーを停止します．画面に表示される対象パスとエラー理由を確認し，フォルダの読み書き権限，ディスクの空き容量，保存先ボリュームの接続状態を解決してからアプリを再起動してください．
+
+## ログ
+
+ログ出力は `print` を使わず，`OSLog` の `Logger` に統一しています．`ArkServer/Common/Utilities/AppLog.swift` に用途別の `Logger`（`server`，`import`，`drop`，`export`，`duplicate`，`playback`，`library-persistence`，`websync`，`WebClient`，`access`）があるので，新しいログはここから出します．`print` を足すとテスト（`AccessLoggingTests`）が失敗します．
+
+ログは Console.app，または次のコマンドで見られます．
+
+```bash
+log stream --level info --predicate 'subsystem == "hr.AllServerForMac"'
+```
+
+`Logger` の文字列は，リリースビルドでは既定で伏せ字（`<private>`）になります．ファイル名やパスは利用者のデータなので，既定のままにします．件数や状態のように，個人情報を含まない値だけ `privacy: .public` にしてください．
+
+### アクセスログ（ファイル）
+
+HTTP サーバー（Swifter 版・Hummingbird 版のどちらも）は，1 リクエスト 1 行で `~/Library/Logs/ArkServer/access.log` に追記します．
+
+```text
+2026-12-10T11:30:37.782Z 192.168.0.5 GET /thumbnail/0F3A… 200 12ms
+```
+
+| 項目 | 内容 |
+|---|---|
+| 残すもの | 時刻（UTC），接続元 IP，メソッド，パス，ステータス，所要時間（ハンドラが応答を返すまで） |
+| 残さないもの | クエリ（`?pin=` を含む），`X-Auth-PIN` ヘッダー，Cookie |
+| 上限 | 1 ファイル 5 MiB．超えると `access.log.1` へ回し，3 世代まで残す（合計で最大 20 MiB 程度） |
+| 権限 | フォルダは 0700，ファイルは 0600（接続元 IP とパスが残るため） |
+
+リクエストに改行などの制御文字を混ぜても，ログは 1 件 1 行のままです（偽のログ行を作られないようにしています）．書き込みに失敗しても，サーバーは止まらず，原因を `access` カテゴリの `OSLog` に残します．
+
+置き場所は，環境変数 `ARKSERVER_LOG_DIR` で変えられます．`ARKSERVER_DATA_PARENT` を使っているとき（テストや確認用の隔離環境）は，その下の `Logs/` に置き，実際のログを汚しません．
 
 ## ソース構成
 

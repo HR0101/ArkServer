@@ -30,6 +30,8 @@ nonisolated struct HBServerDependencies: Sendable {
     let library: HBLibraryServices
     let media: HBMediaServices
     let onAccess: @Sendable (HBAccessRecord) -> Void
+    /// 1 リクエストごとの結果（ステータス・所要時間）の記録先．既定では何もしない．
+    var accessLog: @Sendable (AccessLogRecord) -> Void = { _ in }
 }
 
 // MARK: - ルーター
@@ -42,6 +44,8 @@ nonisolated enum HBRouterFactory {
         // HEAD は GET と同じ経路で（本文なしで）答える．Swifter 版はメソッドを区別しなかったため，互換のため．
         let router = Router(context: ArkRequestContext.self, options: [.autoGenerateHeadEndpoints])
         router.add(middleware: HBSecurityHeadersMiddleware(scriptHash: WebClientResources.scriptHash(ofPage: dependencies.content.page)))
+        // アクセスログは，Host/Origin 検証の外側に置く．403 や 401，404 も記録するため．
+        router.add(middleware: HBAccessLogMiddleware(record: dependencies.accessLog))
         router.add(middleware: HBRequestGuardMiddleware(
             extraAllowedHosts: dependencies.extraAllowedHosts,
             onRejected: dependencies.onAccess
