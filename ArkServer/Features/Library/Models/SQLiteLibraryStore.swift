@@ -301,27 +301,41 @@ nonisolated final class SQLiteLibraryStore: LibraryStore, @unchecked Sendable {
   }
 
   /// 変わった行だけを書き，無くなった行を消す．
+  ///
+  /// 既存の行を 1 回で読み出し，Swift 側で比べて，変わった行だけに書き込み文を実行する
+  /// （行ごとに SQL を実行すると，件数が多いライブラリで遅いため）．
   private static func syncRows(
     table: String,
     rows: [(id: String, position: Int, name: String, json: Data)],
     in db: Database
   ) throws {
-    let existing = try Set(String.fetchAll(db, sql: "SELECT id FROM \(table)"))
-    let keptIDs = Set(rows.map(\.id))
-
-    for removedID in existing.subtracting(keptIDs) {
-      try db.execute(sql: "DELETE FROM \(table) WHERE id = ?", arguments: [removedID])
+    struct StoredRow: Equatable {
+      let position: Int
+      let name: String
+      let json: Data
     }
-    // 内容・順序・名前のどれかが変わった行だけを書き換える（変わらない行は触らない）．
-    for row in rows {
-      try db.execute(
-        sql: """
-          INSERT INTO \(table) (id, position, name, json) VALUES (?, ?, ?, ?)
-          ON CONFLICT(id) DO UPDATE SET position = excluded.position, name = excluded.name, json = excluded.json
-          WHERE position IS NOT excluded.position OR name IS NOT excluded.name OR json IS NOT excluded.json
-          """,
-        arguments: [row.id, row.position, row.name, row.json]
-      )
+
+    var existing: [String: StoredRow] = [:]
+    existing.reserveCapacity(rows.count)
+    let cursor = try Row.fetchCursor(db, sql: "SELECT id, position, name, json FROM \(table)")
+    while let row = try cursor.next() {
+      existing[row[0] as String] = StoredRow(position: row[1], name: row[2], json: row[3])
+    }
+
+    let keptIDs = Set(rows.map(\.id))
+    let removedIDs = existing.keys.filter { !keptIDs.contains($0) }
+    if !removedIDs.isEmpty {
+      let delete = try db.makeStatement(sql: "DELETE FROM \(table) WHERE id = ?")
+      for id in removedIDs { try delete.execute(arguments: [id]) }
+    }
+
+    // 内容・順序・名前のどれかが変わった行（と，新しい行）だけを書く．
+    let upsert = try db.makeStatement(sql: """
+      INSERT INTO \(table) (id, position, name, json) VALUES (?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET position = excluded.position, name = excluded.name, json = excluded.json
+      """)
+    for row in rows where existing[row.id] != StoredRow(position: row.position, name: row.name, json: row.json) {
+      try upsert.execute(arguments: [row.id, row.position, row.name, row.json])
     }
   }
 
