@@ -3,6 +3,7 @@ import AppKit
 import AVFoundation
 import CryptoKit
 import Combine
+import MediaServerKit
 import Darwin
 import Dispatch
 import ImageIO
@@ -241,16 +242,36 @@ class LibraryViewModel: ObservableObject {
     /// 保存先の準備（ディレクトリ作成）をやり直すために覚えておく．
     private var storageDirectoriesToPrepare: [URL] = []
 
-    @Published private(set) var storageInitializationError: LibraryStorageInitializationError?
+    @Published private(set) var storageInitializationError: LibraryStorageInitializationError? {
+        didSet { refreshHealthSnapshot() }
+    }
 
     /// ライブラリの読み込みに失敗した理由．nil でなければ，空で初期化せず画面で復旧を促す．
-    @Published var libraryLoadFailure: LibraryLoadFailure?
+    @Published var libraryLoadFailure: LibraryLoadFailure? {
+        didSet { refreshHealthSnapshot() }
+    }
 
     /// 直近の保存に失敗していれば，その内容．画面の警告バナーに出す．
     @Published var librarySaveFailure: LibrarySaveFailure?
 
     /// このビルドより新しい形式のライブラリを開いたとき，その形式の版．nil でなければ読み取り専用．
-    @Published var libraryReadOnlySchemaVersion: Int?
+    @Published var libraryReadOnlySchemaVersion: Int? {
+        didSet { refreshHealthSnapshot() }
+    }
+
+    /// ライブラリの状態．HTTP のスレッドから読む（`GET /healthz`）．メインスレッドの外から `@Published` を読まないための写し．
+    nonisolated let snapshotHealth = LockedBox<LibraryHealth>(.ready)
+
+    /// `snapshotHealth` を，いまの状態に合わせる．値が変わったときと，サーバーの起動時に呼ぶ（init の途中では呼べないため）．
+    func refreshHealthSnapshot() {
+        if storageInitializationError != nil || libraryLoadFailure != nil {
+            snapshotHealth.value = .failed
+        } else if isLibraryReadOnly {
+            snapshotHealth.value = .readOnly
+        } else {
+            snapshotHealth.value = .ready
+        }
+    }
 
     var isLibraryReadOnly: Bool { libraryReadOnlySchemaVersion != nil }
 

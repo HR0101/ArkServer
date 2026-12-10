@@ -32,6 +32,8 @@ nonisolated struct HBServerDependencies: Sendable {
     let onAccess: @Sendable (HBAccessRecord) -> Void
     /// 1 リクエストごとの結果（ステータス・所要時間）の記録先．既定では何もしない．
     var accessLog: @Sendable (AccessLogRecord) -> Void = { _ in }
+    /// `GET /healthz` の判定に使う，ライブラリの状態とディスクの空き．
+    var health: @Sendable () -> HealthInputs = { .healthy }
 }
 
 // MARK: - ルーター
@@ -68,6 +70,26 @@ nonisolated enum HBRouterFactory {
                 headers: [.contentType: "application/manifest+json; charset=utf-8", .cacheControl: "no-cache"],
                 body: .init(byteBuffer: ByteBuffer(string: dependencies.content.manifest))
             )
+        }
+
+        // 死活監視用．PIN なしでは状態の 1 値だけ，PIN が合う（認証オフを含む）と詳細を返す．
+        // PIN を提示して間違えた場合も 401 にはせず，簡易な応答にする（監視ツールが止まらないように）．
+        router.get("healthz") { request, context in
+            dependencies.onAccess(HBAccessRecord(ip: context.clientIP, method: "GET", path: request.uri.description, authorized: true))
+            let detailed = ServerAuthPolicy.authorize(
+                level: .standard,
+                settings: dependencies.authSettings.value,
+                presentedPIN: ServerAuthPolicy.extractPIN(
+                    headerValue: request.headers[HBHeaderName.authPIN],
+                    cookieHeader: request.headers[.cookie],
+                    queryValue: request.uri.queryParameters.get("pin"),
+                    method: request.method.rawValue,
+                    path: request.uri.path
+                ),
+                ip: context.clientIP,
+                lockout: dependencies.lockout
+            )
+            return HealthAPI.response(inputs: dependencies.health(), uptime: dependencies.status().uptime, detailed: detailed).hbResponse
         }
 
         router.get("pwa-icon.png") { request, context in

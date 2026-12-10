@@ -15,6 +15,8 @@ nonisolated enum APIResponse: Sendable {
     case notFound
     case conflict(String)
     case payloadTooLarge(String)
+    /// 503 と JSON 本文（`/healthz` が，ライブラリを使えないときに返す）．
+    case serviceUnavailable(Data)
     case internalError
 }
 
@@ -31,6 +33,32 @@ nonisolated enum APIJSON {
         if iso8601Dates { encoder.dateEncodingStrategy = .iso8601 }
         guard let data = try? encoder.encode(value) else { return .internalError }
         return .json(data)
+    }
+}
+
+// MARK: - 死活監視（/healthz）
+
+/// `/healthz` の判定に必要な，アプリ側の状態．
+nonisolated struct HealthInputs: Sendable {
+    var library: LibraryHealth
+    var freeDiskBytes: Int64?
+
+    static let healthy = HealthInputs(library: .ready, freeDiskBytes: nil)
+}
+
+nonisolated enum HealthAPI {
+    /// `GET /healthz`．認証なしでは状態の 1 値だけ，認証済み（認証オフを含む）では詳細を返す．
+    /// ライブラリを使えないときだけ 503．
+    static func response(inputs: HealthInputs, uptime: Int, detailed: Bool) -> APIResponse {
+        let report = HealthEvaluator.evaluate(library: inputs.library, freeDiskBytes: inputs.freeDiskBytes, uptime: uptime)
+        let body = detailed ? HealthEvaluator.detailJSON(report) : HealthEvaluator.summaryJSON(report)
+        return report.status == .error ? .serviceUnavailable(body) : .json(body, noStore: true)
+    }
+
+    /// `url` を含むボリュームの空き容量（バイト）．取得できなければ nil．
+    static func freeDiskBytes(at url: URL) -> Int64? {
+        let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        return values?.volumeAvailableCapacityForImportantUsage
     }
 }
 

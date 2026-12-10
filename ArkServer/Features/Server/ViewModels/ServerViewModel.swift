@@ -268,7 +268,7 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
     }
 
     /// 認可レベルに応じて，リクエストが許可されるかを判定する（判定そのものは MediaServerKit の共通ロジック）．
-    private func isAuthorized(_ request: HttpRequest, level: AuthLevel) -> Bool {
+    func isAuthorized(_ request: HttpRequest, level: AuthLevel) -> Bool {
         ServerAuthPolicy.authorize(
             level: level,
             settings: authSettingsBox.value,
@@ -407,6 +407,7 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
 
     /// Hummingbird 版に渡す依存．アプリの状態そのものではなく，スレッドセーフな値と関数だけを渡す．
     private func makeHummingbirdDependencies(dataManager: LibraryViewModel) -> HBServerDependencies {
+        dataManager.refreshHealthSnapshot()
         let startTime = snapshotServerStartTime
         let uploadLimit = maxUploadBytesBox
         return HBServerDependencies(
@@ -423,8 +424,16 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
             onAccess: { [weak self] record in
                 self?.recordAccess(ip: record.ip, method: record.method, path: record.path, authorized: record.authorized)
             },
-            accessLog: { AccessLogFile.record($0) }
+            accessLog: { AccessLogFile.record($0) },
+            health: Self.healthProbe(dataManager: dataManager)
         )
+    }
+
+    /// `GET /healthz` が使う，ライブラリの状態とディスクの空き．HTTP のスレッドから呼ばれるので，スナップショットだけを読む．
+    nonisolated static func healthProbe(dataManager: LibraryViewModel) -> @Sendable () -> HealthInputs {
+        let health = dataManager.snapshotHealth
+        let storage = dataManager.videoStorageURL
+        return { HealthInputs(library: health.value, freeDiskBytes: HealthAPI.freeDiskBytes(at: storage)) }
     }
 
     /// Hummingbird 版のルートが使う，動画配信・サムネイル・アップロード・プロキシ・終了への入口．
