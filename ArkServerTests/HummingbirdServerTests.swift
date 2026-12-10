@@ -13,11 +13,46 @@ import XCTest
 final class HummingbirdServerTests: XCTestCase {
   private static let testPIN = "123456"
 
+  /// ライブラリ・同期・再生の代わり．変更の呼び出しを `calls` に溜める．
+  private final class FakeLibrary: @unchecked Sendable {
+    let snapshot = LockedBox(LibrarySnapshotData(videos: [], albums: []))
+    let calls = LockedBox<[String]>([])
+    let remoteSnapshot = LockedBox(RemotePlaybackSnapshot.idle)
+    let remoteHandlesCommands = LockedBox(true)
+    let syncStore = WebSyncStore(rootURL: URL(fileURLWithPath: NSTemporaryDirectory()), persistenceEnabled: false)
+
+    func record(_ call: String) { calls.value.append(call) }
+
+    var services: HBLibraryServices {
+      HBLibraryServices(
+        snapshot: { [snapshot] in snapshot.value },
+        fileMetadata: { _ in VideoFileMetadata(size: 1_234, modificationDate: nil, accessDate: nil) },
+        storageURLs: { (URL(fileURLWithPath: "/nonexistent/videos"), URL(fileURLWithPath: "/nonexistent/downloads")) },
+        variantsResult: { [self] albumID, targets, _ in
+          record("variants \(albumID.uuidString) targets=\(targets.count)")
+          return RemoteVariantScanResult(state: RemoteVariantScanResult.readyState, scanned: 0, total: 0, groups: [])
+        },
+        createAlbum: { [self] create in record("create \(create.name) \(create.type.rawValue)") },
+        renameAlbum: { [self] rename in record("rename \(rename.albumID.uuidString) \(rename.name)") },
+        moveVideos: { [self] move in record("move \(move.videoIDs.count) \(move.sourceAlbumID.uuidString) \(move.targetAlbumID.uuidString)") },
+        restoreFromTrash: { [self] ids in record("restore \(ids.count)") },
+        syncStore: syncStore,
+        remoteSnapshot: { [remoteSnapshot] in remoteSnapshot.value },
+        remoteOpen: { [self] open in record("open \(open.current.id.uuidString) playlist=\(open.playlist.count)") },
+        remoteCommand: { [self] command in
+          record("command \(command.action.rawValue)")
+          return remoteHandlesCommands.value
+        }
+      )
+    }
+  }
+
   /// テスト用の依存．アクセスログは `records` に溜める．
   private final class Fixture: @unchecked Sendable {
     let settings: LockedBox<ServerAuthSettings>
     let lockout = PINLockoutTracker()
     let records = LockedBox<[HBAccessRecord]>([])
+    let library = FakeLibrary()
     let engine = HummingbirdServerEngine()
     private(set) var port = 0
 
@@ -36,6 +71,7 @@ final class HummingbirdServerTests: XCTestCase {
         lockout: lockout,
         extraAllowedHosts: extraAllowedHosts,
         status: { HBServerStatus(uptime: 42, maxUploadBytes: 1_000) },
+        library: library.services,
         onAccess: { [records] record in records.value.append(record) }
       )
       port = try await engine.start(port: 0, dependencies: dependencies)
@@ -59,12 +95,13 @@ final class HummingbirdServerTests: XCTestCase {
     method: String = "GET",
     path: String,
     host: String = "localhost",
-    headers: [String: String] = [:]
+    headers: [String: String] = [:],
+    body: String = ""
   ) async throws -> Reply {
     let port = fixture.port
-    var request = "\(method) \(path) HTTP/1.1\r\nHost: \(host)\r\nConnection: close\r\nContent-Length: 0\r\n"
+    var request = "\(method) \(path) HTTP/1.1\r\nHost: \(host)\r\nConnection: close\r\nContent-Length: \(body.utf8.count)\r\n"
     for (name, value) in headers { request += "\(name): \(value)\r\n" }
-    request += "\r\n"
+    request += "\r\n" + body
     let payload = request
 
     let raw: String = try await withCheckedThrowingContinuation { continuation in
@@ -350,6 +387,7 @@ final class HummingbirdServerTests: XCTestCase {
       lockout: fixture.lockout,
       extraAllowedHosts: [],
       status: { HBServerStatus(uptime: 0, maxUploadBytes: 0) },
+      library: fixture.library.services,
       onAccess: { _ in }
     )
     let secondPort = try await again.start(port: port, dependencies: dependencies)
@@ -377,6 +415,7 @@ final class HummingbirdServerTests: XCTestCase {
       lockout: first.lockout,
       extraAllowedHosts: [],
       status: { HBServerStatus(uptime: 0, maxUploadBytes: 0) },
+      library: first.library.services,
       onAccess: { _ in }
     )
     do {
@@ -385,6 +424,207 @@ final class HummingbirdServerTests: XCTestCase {
       await clash.stop()
     } catch {
       XCTAssertFalse(clash.isRunning, "失敗したら稼働中扱いにしない")
+    }
+  }
+
+  // MARK: - 段階 2：軽い API
+
+  private static let pinHeader = ["X-Auth-PIN": testPIN]
+
+  /// 動画 2 本（うち 1 本はゴミ箱）と，システムアルバム 1 つ + カスタムアルバム 1 つを入れておく．
+  private func seedLibrary(_ fixture: Fixture) -> (allAlbum: Album, customAlbum: Album, live: VideoItem, trashed: VideoItem) {
+    func video(_ name: String, trashed: Bool) -> VideoItem {
+      VideoItem(id: UUID(), originalFilename: name, internalFilename: name, duration: 12, importDate: Date(timeIntervalSince1970: 1_000), creationDate: nil, fileHash: "h", isInTrash: trashed)
+    }
+    let live = video("live.mp4", trashed: false)
+    let trashed = video("trashed.mp4", trashed: true)
+    let all = Album(id: UUID(), name: LibraryViewModel.allVideosAlbumName, videoIDs: [live.id, trashed.id], type: .video)
+    let custom = Album(id: UUID(), name: "Trip", videoIDs: [live.id, trashed.id], type: .video)
+    fixture.library.snapshot.value = LibrarySnapshotData(videos: [live, trashed], albums: [all, custom])
+    return (all, custom, live, trashed)
+  }
+
+  func testLightRoutesRequirePIN() async throws {
+    try await withServer { server in
+      for (method, path) in [("GET", "/albums"), ("GET", "/trash"), ("GET", "/sync"), ("GET", "/remote/playback"),
+                             ("POST", "/albums/create"), ("POST", "/move"), ("PUT", "/sync")] {
+        let reply = try await send(server, method: method, path: path)
+        XCTAssertEqual(reply.status, 401, "\(method) \(path)")
+      }
+    }
+  }
+
+  func testAlbumsListsCountsWithoutTrashedVideos() async throws {
+    try await withServer { server in
+      let seeded = seedLibrary(server)
+      let reply = try await send(server, path: "/albums", headers: Self.pinHeader)
+      XCTAssertEqual(reply.status, 200)
+      XCTAssertEqual(reply.headers["content-type"], "application/json")
+      let albums = try JSONDecoder().decode([RemoteAlbumInfo].self, from: Data(reply.body.utf8))
+      XCTAssertEqual(albums.map(\.name), [LibraryViewModel.allVideosAlbumName, "Trip"])
+      XCTAssertEqual(albums.map(\.videoCount), [1, 1], "ゴミ箱の動画は数えない")
+      XCTAssertEqual(albums.first?.coverVideoID, seeded.live.id.uuidString)
+    }
+  }
+
+  func testAlbumVideosValidatesIDAndReturnsMembers() async throws {
+    try await withServer { server in
+      let seeded = seedLibrary(server)
+      let bad = try await send(server, path: "/albums/not-a-uuid/videos", headers: Self.pinHeader)
+      XCTAssertEqual(bad.status, 400)
+      let missing = try await send(server, path: "/albums/\(UUID().uuidString)/videos", headers: Self.pinHeader)
+      XCTAssertEqual(missing.status, 404)
+
+      let ok = try await send(server, path: "/albums/\(seeded.customAlbum.id.uuidString)/videos", headers: Self.pinHeader)
+      XCTAssertEqual(ok.status, 200)
+      let decoder = JSONDecoder()
+      decoder.dateDecodingStrategy = .iso8601
+      let videos = try decoder.decode([RemoteVideoInfo].self, from: Data(ok.body.utf8))
+      XCTAssertEqual(videos.map(\.filename), ["live.mp4"], "ゴミ箱の動画は出さない")
+      XCTAssertEqual(videos.first?.fileSize, 1_234, "実ファイルの属性を載せる")
+      XCTAssertEqual(videos.first?.parentAlbumID, seeded.customAlbum.id.uuidString)
+    }
+  }
+
+  func testVariantsReturnsNotFoundForUnknownAlbumAndPassesTargets() async throws {
+    try await withServer { server in
+      let seeded = seedLibrary(server)
+      let missing = try await send(server, path: "/albums/\(UUID().uuidString)/variants", headers: Self.pinHeader)
+      XCTAssertEqual(missing.status, 404)
+
+      let ok = try await send(server, path: "/albums/\(seeded.customAlbum.id.uuidString)/variants?tolerance=0.5", headers: Self.pinHeader)
+      XCTAssertEqual(ok.status, 200)
+      let result = try JSONDecoder().decode(RemoteVariantScanResult.self, from: Data(ok.body.utf8))
+      XCTAssertTrue(result.isReady)
+      XCTAssertEqual(server.library.calls.value.filter { $0.hasPrefix("variants") }.count, 1)
+    }
+  }
+
+  func testTrashListsOnlyTrashedVideos() async throws {
+    try await withServer { server in
+      _ = seedLibrary(server)
+      let reply = try await send(server, path: "/trash", headers: Self.pinHeader)
+      XCTAssertEqual(reply.status, 200)
+      let decoder = JSONDecoder()
+      decoder.dateDecodingStrategy = .iso8601
+      let videos = try decoder.decode([RemoteVideoInfo].self, from: Data(reply.body.utf8))
+      XCTAssertEqual(videos.map(\.filename), ["trashed.mp4"])
+    }
+  }
+
+  func testCreateAlbumValidatesBodyAndCallsService() async throws {
+    try await withServer { server in
+      let bad = try await send(server, method: "POST", path: "/albums/create", headers: Self.pinHeader, body: "not json")
+      XCTAssertEqual(bad.status, 400)
+
+      let ok = try await send(server, method: "POST", path: "/albums/create", headers: Self.pinHeader, body: #"{"name":"Trip","type":"photo"}"#)
+      XCTAssertEqual(ok.status, 200)
+      XCTAssertEqual(ok.body, "Created")
+      XCTAssertEqual(server.library.calls.value, ["create Trip photo"])
+    }
+  }
+
+  func testRenameAlbumChecksNamesAndConflicts() async throws {
+    try await withServer { server in
+      let seeded = seedLibrary(server)
+      let path = "/albums/\(seeded.customAlbum.id.uuidString)/rename"
+
+      let empty = try await send(server, method: "POST", path: path, headers: Self.pinHeader, body: #"{"name":"   "}"#)
+      XCTAssertEqual(empty.status, 400)
+      let reserved = try await send(server, method: "POST", path: path, headers: Self.pinHeader, body: #"{"name":"ALL VIDEOS"}"#)
+      XCTAssertEqual(reserved.status, 400)
+      let system = try await send(server, method: "POST", path: "/albums/\(seeded.allAlbum.id.uuidString)/rename", headers: Self.pinHeader, body: #"{"name":"Mine"}"#)
+      XCTAssertEqual(system.status, 400, "システムアルバムは名前を変えられない")
+      let unknown = try await send(server, method: "POST", path: "/albums/\(UUID().uuidString)/rename", headers: Self.pinHeader, body: #"{"name":"Mine"}"#)
+      XCTAssertEqual(unknown.status, 404)
+
+      let ok = try await send(server, method: "POST", path: path, headers: Self.pinHeader, body: #"{"name":"  Holiday  "}"#)
+      XCTAssertEqual(ok.status, 200)
+      XCTAssertEqual(server.library.calls.value, ["rename \(seeded.customAlbum.id.uuidString) Holiday"], "前後の空白は取り除く")
+    }
+  }
+
+  func testRenameAlbumRejectsDuplicateName() async throws {
+    try await withServer { server in
+      let seeded = seedLibrary(server)
+      var snapshot = server.library.snapshot.value
+      snapshot.albums.append(Album(id: UUID(), name: "Other", videoIDs: [], type: .video))
+      server.library.snapshot.value = snapshot
+
+      let reply = try await send(server, method: "POST", path: "/albums/\(seeded.customAlbum.id.uuidString)/rename", headers: Self.pinHeader, body: #"{"name":"Other"}"#)
+      XCTAssertEqual(reply.status, 409)
+      XCTAssertTrue(server.library.calls.value.isEmpty)
+    }
+  }
+
+  func testMoveAndRestoreValidateBodies() async throws {
+    try await withServer { server in
+      let a = UUID().uuidString, b = UUID().uuidString, v = UUID().uuidString
+      let badMove = try await send(server, method: "POST", path: "/move", headers: Self.pinHeader, body: #"{"videoIds":["\#(v)"],"sourceAlbumId":"x","targetAlbumId":"\#(b)"}"#)
+      XCTAssertEqual(badMove.status, 400)
+      let move = try await send(server, method: "POST", path: "/move", headers: Self.pinHeader, body: #"{"videoIds":["\#(v)"],"sourceAlbumId":"\#(a)","targetAlbumId":"\#(b)"}"#)
+      XCTAssertEqual(move.status, 200)
+
+      let noIDs = try await send(server, method: "POST", path: "/trash/restore", headers: Self.pinHeader, body: #"{"videoIds":["nope"]}"#)
+      XCTAssertEqual(noIDs.status, 400)
+      let restore = try await send(server, method: "POST", path: "/trash/restore", headers: Self.pinHeader, body: #"{"videoIds":["\#(v)"]}"#)
+      XCTAssertEqual(restore.status, 200)
+
+      XCTAssertEqual(server.library.calls.value, ["move 1 \(a) \(b)", "restore 1"])
+    }
+  }
+
+  func testSyncRoundTripAndNoStore() async throws {
+    try await withServer { server in
+      let get = try await send(server, path: "/sync", headers: Self.pinHeader)
+      XCTAssertEqual(get.status, 200)
+      XCTAssertEqual(get.headers["cache-control"], "no-store")
+
+      let bad = try await send(server, method: "PUT", path: "/sync", headers: Self.pinHeader, body: "not json")
+      XCTAssertEqual(bad.status, 400)
+
+      let body = #"{"favorites":{"vid1":{"on":true,"at":1700000000000}}}"#
+      for method in ["PUT", "POST"] {
+        let put = try await send(server, method: method, path: "/sync", headers: Self.pinHeader, body: body)
+        XCTAssertEqual(put.status, 200, method)
+        XCTAssertTrue(put.body.contains("vid1"), "マージ結果を返す（\(method)）")
+      }
+      let after = try await send(server, path: "/sync", headers: Self.pinHeader)
+      XCTAssertTrue(after.body.contains("vid1"))
+    }
+  }
+
+  func testRemotePlaybackStateOpenAndCommand() async throws {
+    try await withServer { server in
+      let seeded = seedLibrary(server)
+
+      let state = try await send(server, path: "/remote/playback", headers: Self.pinHeader)
+      XCTAssertEqual(state.status, 200)
+      XCTAssertTrue(state.body.contains(#""isAvailable":false"#))
+
+      let unknown = try await send(server, method: "POST", path: "/remote/playback/open", headers: Self.pinHeader, body: #"{"videoID":"\#(UUID().uuidString)"}"#)
+      XCTAssertEqual(unknown.status, 404)
+      let trashed = try await send(server, method: "POST", path: "/remote/playback/open", headers: Self.pinHeader, body: #"{"videoID":"\#(seeded.trashed.id.uuidString)"}"#)
+      XCTAssertEqual(trashed.status, 404, "ゴミ箱の動画は開けない")
+
+      let open = try await send(server, method: "POST", path: "/remote/playback/open", headers: Self.pinHeader, body: #"{"videoID":"\#(seeded.live.id.uuidString)","albumID":"\#(seeded.customAlbum.id.uuidString)"}"#)
+      XCTAssertEqual(open.status, 200)
+      XCTAssertEqual(open.body, "Opened")
+
+      let badCommand = try await send(server, method: "POST", path: "/remote/playback/command", headers: Self.pinHeader, body: #"{"action":"explode"}"#)
+      XCTAssertEqual(badCommand.status, 400)
+      let command = try await send(server, method: "POST", path: "/remote/playback/command", headers: Self.pinHeader, body: #"{"action":"pause"}"#)
+      XCTAssertEqual(command.status, 200)
+
+      server.library.remoteHandlesCommands.value = false
+      let unhandled = try await send(server, method: "POST", path: "/remote/playback/command", headers: Self.pinHeader, body: #"{"action":"pause"}"#)
+      XCTAssertEqual(unhandled.status, 409, "再生中のプレイヤーが無いとき")
+
+      XCTAssertEqual(server.library.calls.value, [
+        "open \(seeded.live.id.uuidString) playlist=1",
+        "command pause",
+        "command pause",
+      ])
     }
   }
 }

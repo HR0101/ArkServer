@@ -388,7 +388,8 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
 
     /// Hummingbird 版サーバーを起動する（実験的）．
     private func startHummingbirdServer(port: Int) {
-        let dependencies = makeHummingbirdDependencies()
+        guard let dataManager else { return }
+        let dependencies = makeHummingbirdDependencies(dataManager: dataManager)
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -404,7 +405,7 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
     }
 
     /// Hummingbird 版に渡す依存．アプリの状態そのものではなく，スレッドセーフな値と関数だけを渡す．
-    private func makeHummingbirdDependencies() -> HBServerDependencies {
+    private func makeHummingbirdDependencies(dataManager: LibraryViewModel) -> HBServerDependencies {
         let startTime = snapshotServerStartTime
         let uploadLimit = maxUploadBytesBox
         return HBServerDependencies(
@@ -416,8 +417,52 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
                 let uptime = startTime.value.map { Int(Date().timeIntervalSince($0)) } ?? 0
                 return HBServerStatus(uptime: uptime, maxUploadBytes: uploadLimit.value)
             },
+            library: makeHummingbirdLibraryServices(dataManager: dataManager),
             onAccess: { [weak self] record in
                 self?.recordAccess(ip: record.ip, method: record.method, path: record.path, authorized: record.authorized)
+            }
+        )
+    }
+
+    /// Hummingbird 版のルートが使うライブラリ・同期・再生への入口．
+    /// 変更は，Swifter 版と同じく，メインスレッドで反映してから応答する．
+    private func makeHummingbirdLibraryServices(dataManager: LibraryViewModel) -> HBLibraryServices {
+        let scanner = variantScanner
+        let remote = remotePlaybackSession
+        return HBLibraryServices(
+            snapshot: { dataManager.snapshotLibrary.value },
+            fileMetadata: { dataManager.fileMetadata(for: $0) },
+            storageURLs: { (dataManager.videoStorageURL, dataManager.downloadStorageURL) },
+            variantsResult: { albumID, targets, tuning in
+                scanner.result(
+                    albumID: albumID,
+                    targets: targets,
+                    tolerance: tuning.tolerance,
+                    maxAverageDistance: tuning.distance,
+                    titleInfluence: tuning.title
+                )
+            },
+            createAlbum: { create in
+                await MainActor.run { _ = dataManager.createAlbum(name: create.name, type: create.type) }
+            },
+            renameAlbum: { rename in
+                await MainActor.run { dataManager.renameAlbums([rename.albumID: rename.name]) }
+            },
+            moveVideos: { move in
+                await MainActor.run {
+                    dataManager.moveVideos(videoIDs: move.videoIDs, from: move.sourceAlbumID, to: move.targetAlbumID)
+                }
+            },
+            restoreFromTrash: { videoIDs in
+                await MainActor.run { dataManager.restoreFromTrash(videoIDs: videoIDs) }
+            },
+            syncStore: syncStore,
+            remoteSnapshot: { remote.snapshot.value },
+            remoteOpen: { open in
+                await MainActor.run { remote.open(playlist: open.playlist, current: open.current) }
+            },
+            remoteCommand: { command in
+                await MainActor.run { remote.perform(command) }
             }
         )
     }
