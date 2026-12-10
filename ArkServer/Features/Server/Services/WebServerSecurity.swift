@@ -8,34 +8,10 @@ import Swifter
 /// すべての HTTP 応答に付けるセキュリティヘッダ．
 /// 付与は `secured(_:)` に一本化し，HTML・API・メディア配信の各ルートで抜けが出ないようにする．
 enum ServerSecurityHeaders {
-    /// スクリプトは，内蔵 Web クライアントに埋め込んだ 1 つ（ハッシュで指定）だけを実行させる．
-    /// `'unsafe-inline'` は許さないので，HTML に紛れ込んだ `<script>` やイベント属性（onerror= など）は実行されない．
-    /// スタイルは，要素の style 属性を広く使っているため，まだ `'unsafe-inline'` を許している．
-    static let contentSecurityPolicy = [
-        "default-src 'self'",
-        scriptSource,
-        "style-src 'self' 'unsafe-inline'",
-        "img-src 'self' data: blob:",
-        "media-src 'self' blob:",
-        "connect-src 'self'",
-        "object-src 'none'",
-        "base-uri 'none'",
-        "form-action 'self'",
-        "frame-ancestors 'none'",
-    ].joined(separator: "; ")
+    /// 内蔵 Web クライアントのスクリプトを，ハッシュで指定した CSP．Hummingbird 版と同じ定義(`SecurityHeaderPolicy`)を使う．
+    static let contentSecurityPolicy = SecurityHeaderPolicy.contentSecurityPolicy(scriptHash: WebClientHTML.scriptHash)
 
-    /// `script-src` の値．ページのスクリプトのハッシュが取れないとき（読み込み失敗のページ）は，スクリプトを許さない．
-    private static var scriptSource: String {
-        guard let hash = WebClientHTML.scriptHash else { return "script-src 'self'" }
-        return "script-src 'self' '\(hash)'"
-    }
-
-    static let headers: [String: String] = [
-        "Content-Security-Policy": contentSecurityPolicy,
-        "X-Content-Type-Options": "nosniff",
-        "X-Frame-Options": "DENY",
-        "Referrer-Policy": "no-referrer",
-    ]
+    static let headers: [String: String] = SecurityHeaderPolicy.headers(scriptHash: WebClientHTML.scriptHash)
 
     /// 応答にセキュリティヘッダを足して返す．ルート側が同じヘッダを指定していればそちらを優先する．
     ///
@@ -176,14 +152,8 @@ extension ServerViewModel {
             return ServerSecurityHeaders.secured(.raw(200, "OK", [
                 "Content-Type": "application/json",
                 "Cache-Control": "no-store",
-                "Set-Cookie": Self.authCookie(pin: pin),
+                "Set-Cookie": ServerAuthPolicy.authCookie(pin: pin),
             ], { try? $0.write(body) }))
         }
-    }
-
-    /// 認証 Cookie の値．属性は `HttpOnly; SameSite=Strict`（1 年間有効）．
-    static func authCookie(pin: String) -> String {
-        let encoded = pin.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
-        return "pin=\(encoded); Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict"
     }
 }
