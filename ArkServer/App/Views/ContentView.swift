@@ -99,7 +99,6 @@ struct ContentView: View {
         .environmentObject(playbackCoordinator)
         .environmentObject(viewModel.remotePlaybackSession)
         .environmentObject(appSettings)
-        .environmentObject(viewModel.variantFinder)
         .environmentObject(viewModel.watchState)
         .focusedSceneValue(
             \.appMenuContext,
@@ -189,6 +188,7 @@ struct ContentView: View {
                     : .normal,
                 onClose: playbackCoordinator.closeVariantFinder
             )
+            .environmentObject(viewModel.variantFinder)
             .appSheet()
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(
