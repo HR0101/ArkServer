@@ -74,6 +74,8 @@ struct SlideshowPlayerView: View {
                 }
                 .foregroundStyle(.white)
                 Slider(value: $clipDuration, in: 1...60, step: 1)
+                    .accessibilityLabel("1クリップの長さ")
+                    .accessibilityValue("\(Int(clipDuration))秒")
             }
             .frame(maxWidth: 360)
 
