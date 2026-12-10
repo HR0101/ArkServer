@@ -9,6 +9,16 @@ import MediaServerKit
 
 class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
     let server = HttpServer()
+
+    /// 使う HTTP サーバーの実装．既定は Swifter．
+    /// 実験的に，設定 `serverEngine` を `hummingbird` にすると Hummingbird 2 版を使う（#119 の移行中．
+    /// 段階 3 で全ルートの移植が終わるまでは，一部のルートしか無い）．
+    enum ServerEngineKind { case swifter, hummingbird }
+    static let serverEngineDefaultsKey = "serverEngine"
+    static var configuredServerEngine: ServerEngineKind {
+        UserDefaults.standard.string(forKey: serverEngineDefaultsKey) == "hummingbird" ? .hummingbird : .swifter
+    }
+    let hummingbirdEngine = HummingbirdServerEngine()
     private var netService: NetService?
 
     weak var dataManager: LibraryViewModel?
@@ -62,13 +72,13 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
 
     @Published var authEnabled: Bool = true {
         didSet {
-            authEnabledCache = authEnabled
+            authSettingsBox.value.authEnabled = authEnabled
             UserDefaults.standard.set(authEnabled, forKey: "authEnabled")
         }
     }
     @Published var authPIN: String = "" {
         didSet {
-            authPINCache = authPIN
+            authSettingsBox.value.pin = authPIN
             UserDefaults.standard.set(authPIN, forKey: "authPIN")
         }
     }
@@ -76,7 +86,7 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
     /// PINを要求するか。オンなら同一LAN上の第三者が閲覧はできても消すことはできない。
     @Published var requirePINForDeletion: Bool = true {
         didSet {
-            requirePINForDeletionCache = requirePINForDeletion
+            authSettingsBox.value.requirePINForDeletion = requirePINForDeletion
             UserDefaults.standard.set(requirePINForDeletion, forKey: "requirePINForDeletion")
         }
     }
@@ -104,21 +114,21 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
     /// アップロード受け入れの上限（GB）。ディスク枯渇とメモリ枯渇の防止用。
     @Published var maxUploadGB: Int = 20 {
         didSet {
-            maxUploadBytesCache = maxUploadGB * 1_073_741_824
+            maxUploadBytesBox.value = maxUploadGB * 1_073_741_824
             UserDefaults.standard.set(maxUploadGB, forKey: "maxUploadGB")
         }
     }
 
     // バックグラウンドスレッドから安全に読むためのスナップショット
-    private var authEnabledCache = true
-    private var authPINCache = ""
-    private var requirePINForDeletionCache = true
-    private var maxUploadBytesCache = 21_474_836_480
+    /// 認証設定のスナップショット（HTTP のワーカースレッドから読む）．書き込みは設定の didSet（メインスレッド）だけ．
+    let authSettingsBox = LockedBox(ServerAuthSettings(authEnabled: true, pin: "", requirePINForDeletion: true))
+    /// アップロード上限（バイト）のスナップショット（HTTP のワーカースレッドから読む）．
+    let maxUploadBytesBox = LockedBox(21_474_836_480)
 
     @Published var accessLogs: [AccessLogEntry] = []
     private let maxAccessLogs = 200
 
-    var maxUploadBytes: Int { maxUploadBytesCache }
+    var maxUploadBytes: Int { maxUploadBytesBox.value }
 
     /// ブラウザクライアントの視聴位置・お気に入り・履歴の同期保管庫。
     /// lazy var にしないのは、複数の HTTP ワーカースレッドから同時に初回アクセスされうるため。
@@ -174,13 +184,26 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
         self.maxUploadGB = savedMaxUploadGB
 
         // didSet は init 中に発火しないため、キャッシュと永続化を手動で行う
-        self.authEnabledCache = authEnabledValue
-        self.authPINCache = pin
-        self.requirePINForDeletionCache = requirePINForDeletionValue
-        self.maxUploadBytesCache = savedMaxUploadGB * 1_073_741_824
+        self.authSettingsBox.value = ServerAuthSettings(
+            authEnabled: authEnabledValue,
+            pin: pin,
+            requirePINForDeletion: requirePINForDeletionValue
+        )
+        self.maxUploadBytesBox.value = savedMaxUploadGB * 1_073_741_824
         UserDefaults.standard.set(pin, forKey: "authPIN")
 
         super.init()
+
+        // 保存を遅らせてまとめているので，終了時に残りを確実に書き込む．
+        // 書き込みの成否は画面の警告へつなぐ．
+        let syncStore = self.syncStore
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
+            syncStore.flushPendingSave()
+        }
+        NotificationCenter.default.addObserver(forName: WebSyncStore.saveStatusDidChangeNotification, object: syncStore, queue: .main) { [weak self] notification in
+            let message = notification.userInfo?[WebSyncStore.saveStatusMessageKey] as? String
+            MainActor.assumeIsolated { self?.syncSaveFailureMessage = message }
+        }
         print("✅ [LIFECYCLE] ServerViewModel initialized.")
         setupRoutes()
 
@@ -213,18 +236,13 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
     }
 
     private func extractPIN(from request: HttpRequest) -> String? {
-        if let header = request.headers["x-auth-pin"], !header.isEmpty { return header }
-        // ?pin= は履歴・プロキシ・ログに残りうるため，ヘッダーを付けられないメディア取得
-        // （GET /thumbnail/:id と GET /video/:id）でだけ受け付ける．
-        if RequestGuard.allowsPINInQuery(method: request.method, path: request.path),
-           let q = request.queryParams.first(where: { $0.0 == "pin" })?.1, !q.isEmpty { return q }
-        if let cookie = request.headers["cookie"] {
-            for part in cookie.split(separator: ";") {
-                let kv = part.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
-                if kv.count == 2, kv[0] == "pin", !kv[1].isEmpty { return kv[1].removingPercentEncoding ?? kv[1] }
-            }
-        }
-        return nil
+        ServerAuthPolicy.extractPIN(
+            headerValue: request.headers["x-auth-pin"],
+            cookieHeader: request.headers["cookie"],
+            queryValue: request.queryParams.first(where: { $0.0 == "pin" })?.1,
+            method: request.method,
+            path: request.path
+        )
     }
 
     // MARK: - 総当たり攻撃対策
@@ -232,7 +250,7 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
     // 状態と判定は MediaServerKit の PINLockoutTracker に集約。
     // 5回目以降は失敗のたびに 30s → 60s → 120s … 最大 1 時間ロックする。
     // 通常の認証と削除時のみPINの両方が、必ずこの tracker を通ること。
-    private let pinLockout = PINLockoutTracker()
+    let pinLockout = PINLockoutTracker()
 
     // MARK: - サムネイル配信の負荷対策
     /// サムネイル生成の完了を待つリクエストの同時数の上限（HTTP ワーカースレッドの枯渇対策）。
@@ -245,17 +263,18 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
     /// 渡された PIN をロックアウト込みで検証する（ログイン用）．空の PIN は失敗として数えない．
     func verifyPIN(_ pin: String, for request: HttpRequest) -> Bool {
         guard !pin.isEmpty else { return false }
-        return pinLockout.verify(pin: pin, expected: authPINCache, ip: request.address ?? "unknown")
+        return pinLockout.verify(pin: pin, expected: authSettingsBox.value.pin, ip: request.address ?? "unknown")
     }
 
-    private func checkPIN(_ request: HttpRequest) -> Bool {
-        guard let pin = extractPIN(from: request) else { return false }
-        return pinLockout.verify(pin: pin, expected: authPINCache, ip: request.address ?? "unknown")
-    }
-
-    private func isAuthorized(_ request: HttpRequest) -> Bool {
-        if !authEnabledCache { return true }
-        return checkPIN(request)
+    /// 認可レベルに応じて，リクエストが許可されるかを判定する（判定そのものは MediaServerKit の共通ロジック）．
+    private func isAuthorized(_ request: HttpRequest, level: AuthLevel) -> Bool {
+        ServerAuthPolicy.authorize(
+            level: level,
+            settings: authSettingsBox.value,
+            presentedPIN: extractPIN(from: request),
+            ip: request.address ?? "unknown",
+            lockout: pinLockout
+        )
     }
 
     /// アクセスログに残すパスから認証情報を取り除く。
@@ -273,14 +292,19 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
     }
 
     func logAccess(_ request: HttpRequest, authorized: Bool) {
-        let ip = request.address ?? "unknown"
-        let method = request.method
-        let path = Self.sanitizedLogPath(request.path)
+        recordAccess(ip: request.address ?? "unknown", method: request.method, path: request.path, authorized: authorized)
+    }
+
+    /// アクセスログへ 1 件追加する．HTTP のどのスレッドからでも呼べる（Swifter / Hummingbird 共通）．
+    nonisolated func recordAccess(ip: String, method: String, path: String, authorized: Bool) {
+        let sanitizedPath = Self.sanitizedLogPath(path)
         DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-            self.accessLogs.insert(AccessLogEntry(date: Date(), ip: ip, method: method, path: path, authorized: authorized), at: 0)
-            if self.accessLogs.count > self.maxAccessLogs {
-                self.accessLogs.removeLast(self.accessLogs.count - self.maxAccessLogs)
+            MainActor.assumeIsolated {
+                guard let self = self else { return }
+                self.accessLogs.insert(AccessLogEntry(date: Date(), ip: ip, method: method, path: sanitizedPath, authorized: authorized), at: 0)
+                if self.accessLogs.count > self.maxAccessLogs {
+                    self.accessLogs.removeLast(self.accessLogs.count - self.maxAccessLogs)
+                }
             }
         }
     }
@@ -289,7 +313,7 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
     func protected(_ handler: @escaping (HttpRequest) -> HttpResponse) -> (HttpRequest) -> HttpResponse {
         return { [weak self] request in
             guard let self = self else { return .internalServerError }
-            let ok = self.isAuthorized(request)
+            let ok = self.isAuthorized(request, level: .standard)
             self.logAccess(request, authorized: ok)
             if !ok {
                 let body = Array(#"{"error":"auth_required"}"#.utf8)
@@ -307,14 +331,7 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
     func protectedDestructive(_ handler: @escaping (HttpRequest) -> HttpResponse) -> (HttpRequest) -> HttpResponse {
         return { [weak self] request in
             guard let self = self else { return .internalServerError }
-            let ok: Bool
-            if self.authEnabledCache {
-                ok = self.isAuthorized(request)
-            } else if self.requirePINForDeletionCache && !self.authPINCache.isEmpty {
-                ok = self.checkPIN(request)
-            } else {
-                ok = true
-            }
+            let ok = self.isAuthorized(request, level: .destructive)
             self.logAccess(request, authorized: ok)
             if !ok {
                 let body = Array(#"{"error":"auth_required"}"#.utf8)
@@ -326,15 +343,27 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
         }
     }
 
+    /// 閲覧状態（再生位置・履歴・お気に入り）の保存に失敗しているときの理由．画面の警告バナーに出す．
+    @Published var syncSaveFailureMessage: String?
+
+    func retrySyncSave() {
+        syncStore.retrySave()
+    }
+
     // MARK: - Server Control
     func startServer() {
-        guard !server.operating else { return }
+        guard !server.operating, !hummingbirdEngine.isRunning else { return }
         guard dataManager?.isReadyForOperations == true else {
             statusMessage = "❌ ライブラリ保存先を利用できないため，サーバーを開始できません．"
             return
         }
 
         let portToUse = in_port_t(targetPort)
+
+        if Self.configuredServerEngine == .hummingbird {
+            startHummingbirdServer(port: Int(portToUse))
+            return
+        }
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
@@ -347,19 +376,7 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
                 try self.server.start(portToUse, forceIPv4: true, priority: .userInitiated)
                 let actualPort = try self.server.port()
                 DispatchQueue.main.async {
-                    self.targetPort = Int(actualPort)
-                    guard let computerName = Host.current().localizedName else {
-                        self.statusMessage = "❌ [FATAL] Could not get computer name."; self.server.stop(); return
-                    }
-                    let userName = NSUserName()
-                    let customName = self.serverDisplayName.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let uniqueServiceName = customName.isEmpty ? "\(computerName) (\(userName))" : customName
-                    self.netService = NetService(domain: "local.", type: "_myvideoserver._tcp.", name: uniqueServiceName, port: Int32(actualPort))
-                    self.netService?.delegate = self
-                    self.netService?.publish()
-
-                    self.serverStartTime = Date()
-                    self.startUptimeTimer()
+                    self.completeServerStart(actualPort: Int(actualPort)) { self.server.stop() }
                 }
             } catch {
                 DispatchQueue.main.async {
@@ -367,6 +384,194 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
                 }
             }
         }
+    }
+
+    /// Hummingbird 版サーバーを起動する（実験的）．
+    private func startHummingbirdServer(port: Int) {
+        guard let dataManager else { return }
+        let dependencies = makeHummingbirdDependencies(dataManager: dataManager)
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let actualPort = try await self.hummingbirdEngine.start(port: port, dependencies: dependencies)
+                self.completeServerStart(actualPort: actualPort) {
+                    let engine = self.hummingbirdEngine
+                    Task { await engine.stop() }
+                }
+            } catch {
+                self.statusMessage = "❌ 起動失敗: ポート \(port) は既に使用されている可能性があります．"
+            }
+        }
+    }
+
+    /// Hummingbird 版に渡す依存．アプリの状態そのものではなく，スレッドセーフな値と関数だけを渡す．
+    private func makeHummingbirdDependencies(dataManager: LibraryViewModel) -> HBServerDependencies {
+        let startTime = snapshotServerStartTime
+        let uploadLimit = maxUploadBytesBox
+        return HBServerDependencies(
+            content: HBServerContent(page: WebClientHTML.page, manifest: WebClientHTML.manifest, pwaIcon: pwaIconData),
+            authSettings: authSettingsBox,
+            lockout: pinLockout,
+            extraAllowedHosts: Self.extraAllowedHostNames(),
+            status: {
+                let uptime = startTime.value.map { Int(Date().timeIntervalSince($0)) } ?? 0
+                return HBServerStatus(uptime: uptime, maxUploadBytes: uploadLimit.value)
+            },
+            library: makeHummingbirdLibraryServices(dataManager: dataManager),
+            media: makeHummingbirdMediaServices(dataManager: dataManager),
+            onAccess: { [weak self] record in
+                self?.recordAccess(ip: record.ip, method: record.method, path: record.path, authorized: record.authorized)
+            }
+        )
+    }
+
+    /// Hummingbird 版のルートが使う，動画配信・サムネイル・アップロード・プロキシ・終了への入口．
+    private func makeHummingbirdMediaServices(dataManager: LibraryViewModel) -> HBMediaServices {
+        HBMediaServices(
+            storage: {
+                MediaStorageURLs(
+                    video: dataManager.videoStorageURL,
+                    download: dataManager.downloadStorageURL,
+                    proxy: dataManager.proxyStorageURL,
+                    thumbnail: dataManager.thumbnailStorageURL
+                )
+            },
+            maxUploadBytes: { [maxUploadBytesBox] in maxUploadBytesBox.value },
+            thumbnailLimiter: thumbnailRequestLimiter,
+            generateThumbnail: { [weak self] url, type, isOriginal, time, maxPixelSize in
+                await self?.generateThumbnailData(
+                    for: url, type: type, quality: .high,
+                    isOriginal: isOriginal, requestedTime: time, maxPixelSize: maxPixelSize
+                )
+            },
+            noteTimedThumbnailWritten: { [thumbnailCacheTrimmer] directory in
+                thumbnailCacheTrimmer.noteTimedThumbnailWritten(in: directory)
+            },
+            placeholderThumbnail: { [weak self] in self?.placeholderData ?? Data() },
+            prepareProxy: { videoID, quality, retry in
+                await MainActor.run {
+                    let id = videoID.uuidString
+                    if dataManager.isProxyReady(videoID: id, quality: quality) {
+                        return ProxyPrepareStatus(state: "ready", progress: 0, message: nil)
+                    }
+                    if let progress = dataManager.proxyGenerationProgress(videoID: id, quality: quality) {
+                        return ProxyPrepareStatus(state: "generating", progress: progress, message: nil)
+                    }
+                    if let failure = dataManager.proxyGenerationFailure(videoID: id, quality: quality), !retry {
+                        return ProxyPrepareStatus(state: "failed", progress: 0, message: failure)
+                    }
+                    if retry {
+                        dataManager.retryOnDemandProxy(videoID: id, quality: quality)
+                    } else {
+                        dataManager.startOnDemandProxy(videoID: id, quality: quality)
+                    }
+                    return ProxyPrepareStatus(state: "generating", progress: 0, message: nil)
+                }
+            },
+            deleteProxies: { videoID in
+                await MainActor.run { _ = dataManager.deleteProxies(videoID: videoID) }
+            },
+            importUpload: { tempURL, albumID, filename in
+                Task { @MainActor in
+                    await dataManager.importMedia(from: tempURL, to: albumID, customFilename: filename)
+                    try? FileManager.default.removeItem(at: tempURL)
+                }
+            },
+            shutdown: { [weak self] in
+                Task { @MainActor in
+                    // 応答を返し終えてから止める
+                    try? await Task.sleep(for: .milliseconds(300))
+                    self?.stopServerInternal()
+                    NSApplication.shared.terminate(nil)
+                }
+            }
+        )
+    }
+
+    /// Hummingbird 版のルートが使うライブラリ・同期・再生への入口．
+    /// 変更は，Swifter 版と同じく，メインスレッドで反映してから応答する．
+    private func makeHummingbirdLibraryServices(dataManager: LibraryViewModel) -> HBLibraryServices {
+        let scanner = variantScanner
+        let remote = remotePlaybackSession
+        return HBLibraryServices(
+            snapshot: { dataManager.snapshotLibrary.value },
+            fileMetadata: { dataManager.fileMetadata(for: $0) },
+            storageURLs: { (dataManager.videoStorageURL, dataManager.downloadStorageURL) },
+            variantsResult: { albumID, targets, tuning in
+                scanner.result(
+                    albumID: albumID,
+                    targets: targets,
+                    tolerance: tuning.tolerance,
+                    maxAverageDistance: tuning.distance,
+                    titleInfluence: tuning.title
+                )
+            },
+            createAlbum: { create in
+                await MainActor.run { _ = dataManager.createAlbum(name: create.name, type: create.type) }
+            },
+            renameAlbum: { rename in
+                await MainActor.run { dataManager.renameAlbums([rename.albumID: rename.name]) }
+            },
+            moveVideos: { move in
+                await MainActor.run {
+                    dataManager.moveVideos(videoIDs: move.videoIDs, from: move.sourceAlbumID, to: move.targetAlbumID)
+                }
+            },
+            restoreFromTrash: { videoIDs in
+                await MainActor.run { dataManager.restoreFromTrash(videoIDs: videoIDs) }
+            },
+            deleteAlbum: { albumID in
+                await MainActor.run { dataManager.deleteAlbum(albumID: albumID) }
+            },
+            deleteAlbums: { albumIDs, disposal in
+                let mapped: LibraryViewModel.AlbumContentDisposal
+                switch disposal {
+                case .keep: mapped = .keep
+                case .trash: mapped = .trash
+                case .delete: mapped = .delete
+                case .systemTrash: mapped = .systemTrash
+                }
+                await MainActor.run { dataManager.deleteAlbums(albumIDs: albumIDs, contentDisposal: mapped) }
+            },
+            moveMediaFilesToSystemTrash: { videoIDs in
+                await MainActor.run { dataManager.moveMediaFilesToSystemTrash(videoIDs: videoIDs) }
+            },
+            removeVideosFromAlbum: { videoIDs, albumID in
+                await MainActor.run { dataManager.removeVideosFromAlbum(videoIDs: videoIDs, albumID: albumID) }
+            },
+            deleteVideos: { videoIDs in
+                await MainActor.run { dataManager.deleteVideos(videoIDs: videoIDs) }
+            },
+            emptyTrash: {
+                await MainActor.run { dataManager.emptyTrash() }
+            },
+            syncStore: syncStore,
+            remoteSnapshot: { remote.snapshot.value },
+            remoteOpen: { open in
+                await MainActor.run { remote.open(playlist: open.playlist, current: open.current) }
+            },
+            remoteCommand: { command in
+                await MainActor.run { remote.perform(command) }
+            }
+        )
+    }
+
+    /// 待ち受けが始まったあとの共通処理（ポートの反映，Bonjour の公開，稼働時間の開始）．
+    /// コンピュータ名を取れなかったときは，`stopOnFailure` で止める．
+    private func completeServerStart(actualPort: Int, stopOnFailure: () -> Void) {
+        targetPort = actualPort
+        guard let computerName = Host.current().localizedName else {
+            statusMessage = "❌ [FATAL] Could not get computer name."; stopOnFailure(); return
+        }
+        let userName = NSUserName()
+        let customName = serverDisplayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let uniqueServiceName = customName.isEmpty ? "\(computerName) (\(userName))" : customName
+        netService = NetService(domain: "local.", type: "_myvideoserver._tcp.", name: uniqueServiceName, port: Int32(actualPort))
+        netService?.delegate = self
+        netService?.publish()
+
+        serverStartTime = Date()
+        startUptimeTimer()
     }
 
     private func startUptimeTimer() {
@@ -408,6 +613,8 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
     func stopServerInternal() {
         netService?.stop(); netService = nil
         server.stop()
+        let engine = hummingbirdEngine
+        Task { await engine.stop() }
 
         DispatchQueue.main.async {
             self.serverStartTime = nil
@@ -452,8 +659,9 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
     /// スケジュール解除（LaunchAgent削除 + pmset起床解除）
     func removeSchedule() {
         removeLaunchAgent()
-        cancelWake()
-        DispatchQueue.main.async { self.scheduleStatusMessage = "スケジュールを解除しました．" }
+        cancelWake { warning in
+            DispatchQueue.main.async { self.scheduleStatusMessage = warning ?? "スケジュールを解除しました．" }
+        }
     }
 
     private func installLaunchAgent() {
@@ -501,12 +709,15 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
 
     /// スリープ中でも起動時刻にMacを起こす（pmset / 管理者権限が必要）。起動2分前に起床させる
     private func scheduleWake() {
-        let cal = Calendar.current
-        let comp = cal.dateComponents([.hour, .minute], from: scheduleStartTime)
-        var total = (comp.hour ?? 9) * 60 + (comp.minute ?? 0) - 2
-        if total < 0 { total += 24 * 60 }
+        let total = wakeMinuteOfDay()
         let timeStr = String(format: "%02d:%02d:00", total / 60, total % 60)
+        // 設定の前後の差で，ArkServer が加えた行を記録する（解除のとき，利用者がほかに設定したものを消さないため）
+        let before = currentRepeatingPowerEvents()
         runAdminShell("/usr/bin/pmset repeat wakeorpoweron MTWRFSU \(timeStr)") { ok in
+            if ok, let before, let after = self.currentRepeatingPowerEvents() {
+                self.ownedWakeEvents = PowerScheduleGuard.ownedEvents(
+                    before: before, after: after, previouslyOwned: self.ownedWakeEvents)
+            }
             DispatchQueue.main.async {
                 if !ok {
                     self.scheduleStatusMessage = "⚠️ 自動起動は登録しましたが，スリープ起床(pmset)の設定がキャンセル/失敗しました．"
@@ -515,8 +726,51 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
         }
     }
 
-    private func cancelWake() {
-        runAdminShell("/usr/bin/pmset repeat cancel") { _ in }
+    /// 起床させる時刻（0 時からの分）．起動の 2 分前。
+    private func wakeMinuteOfDay() -> Int {
+        let comp = Calendar.current.dateComponents([.hour, .minute], from: scheduleStartTime)
+        var total = (comp.hour ?? 9) * 60 + (comp.minute ?? 0) - 2
+        if total < 0 { total += 24 * 60 }
+        return total
+    }
+
+    /// 起床の設定を解除する．`pmset repeat cancel` は繰り返しのイベントをすべて消すので，
+    /// ArkServer が設定したものだけが残っているときに限って実行する．
+    /// - Parameter completion: 解除できたら nil．実行しなかった，または失敗したときは，利用者に見せる警告文．
+    private func cancelWake(completion: @escaping (String?) -> Void) {
+        let total = wakeMinuteOfDay()
+        let hints = PowerScheduleGuard.timeHints(hour: total / 60, minute: total % 60)
+        let owned = ownedWakeEvents
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let current = self.currentRepeatingPowerEvents() else {
+                completion("⚠️ 電源スケジュールを確認できなかったため，スリープ起床の設定は変更していません．")
+                return
+            }
+            switch PowerScheduleGuard.decideCancel(current: current, owned: owned, legacyTimeHints: hints) {
+            case .nothingToCancel:
+                self.ownedWakeEvents = []
+                completion(nil)
+            case .cancelOurs:
+                self.runAdminShell("/usr/bin/pmset repeat cancel") { ok in
+                    if ok { self.ownedWakeEvents = [] }
+                    completion(ok ? nil : "⚠️ スリープ起床(pmset)の解除がキャンセル/失敗しました．")
+                }
+            case .keepForeign(let events):
+                completion("⚠️ ほかの電源スケジュール（\(events.joined(separator: " / "))）が設定されているため，スリープ起床の設定は変更していません．不要な場合は，ターミナルで「sudo pmset repeat cancel」を実行してください．")
+            }
+        }
+    }
+
+    /// ArkServer が `pmset repeat` に加えたと記録している行．
+    private var ownedWakeEvents: [String] {
+        get { UserDefaults.standard.stringArray(forKey: "scheduleOwnedWakeEvents") ?? [] }
+        set { UserDefaults.standard.set(newValue, forKey: "scheduleOwnedWakeEvents") }
+    }
+
+    /// いまの繰り返しの電源イベント（`pmset -g sched`．管理者権限は要らない）．読み取れなければ nil。
+    private func currentRepeatingPowerEvents() -> [String]? {
+        guard let output = runProcessCapturingOutput("/usr/bin/pmset", ["-g", "sched"]) else { return nil }
+        return PowerScheduleGuard.repeatingEvents(fromSchedOutput: output)
     }
 
     /// 管理者権限でシェルコマンドを実行（GUIでパスワード入力を求める）
@@ -532,6 +786,26 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
                 completion(false)
             }
         }
+    }
+
+    /// コマンドを実行して標準出力を返す．起動できない，または異常終了したときは nil。
+    private func runProcessCapturingOutput(_ launchPath: String, _ args: [String]) -> String? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: launchPath)
+        process.arguments = args
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+        } catch {
+            return nil
+        }
+        // 出力を読み切ってから終了を待つ（パイプが満杯になって止まるのを避ける）
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { return nil }
+        return String(decoding: data, as: UTF8.self)
     }
 
     @discardableResult

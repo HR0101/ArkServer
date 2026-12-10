@@ -359,9 +359,32 @@ extension LibraryViewModel {
         }
     }
 
-    /// 視聴終了時に呼ぶ: すべてのオンデマンドプロキシを削除する
+    /// すべてのオンデマンドプロキシを削除する．
+    /// 1 本の視聴が終わったときに使ってはいけない（ほかの視聴者のプロキシまで消える）．その場合は `deleteProxies(videoID:)` を使う。
     func deleteAllProxies() {
         sweepProxies(except: nil)
+    }
+
+    /// 指定した動画のプロキシだけを削除する．ほかの動画のプロキシには触れない。
+    /// 生成中の画質は，書き込み中のファイルを壊さないよう残す．
+    /// - Parameter videoID: 動画の UUID 文字列（ファイル名の接頭辞になるため，呼び出し側で UUID として検証済みの値を渡す）
+    /// - Returns: 削除したファイルの数
+    @discardableResult
+    func deleteProxies(videoID: String) -> Int {
+        guard let urls = try? FileManager.default.contentsOfDirectory(at: proxyStorageURL, includingPropertiesForKeys: nil) else { return 0 }
+        let prefix = "\(videoID)_"
+        let suffix = ".mp4"
+        var removed = 0
+        for url in urls {
+            let name = url.lastPathComponent
+            // クライアントが小文字の ID で要求していても，同じ動画のファイルとして扱う
+            guard name.lowercased().hasPrefix(prefix.lowercased()), name.hasSuffix(suffix) else { continue }
+            let actualID = String(name.prefix(videoID.count))
+            let quality = String(name.dropFirst(prefix.count).dropLast(suffix.count))
+            if proxyProgressMap["\(actualID)_\(quality)"] != nil { continue }
+            if (try? FileManager.default.removeItem(at: url)) != nil { removed += 1 }
+        }
+        return removed
     }
 
     var recentItems: [VideoItem] { Array(videos.sorted { $0.importDate > $1.importDate }.prefix(10)) }

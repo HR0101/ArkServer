@@ -43,66 +43,18 @@ extension ServerViewModel {
             guard let self = self, let dataManager = self.dataManager else { return .internalServerError }
             // メインスレッドを経由せずスナップショットから応答する。
             // Mac UI が忙しくても応答が遅れず、リクエストラッシュが UI を乱すこともない。
-            let snapshot = dataManager.snapshotLibrary.value
-            let trashedIDs = Set(snapshot.videos.filter { $0.isInTrash }.map { $0.id })
-            let allAlbums = snapshot.albums
-            let albumInfos = allAlbums.map { album in
-                let validVideos = album.videoIDs.filter { !trashedIDs.contains($0) }
-                return RemoteAlbumInfo(id: album.id.uuidString, name: album.name, videoCount: validVideos.count, type: album.type.rawValue, coverVideoID: validVideos.first?.uuidString)
-            }
-            let encoder = JSONEncoder()
-            encoder.dateEncodingStrategy = .iso8601
-            do {
-                let jsonData = try encoder.encode(albumInfos)
-                return .ok(.data(jsonData, contentType: "application/json"))
-            } catch { return .internalServerError }
+            return LibraryAPI.albums(snapshot: dataManager.snapshotLibrary.value).swifterResponse
         }
 
         server["/albums/:id/videos"] = protected { [weak self] request -> HttpResponse in
             guard let self = self, let dataManager = self.dataManager else { return .internalServerError }
-            guard let albumIDString = request.params[":id"], let albumID = UUID(uuidString: albumIDString) else {
-                return .badRequest(.text("Invalid album ID"))
-            }
-            // スナップショットから応答（メインスレッド非経由）
-            let snapshot = dataManager.snapshotLibrary.value
-            let albums = snapshot.albums
-            guard let album = albums.first(where: { $0.id == albumID }) else { return .notFound }
-
-            let memberIDs = Set(album.videoIDs)
-            let videoItems = snapshot.videos.filter { memberIDs.contains($0.id) && !$0.isInTrash }
-
-            // 動画ごとの「カスタムアルバム」を1回の走査で構築（各アルバム内で最初に見つかったものを優先＝albums の順序を保つ）
-            var customAlbumByVideoID: [UUID: Album] = [:]
-            for a in albums where a.name != LibraryViewModel.allVideosAlbumName && a.name != LibraryViewModel.allPhotosAlbumName {
-                for vid in a.videoIDs where customAlbumByVideoID[vid] == nil {
-                    customAlbumByVideoID[vid] = a
-                }
-            }
-
-            // 並べ替え「サイズ/変更日/最後に開いた日」用に実ファイル属性を読む。
-            // Mac 側の一覧と同じキャッシュ（LibraryViewModel.fileMetadata）を共有するので、
-            // アルバムを開くたびにメディア全件を stat し直すことはない。
-            let videoInfos = videoItems.map { video -> RemoteVideoInfo in
-                let meta = dataManager.fileMetadata(for: video)
-                return RemoteVideoInfo(
-                    id: video.id.uuidString,
-                    filename: video.originalFilename,
-                    duration: video.duration,
-                    importDate: video.importDate,
-                    creationDate: video.creationDate,
-                    mediaType: video.mediaType.rawValue,
-                    parentAlbumID: customAlbumByVideoID[video.id]?.id.uuidString,
-                    fileSize: meta.size,
-                    modificationDate: meta.modificationDate,
-                    accessDate: meta.accessDate
-                )
-            }
-            do {
-                let encoder = JSONEncoder()
-                encoder.dateEncodingStrategy = .iso8601
-                let jsonData = try encoder.encode(videoInfos)
-                return .ok(.data(jsonData, contentType: "application/json"))
-            } catch { return .internalServerError }
+            // 並べ替え「サイズ/変更日/最後に開いた日」用の実ファイル属性は，Mac 側の一覧と同じ
+            // キャッシュ（LibraryViewModel.fileMetadata）を共有するので，開くたびに全件を stat し直すことはない。
+            return LibraryAPI.albumVideos(
+                snapshot: dataManager.snapshotLibrary.value,
+                albumIDString: request.params[":id"],
+                fileMetadata: { dataManager.fileMetadata(for: $0) }
+            ).swifterResponse
         }
 
         // 差分動画の探索。実ファイルを持っているのは Mac だけなので検出はここで行い、
@@ -114,45 +66,23 @@ extension ServerViewModel {
                   let albumIDString = request.params[":id"], let albumID = UUID(uuidString: albumIDString) else {
                 return .badRequest(.text("Invalid album ID"))
             }
-            func number(_ name: String, _ fallback: Double) -> Double {
-                guard let raw = request.queryParams.first(where: { $0.0 == name })?.1,
-                      let value = Double(raw) else { return fallback }
-                return value
-            }
-
-            // スナップショットから組み立てる（メインスレッド非経由）。
             let snapshot = dataManager.snapshotLibrary.value
             guard let album = snapshot.albums.first(where: { $0.id == albumID }) else { return .notFound }
-            let memberIDs = Set(album.videoIDs)
-            let videos = snapshot.videos.filter {
-                memberIDs.contains($0.id) && !$0.isInTrash && $0.mediaType == .video
-            }
-
-            let targets: [VariantScanService.Target] = videos.compactMap { item in
-                guard let url = LibraryViewModel.resolveFileURL(
-                    for: item,
-                    videoStorageURL: dataManager.videoStorageURL,
-                    downloadStorageURL: dataManager.downloadStorageURL
-                ) else { return nil }
-                let meta = dataManager.fileMetadata(for: item)
-                return VariantScanService.Target(
-                    item: item,
-                    url: url,
-                    stamp: VariantSignatureStore.Stamp(size: meta.size, modified: meta.modificationDate)
-                )
-            }
-
+            let tuning = VariantsAPI.Tuning(query: { name in request.queryParams.first(where: { $0.0 == name })?.1 })
             let result = self.variantScanner.result(
                 albumID: albumID,
-                targets: targets,
-                tolerance: number("tolerance", 0.2),
-                maxAverageDistance: number("distance", 10),
-                titleInfluence: number("title", 4)
+                targets: VariantsAPI.targets(
+                    album: album,
+                    snapshot: snapshot,
+                    videoStorageURL: dataManager.videoStorageURL,
+                    downloadStorageURL: dataManager.downloadStorageURL,
+                    fileMetadata: { dataManager.fileMetadata(for: $0) }
+                ),
+                tolerance: tuning.tolerance,
+                maxAverageDistance: tuning.distance,
+                titleInfluence: tuning.title
             )
-            let encoder = JSONEncoder()
-            encoder.dateEncodingStrategy = .iso8601
-            guard let data = try? encoder.encode(result) else { return .internalServerError }
-            return .ok(.data(data, contentType: "application/json"))
+            return APIJSON.encode(result, iso8601Dates: true).swifterResponse
         }
 
         server["/server/status"] = protected { [weak self] _ -> HttpResponse in
@@ -173,71 +103,36 @@ extension ServerViewModel {
 
         server["/remote/playback"] = protected { [weak self] _ -> HttpResponse in
             guard let self else { return .internalServerError }
-            guard let data = try? JSONEncoder().encode(self.remotePlaybackSession.snapshot.value) else {
-                return .internalServerError
-            }
-            return .ok(.data(data, contentType: "application/json"))
+            return RemotePlaybackAPI.state(self.remotePlaybackSession.snapshot.value).swifterResponse
         }
 
         server.post["/remote/playback/open"] = protected { [weak self] request -> HttpResponse in
             guard let self, let dataManager = self.dataManager else { return .internalServerError }
-            guard let openRequest = try? JSONDecoder().decode(
-                RemotePlaybackOpenRequest.self,
-                from: Data(request.body)
-            ), let videoID = UUID(uuidString: openRequest.videoID) else {
-                return .badRequest(.text("Invalid request body"))
+            switch RemotePlaybackAPI.prepareOpen(body: Data(request.body), snapshot: dataManager.snapshotLibrary.value) {
+            case .respond(let response):
+                return response.swifterResponse
+            case .run(let open):
+                DispatchQueue.main.sync {
+                    self.remotePlaybackSession.open(playlist: open.playlist, current: open.current)
+                }
+                return APIResponse.text("Opened").swifterResponse
             }
-
-            let snapshot = dataManager.snapshotLibrary.value
-            guard let current = snapshot.videos.first(where: {
-                $0.id == videoID && !$0.isInTrash && $0.mediaType == .video
-            }) else {
-                return .notFound
-            }
-
-            let requestedAlbumID = openRequest.albumID.flatMap(UUID.init(uuidString:))
-            let requestedAlbum = requestedAlbumID.flatMap { albumID in
-                snapshot.albums.first(where: { $0.id == albumID })
-            }
-            let defaultAlbum = snapshot.albums.first(where: {
-                $0.name == LibraryViewModel.allVideosAlbumName
-            })
-            let sourceAlbum = requestedAlbum ?? defaultAlbum
-            let videosByID = Dictionary(uniqueKeysWithValues: snapshot.videos.map { ($0.id, $0) })
-            var playlist = sourceAlbum?.videoIDs.compactMap { videosByID[$0] }.filter {
-                !$0.isInTrash && $0.mediaType == .video
-            } ?? []
-            if !playlist.contains(current) {
-                playlist.append(current)
-            }
-
-            DispatchQueue.main.sync {
-                self.remotePlaybackSession.open(playlist: playlist, current: current)
-            }
-            return .ok(.text("Opened"))
         }
 
         server.post["/remote/playback/command"] = protected { [weak self] request -> HttpResponse in
             guard let self else { return .internalServerError }
-            guard let command = try? JSONDecoder().decode(
-                RemotePlaybackCommandRequest.self,
-                from: Data(request.body)
-            ) else {
-                return .badRequest(.text("Invalid request body"))
+            switch RemotePlaybackAPI.prepareCommand(body: Data(request.body)) {
+            case .respond(let response):
+                return response.swifterResponse
+            case .run(let command):
+                let handled = DispatchQueue.main.sync {
+                    self.remotePlaybackSession.perform(command)
+                }
+                return RemotePlaybackAPI.commandResult(
+                    handled: handled,
+                    snapshot: self.remotePlaybackSession.snapshot.value
+                ).swifterResponse
             }
-
-            let handled = DispatchQueue.main.sync {
-                self.remotePlaybackSession.perform(command)
-            }
-            guard handled else {
-                return .raw(409, "Conflict", ["Content-Type": "text/plain"], { writer in
-                    try? writer.write(Data("No active player or invalid command".utf8))
-                })
-            }
-            guard let data = try? JSONEncoder().encode(self.remotePlaybackSession.snapshot.value) else {
-                return .internalServerError
-            }
-            return .ok(.data(data, contentType: "application/json"))
         }
 
         server.post["/server/shutdown"] = protectedDestructive { [weak self] _ -> HttpResponse in
@@ -250,15 +145,15 @@ extension ServerViewModel {
 
         server.post["/albums/create"] = protected { [weak self] request -> HttpResponse in
             guard let self = self, let dataManager = self.dataManager else { return .internalServerError }
-            struct CreateReq: Codable { let name: String; let type: String }
-            do {
-                let req = try JSONDecoder().decode(CreateReq.self, from: Data(request.body))
-                let albumType = AlbumType(rawValue: req.type) ?? .video
+            switch LibraryAPI.prepareCreateAlbum(body: Data(request.body)) {
+            case .respond(let response):
+                return response.swifterResponse
+            case .run(let create):
                 // 予約(async)だけして即OKを返すと、直後の一覧取得に反映前の状態が返る。
                 // 変更系は低頻度なので、メインスレッドでの反映完了を待ってから応答する。
-                _ = DispatchQueue.main.sync { dataManager.createAlbum(name: req.name, type: albumType) }
-                return .ok(.text("Created"))
-            } catch { return .badRequest(.text("Invalid request")) }
+                _ = DispatchQueue.main.sync { dataManager.createAlbum(name: create.name, type: create.type) }
+                return APIResponse.text("Created").swifterResponse
+            }
         }
 
         server.delete["/albums/:id"] = protectedDestructive { [weak self] request -> HttpResponse in
@@ -348,47 +243,31 @@ extension ServerViewModel {
         }
 
         server.post["/albums/:id/rename"] = protected { [weak self] request -> HttpResponse in
-            guard let self = self, let dataManager = self.dataManager,
-                  let idString = request.params[":id"],
-                  let albumID = UUID(uuidString: idString) else {
-                return .badRequest(.text("Invalid album ID"))
+            guard let self = self, let dataManager = self.dataManager else { return .internalServerError }
+            switch LibraryAPI.prepareRenameAlbum(
+                albumIDString: request.params[":id"],
+                body: Data(request.body),
+                snapshot: dataManager.snapshotLibrary.value
+            ) {
+            case .respond(let response):
+                return response.swifterResponse
+            case .run(let rename):
+                DispatchQueue.main.sync { dataManager.renameAlbums([rename.albumID: rename.name]) }
+                return APIResponse.text("Renamed").swifterResponse
             }
-            struct RenameRequest: Codable { let name: String }
-            guard let renameRequest = try? JSONDecoder().decode(RenameRequest.self, from: Data(request.body)) else {
-                return .badRequest(.text("Invalid request body"))
-            }
-            let name = renameRequest.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !name.isEmpty, name.count <= 80,
-                  name != LibraryViewModel.allVideosAlbumName,
-                  name != LibraryViewModel.allPhotosAlbumName else {
-                return .badRequest(.text("Invalid album name"))
-            }
-            let snapshot = dataManager.snapshotLibrary.value
-            guard let album = snapshot.albums.first(where: { $0.id == albumID }) else { return .notFound }
-            guard album.name != LibraryViewModel.allVideosAlbumName,
-                  album.name != LibraryViewModel.allPhotosAlbumName else {
-                return .badRequest(.text("System albums cannot be renamed"))
-            }
-            guard !snapshot.albums.contains(where: { $0.id != albumID && $0.name == name }) else {
-                return .raw(409, "Conflict", ["Content-Type": "text/plain"], { writer in
-                    try? writer.write(Data("Album name already exists".utf8))
-                })
-            }
-            DispatchQueue.main.sync { dataManager.renameAlbums([albumID: name]) }
-            return .ok(.text("Renamed"))
         }
 
         server.post["/move"] = protected { [weak self] request -> HttpResponse in
             guard let self = self, let dataManager = self.dataManager else { return .internalServerError }
-            struct MoveRequest: Codable { let videoIds: [String]; let sourceAlbumId: String; let targetAlbumId: String }
-            do {
-                let moveRequest = try JSONDecoder().decode(MoveRequest.self, from: Data(request.body))
-                let videoUUIDs = moveRequest.videoIds.compactMap { UUID(uuidString: $0) }
-                guard let sourceUUID = UUID(uuidString: moveRequest.sourceAlbumId),
-                      let targetUUID = UUID(uuidString: moveRequest.targetAlbumId) else { return .badRequest(.text("Invalid IDs")) }
-                DispatchQueue.main.sync { dataManager.moveVideos(videoIDs: videoUUIDs, from: sourceUUID, to: targetUUID) }
-                return .ok(.text("Moved successfully"))
-            } catch { return .badRequest(.text("Invalid request body")) }
+            switch LibraryAPI.prepareMoveVideos(body: Data(request.body)) {
+            case .respond(let response):
+                return response.swifterResponse
+            case .run(let move):
+                DispatchQueue.main.sync {
+                    dataManager.moveVideos(videoIDs: move.videoIDs, from: move.sourceAlbumID, to: move.targetAlbumID)
+                }
+                return APIResponse.text("Moved successfully").swifterResponse
+            }
         }
 
         server.post["/deleteVideos"] = protectedDestructive { [weak self] request -> HttpResponse in
@@ -442,45 +321,21 @@ extension ServerViewModel {
 
         server["/trash"] = protected { [weak self] _ -> HttpResponse in
             guard let self, let dataManager = self.dataManager else { return .internalServerError }
-            let snapshot = dataManager.snapshotLibrary.value
-            let albumByVideoID = snapshot.albums.reduce(into: [UUID: UUID]()) { result, album in
-                guard album.name != LibraryViewModel.allVideosAlbumName,
-                      album.name != LibraryViewModel.allPhotosAlbumName else { return }
-                for videoID in album.videoIDs where result[videoID] == nil {
-                    result[videoID] = album.id
-                }
-            }
-            let infos = snapshot.videos.filter(\.isInTrash).map { video -> RemoteVideoInfo in
-                let metadata = dataManager.fileMetadata(for: video)
-                return RemoteVideoInfo(
-                    id: video.id.uuidString,
-                    filename: video.originalFilename,
-                    duration: video.duration,
-                    importDate: video.importDate,
-                    creationDate: video.creationDate,
-                    mediaType: video.mediaType.rawValue,
-                    parentAlbumID: albumByVideoID[video.id]?.uuidString,
-                    fileSize: metadata.size,
-                    modificationDate: metadata.modificationDate,
-                    accessDate: metadata.accessDate
-                )
-            }
-            let encoder = JSONEncoder()
-            encoder.dateEncodingStrategy = .iso8601
-            guard let data = try? encoder.encode(infos) else { return .internalServerError }
-            return .ok(.data(data, contentType: "application/json"))
+            return LibraryAPI.trash(
+                snapshot: dataManager.snapshotLibrary.value,
+                fileMetadata: { dataManager.fileMetadata(for: $0) }
+            ).swifterResponse
         }
 
         server.post["/trash/restore"] = protected { [weak self] request -> HttpResponse in
             guard let self, let dataManager = self.dataManager else { return .internalServerError }
-            struct RestoreRequest: Codable { let videoIds: [String] }
-            guard let restoreRequest = try? JSONDecoder().decode(RestoreRequest.self, from: Data(request.body)) else {
-                return .badRequest(.text("Invalid request body"))
+            switch LibraryAPI.prepareRestoreFromTrash(body: Data(request.body)) {
+            case .respond(let response):
+                return response.swifterResponse
+            case .run(let videoIDs):
+                DispatchQueue.main.sync { dataManager.restoreFromTrash(videoIDs: videoIDs) }
+                return APIResponse.text("Restored").swifterResponse
             }
-            let videoIDs = restoreRequest.videoIds.compactMap(UUID.init(uuidString:))
-            guard !videoIDs.isEmpty else { return .badRequest(.text("No valid video IDs")) }
-            DispatchQueue.main.sync { dataManager.restoreFromTrash(videoIDs: videoIDs) }
-            return .ok(.text("Restored"))
         }
 
         server.delete["/trash"] = protectedDestructive { [weak self] _ -> HttpResponse in
@@ -612,7 +467,12 @@ extension ServerViewModel {
 
         server.delete["/video/:id/proxy"] = protectedDestructive { [weak self] request -> HttpResponse in
             guard let self = self, let dataManager = self.dataManager else { return .internalServerError }
-            DispatchQueue.main.sync { dataManager.deleteAllProxies() }
+            // 指定された動画のプロキシだけを消す．以前は ID を見ずに全動画のプロキシを消していた．
+            // ID はファイル名の一部になるので，UUID として正しいものだけを受け付ける．
+            guard let idString = request.params[":id"], let videoID = UUID(uuidString: idString) else {
+                return .badRequest(.text("Invalid video ID"))
+            }
+            DispatchQueue.main.sync { _ = dataManager.deleteProxies(videoID: videoID.uuidString) }
             return .ok(.text("Deleted"))
         }
 

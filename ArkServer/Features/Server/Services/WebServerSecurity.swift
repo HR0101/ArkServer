@@ -8,27 +8,10 @@ import Swifter
 /// すべての HTTP 応答に付けるセキュリティヘッダ．
 /// 付与は `secured(_:)` に一本化し，HTML・API・メディア配信の各ルートで抜けが出ないようにする．
 enum ServerSecurityHeaders {
-    /// 内蔵 Web クライアントは，いまはインラインの script / style を使っているため 'unsafe-inline' を許している．
-    /// innerHTML のエスケープ対応（外部 JS への分離）が済んだら，ここを厳しくする．
-    static let contentSecurityPolicy = [
-        "default-src 'self'",
-        "script-src 'self' 'unsafe-inline'",
-        "style-src 'self' 'unsafe-inline'",
-        "img-src 'self' data: blob:",
-        "media-src 'self' blob:",
-        "connect-src 'self'",
-        "object-src 'none'",
-        "base-uri 'none'",
-        "form-action 'self'",
-        "frame-ancestors 'none'",
-    ].joined(separator: "; ")
+    /// 内蔵 Web クライアントのスクリプトを，ハッシュで指定した CSP．Hummingbird 版と同じ定義(`SecurityHeaderPolicy`)を使う．
+    static let contentSecurityPolicy = SecurityHeaderPolicy.contentSecurityPolicy(scriptHash: WebClientHTML.scriptHash)
 
-    static let headers: [String: String] = [
-        "Content-Security-Policy": contentSecurityPolicy,
-        "X-Content-Type-Options": "nosniff",
-        "X-Frame-Options": "DENY",
-        "Referrer-Policy": "no-referrer",
-    ]
+    static let headers: [String: String] = SecurityHeaderPolicy.headers(scriptHash: WebClientHTML.scriptHash)
 
     /// 応答にセキュリティヘッダを足して返す．ルート側が同じヘッダを指定していればそちらを優先する．
     ///
@@ -169,14 +152,8 @@ extension ServerViewModel {
             return ServerSecurityHeaders.secured(.raw(200, "OK", [
                 "Content-Type": "application/json",
                 "Cache-Control": "no-store",
-                "Set-Cookie": Self.authCookie(pin: pin),
+                "Set-Cookie": ServerAuthPolicy.authCookie(pin: pin),
             ], { try? $0.write(body) }))
         }
-    }
-
-    /// 認証 Cookie の値．属性は `HttpOnly; SameSite=Strict`（1 年間有効）．
-    static func authCookie(pin: String) -> String {
-        let encoded = pin.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
-        return "pin=\(encoded); Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict"
     }
 }

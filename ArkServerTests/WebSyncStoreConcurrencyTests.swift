@@ -93,7 +93,8 @@ final class WebSyncStoreConcurrencyTests: XCTestCase {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("WebSyncStress-\(UUID())")
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
-    let store = WebSyncStore(rootURL: root)
+    // この試験の関心は並行性なので，デバウンスせず更新のたびに書く（saveDelay: 0）．
+    let store = WebSyncStore(rootURL: root, saveDelay: 0)
     let watchState = WatchStateStore(store: store)
     let ids = (0..<4).map { _ in UUID() }
     let writesPerClient = 50

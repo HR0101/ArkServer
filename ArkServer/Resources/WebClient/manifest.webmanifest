@@ -1,0 +1,13 @@
+{
+  "name": "Ark Server",
+  "short_name": "Ark Server",
+  "description": "家庭内LANで動画と写真を閲覧するメディアサーバー",
+  "start_url": "/#home",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#1B1B1B",
+  "theme_color": "#1B1B1B",
+  "icons": [
+    { "src": "/pwa-icon.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

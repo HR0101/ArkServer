@@ -17,7 +17,7 @@ iPhone アプリやブラウザ UI が使っている HTTP API の抜粋です�
 |---|---|---|
 | GET | `/` | ブラウザ用 Web UI |
 | GET | `/albums` | アルバム一覧（JSON） |
-| GET | `/album/:id/videos` | アルバム内のメディア一覧（JSON） |
+| GET | `/albums/:id/videos` | アルバム内のメディア一覧（JSON） |
 | GET | `/video/:id?q=original\|1080p` | 動画ストリーム（プロキシがあれば配信、無ければオリジナル） |
 | GET | `/video/:id/prepare?q=1080p` | 1080p プロキシをオンデマンド生成し、進捗を返す（`{state, progress}`） |
 | DELETE | `/video/:id/proxy` | オンデマンドプロキシを全削除（視聴終了時のクリーンアップ）。削除系の認可（下記） |

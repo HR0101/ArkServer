@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 
 /// ブラウザクライアントの「視聴位置・お気に入り・履歴」を1か所に束ねる保管庫。
 ///
@@ -112,21 +113,57 @@ final class WebSyncStore: @unchecked Sendable {
     private let backupURL: URL
     private let rootURL: URL
     private let persistenceEnabled: Bool
+    /// 保存を遅らせてまとめる時間（秒）．再生中は数秒おきに PUT が来るので，そのたびにディスクへは書かない．
+    /// 0 なら，更新のたびにその場で書く（テスト用）．
+    private let saveDelay: TimeInterval
+    /// バックアップを作り直す最短の間隔（秒）．通常の保存で毎回コピーしないための歯止め．
+    private let backupInterval: TimeInterval
+    private static let log = Logger(subsystem: "hr.AllServerForMac", category: "websync")
     /// HTTP ワーカースレッドと Mac 本体で共有するデータの読み書き専用。
     /// このキューを保持したまま通知先（特にメインスレッド）を待ってはいけない。
     private let queue = DispatchQueue(label: "com.allserverformac.websync", qos: .utility)
     private var doc = SyncDoc()
+    /// まだディスクへ書いていない最新の内容．nil なら書き込み済み．queue の中からのみ触る．
+    private var pendingData: Data?
+    private var pendingSaveWork: DispatchWorkItem?
+    private var lastSaveErrorMessage: String?
 
-    init(rootURL: URL, persistenceEnabled: Bool = true) {
+    /// 保存の成否が変わったときに流れる通知．userInfo["message"] が nil なら回復した．
+    static let saveStatusDidChangeNotification = Notification.Name("WebSyncStoreSaveStatusDidChange")
+    static let saveStatusMessageKey = "message"
+
+    init(
+        rootURL: URL,
+        persistenceEnabled: Bool = true,
+        saveDelay: TimeInterval = 1.0,
+        backupInterval: TimeInterval = 600
+    ) {
         self.rootURL = rootURL
         self.fileURL = rootURL.appendingPathComponent("websync.json")
         self.backupURL = rootURL.appendingPathComponent("websync.backup.json")
         self.persistenceEnabled = persistenceEnabled
+        self.saveDelay = saveDelay
+        self.backupInterval = backupInterval
         guard persistenceEnabled else { return }
         queue.sync { self.load() }
     }
 
     // MARK: - 公開 API
+
+    /// まだ書いていない内容があれば，今すぐ書き込む（アプリ終了時用）．
+    func flushPendingSave() {
+        queue.sync { self.writePendingNow() }
+    }
+
+    /// 保存に失敗したあとの再試行．
+    func retrySave() {
+        queue.async { [weak self] in self?.writePendingNow() }
+    }
+
+    /// 直近の保存が失敗していれば，その理由．
+    func lastSaveError() -> String? {
+        queue.sync { lastSaveErrorMessage }
+    }
 
     /// GET /sync 用。エンコード済み JSON を返す。
     func snapshotData() -> Data {
@@ -320,13 +357,64 @@ final class WebSyncStore: @unchecked Sendable {
         doc = SyncDoc()
     }
 
+    /// 保存を予約する．`saveDelay` のあいだに来た更新は 1 回の書き込みにまとめる．
     private func save(_ data: Data) {
         guard persistenceEnabled else { return }
-        // 直前の正本を1世代だけ退避する。ローテーションを増やさないのは、失っても
-        // 各クライアントの localStorage から復元できる軽いデータだから。
-        if let previous = try? Data(contentsOf: fileURL), !previous.isEmpty {
-            try? previous.write(to: backupURL, options: .atomic)
+        pendingData = data
+        guard saveDelay > 0 else {
+            writePendingNow()
+            return
         }
-        try? data.write(to: fileURL, options: .atomic)
+        // すでに予約済みなら，最新の内容に差し替えるだけ（予約し直さない）．
+        guard pendingSaveWork == nil else { return }
+        let work = DispatchWorkItem { [weak self] in self?.writePendingNow() }
+        pendingSaveWork = work
+        queue.asyncAfter(deadline: .now() + saveDelay, execute: work)
+    }
+
+    /// 溜まっている最新の内容を，1 回のアトミック書き込みで保存する（queue の中からのみ呼ぶ）．
+    private func writePendingNow() {
+        pendingSaveWork?.cancel()
+        pendingSaveWork = nil
+        guard persistenceEnabled, let data = pendingData else { return }
+        refreshBackupIfNeeded()
+        do {
+            try data.write(to: fileURL, options: .atomic)
+            pendingData = nil
+            reportSaveStatus(nil)
+        } catch {
+            // 内容は pendingData に残す．次の更新か「再試行」で書き直せる．
+            let nsError = error as NSError
+            let message = "\(nsError.localizedDescription)（\(nsError.domain): \(nsError.code)）"
+            Self.log.error("websync.json の保存に失敗しました: \(message, privacy: .public)")
+            reportSaveStatus(message)
+        }
+    }
+
+    /// 直前の正本を 1 世代だけ退避する．ただし，毎回ではなく `backupInterval` ごとに 1 回だけ．
+    /// 壊れた正本でバックアップを潰さないよう，読めることを確かめてから写す．
+    private func refreshBackupIfNeeded() {
+        let fileManager = FileManager.default
+        if let backupDate = (try? fileManager.attributesOfItem(atPath: backupURL.path))?[.modificationDate] as? Date,
+           Date().timeIntervalSince(backupDate) < backupInterval {
+            return
+        }
+        guard let previous = try? Data(contentsOf: fileURL), !previous.isEmpty,
+              (try? JSONDecoder().decode(SyncDoc.self, from: previous)) != nil else { return }
+        do {
+            try previous.write(to: backupURL, options: .atomic)
+        } catch {
+            Self.log.error("websync.backup.json を更新できませんでした: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    /// 成否が変わったときだけ，画面へ通知する．
+    private func reportSaveStatus(_ message: String?) {
+        guard message != lastSaveErrorMessage else { return }
+        lastSaveErrorMessage = message
+        let userInfo: [String: Any] = message.map { [Self.saveStatusMessageKey: $0] } ?? [:]
+        DispatchQueue.main.async { [weak self] in
+            NotificationCenter.default.post(name: Self.saveStatusDidChangeNotification, object: self, userInfo: userInfo)
+        }
     }
 }

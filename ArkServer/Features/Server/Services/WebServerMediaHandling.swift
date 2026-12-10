@@ -72,6 +72,7 @@ extension ServerViewModel {
             let attr = try FileManager.default.attributesOfItem(atPath: url.path)
             guard let size = attr[.size] as? UInt64 else { return .internalServerError }
             let mime = MimeType.forPath(url.path)
+            let path = url.path
 
             if let rangeHeader = request.headers["range"], let range = RangeHeader.parse(rangeHeader, totalSize: size) {
                 let (start, end) = range
@@ -80,27 +81,7 @@ extension ServerViewModel {
                     "Content-Type": mime, "Content-Length": String(length),
                     "Content-Range": "bytes \(start)-\(end)/\(size)", "Accept-Ranges": "bytes"
                 ], { writer in
-                    let fd = open(url.path, O_RDONLY)
-                    guard fd != -1 else { return }
-                    defer { close(fd) }
-                    lseek(fd, off_t(start), SEEK_SET)
-
-                    var remaining = length
-                    let chunkSize = 1024 * 1024 * 2 // 2MB chunks
-                    var buffer = [UInt8](repeating: 0, count: chunkSize)
-
-                    while remaining > 0 {
-                        let toRead = min(Int(chunkSize), Int(remaining))
-                        let bytesRead = read(fd, &buffer, toRead)
-                        if bytesRead <= 0 { break }
-                        let data = Data(bytes: &buffer, count: bytesRead)
-                        do {
-                            try writer.write(data)
-                            remaining -= UInt64(bytesRead)
-                        } catch {
-                            break
-                        }
-                    }
+                    Self.streamFile(atPath: path, start: start, length: length, to: writer)
                 })
             } else {
                 return .raw(200, "OK", [
@@ -108,27 +89,20 @@ extension ServerViewModel {
                     "Content-Length": String(size),
                     "Accept-Ranges": "bytes"
                 ], { writer in
-                    let fd = open(url.path, O_RDONLY)
-                    guard fd != -1 else { return }
-                    defer { close(fd) }
-
-                    let chunkSize = 1024 * 1024 * 2 // 2MB chunks
-                    var buffer = [UInt8](repeating: 0, count: chunkSize)
-
-                    while true {
-                        let bytesRead = read(fd, &buffer, chunkSize)
-                        if bytesRead <= 0 { break }
-                        let data = Data(bytes: &buffer, count: bytesRead)
-                        do {
-                            try writer.write(data)
-                        } catch {
-                            break
-                        }
-                    }
+                    Self.streamFile(atPath: path, start: 0, length: size, to: writer)
                 })
             }
         } catch {
             return .internalServerError
+        }
+    }
+
+    /// ファイルの一部を，固定の小さなバッファでコピーせずに少しずつ送る(Range あり・なしで共通)。
+    private static func streamFile(atPath path: String, start: UInt64, length: UInt64, to writer: HttpResponseBodyWriter) {
+        FileStreaming.stream(path: path, start: start, length: length) { chunk in
+            guard let base = chunk.baseAddress else { return }
+            // 書き込みは同期的に終わってから戻るので，バッファをそのまま渡してよい(次の読み込みまで書き換わらない)
+            try writer.write(Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: base), count: chunk.count, deallocator: .none))
         }
     }
 
