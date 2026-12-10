@@ -77,6 +77,7 @@ struct MultiVideoPlayerView: View {
             ],
             extraItems: [
                 ("0〜9", "0%〜90% の位置へ同時ジャンプ"),
+                ("Space 長押し", "2倍速で一時再生"),
                 ("M", "音声ミキサーの表示/非表示"),
                 ("?", "ショートカット一覧を表示"),
                 ("Esc", "プレイヤーを閉じる")
@@ -106,6 +107,13 @@ struct MultiVideoPlayerView: View {
                 audioConsole
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
+            HoldBoostIndicatorOverlay(controller: viewModel.holdBoost)
+                .padding(.top, PlayerCornerControls.titlebarClearance + 16)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .allowsHitTesting(false)
+            HoldBoostKeyMonitor(controller: viewModel.holdBoost)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .allowsHitTesting(false)
             if showShortcutHelp {
                 ShortcutHelpPanel(title: "同時再生のショートカット", shortcuts: shortcutList) {
                     showShortcutHelp = false
@@ -143,6 +151,13 @@ struct MultiVideoPlayerView: View {
         // 操作系が引っ込んだ時点でポインタは離れているので、そこでキー入力を本体へ戻す。
         .onChange(of: chrome.isShown) { _, shown in
             if !shown { isFocused = true }
+        }
+        .onChange(of: viewModel.isPlaying) { _, playing in
+            isPlayIntended = playing
+            chrome.setHold(.paused, !playing)
+        }
+        .onChange(of: isFocused) { _, focused in
+            if !focused { viewModel.holdBoost.interrupt(.focusLost) }
         }
         .onDisappear {
             chrome.cancel()
@@ -323,6 +338,7 @@ struct MultiVideoPlayerView: View {
                 .font(.system(size: 12, weight: .medium).monospacedDigit())
                 .foregroundStyle(PlayerChrome.iconMuted)
                 .frame(minWidth: 44, alignment: .leading)
+            rateMenu
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -330,6 +346,32 @@ struct MultiVideoPlayerView: View {
         .environment(\.colorScheme, .dark)
         .padding(16)
         .frame(maxWidth: 1200)
+    }
+
+    private var rateMenu: some View {
+        AppChoiceMenu {
+            AppChoicePicker(
+                "再生速度",
+                selection: Binding(
+                    get: { viewModel.playbackRate },
+                    set: { viewModel.setPlaybackRate($0) }
+                )
+            ) {
+                ForEach(PlaybackSettings.availableRates, id: \.self) { value in
+                    Text(PlaybackSettings.label(forRate: value)).tag(value)
+                }
+            }
+        } label: {
+            Text(PlaybackSettings.label(forRate: viewModel.playbackRate))
+                .font(.system(size: 12, weight: .medium).monospacedDigit())
+                .foregroundStyle(PlayerChrome.icon)
+                .padding(.horizontal, 6)
+                .frame(height: 30)
+        }
+        .tint(PlayerChrome.icon)
+        .fixedSize()
+        .help("再生速度")
+        .accessibilityLabel("再生速度")
     }
 
     private func handleKeyPress(press: KeyPress) -> KeyPress.Result {

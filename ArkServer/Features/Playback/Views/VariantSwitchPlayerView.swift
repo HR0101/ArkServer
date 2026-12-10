@@ -90,6 +90,14 @@ struct VariantSwitchPlayerView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
+            HoldBoostIndicatorOverlay(controller: viewModel.holdBoost)
+                .padding(.top, PlayerCornerControls.titlebarClearance + 16)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .allowsHitTesting(false)
+            HoldBoostKeyMonitor(controller: viewModel.holdBoost)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .allowsHitTesting(false)
+
             alignmentOverlay
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -117,6 +125,9 @@ struct VariantSwitchPlayerView: View {
         // 削除モードの間は、選んだ結果が見えないと話にならないので出したままにする。
         .onChange(of: viewModel.isDeleteMode) { _, active in
             chrome.setHold(.overlayVisible, active || showShortcutHelp)
+        }
+        .onChange(of: isFocused) { _, focused in
+            if !focused { viewModel.holdBoost.interrupt(.focusLost) }
         }
         .sheet(isPresented: $showDeleteConfirmation) {
             MediaDeletionConfirmationSheet(
@@ -460,7 +471,34 @@ struct VariantSwitchPlayerView: View {
                 .font(.system(size: 12, weight: .medium).monospacedDigit())
                 .foregroundStyle(PlayerChrome.iconMuted)
                 .frame(minWidth: 44, alignment: .leading)
+            rateMenu
         }
+    }
+
+    private var rateMenu: some View {
+        AppChoiceMenu {
+            AppChoicePicker(
+                "再生速度",
+                selection: Binding(
+                    get: { viewModel.playbackRate },
+                    set: { viewModel.setPlaybackRate($0) }
+                )
+            ) {
+                ForEach(PlaybackSettings.availableRates, id: \.self) { value in
+                    Text(PlaybackSettings.label(forRate: value)).tag(value)
+                }
+            }
+        } label: {
+            Text(PlaybackSettings.label(forRate: viewModel.playbackRate))
+                .font(.system(size: 12, weight: .medium).monospacedDigit())
+                .foregroundStyle(PlayerChrome.icon)
+                .padding(.horizontal, 6)
+                .frame(height: 30)
+        }
+        .tint(PlayerChrome.icon)
+        .fixedSize()
+        .help("再生速度")
+        .accessibilityLabel("再生速度")
     }
 
     private var intervalControls: some View {
@@ -654,6 +692,7 @@ struct VariantSwitchPlayerView: View {
                 taken: VariantDirectSelect.takenKeys(keysFor: MediaShortcutSettings.keys(for:))
             ) + [
                 ("0〜9", "0%〜90% の位置へジャンプ"),
+                ("Space 長押し", "2倍速で一時再生"),
                 ("− / +", "切り替え間隔を調整（0.5秒以下は0.1秒刻み）"),
                 ("P", "操作パネルを出しっぱなしにする／自動で隠す"),
                 ("マウスを動かす", "隠れている操作パネルを出す（2.5秒後に自動で隠れます）"),
