@@ -1,6 +1,32 @@
 import AppKit
 import SwiftUI
 
+// MARK: - 接続 PIN の表示状態
+/// ホームの「サーバーの状態」に出す，接続 PIN の見せ方。認証の設定と PIN の有無から決める。
+nonisolated enum ConnectPINState: Equatable {
+  /// PIN が必要で，これを入力する
+  case required(String)
+  /// PIN 認証が無効（同じ Wi-Fi 内の誰でも接続できる）
+  case disabled
+  /// PIN 認証は有効だが，PIN がまだ発行されていない（空）
+  case notIssued
+
+  init(authEnabled: Bool, pin: String) {
+    guard authEnabled else {
+      self = .disabled
+      return
+    }
+    let trimmed = pin.trimmingCharacters(in: .whitespacesAndNewlines)
+    self = trimmed.isEmpty ? .notIssued : .required(trimmed)
+  }
+
+  /// 接続の案内文で，「PIN を入力する」手順を含めるか。
+  var needsPINEntry: Bool {
+    if case .required = self { return true }
+    return false
+  }
+}
+
 // MARK: - サーバーの状態と接続案内
 /// ホームの先頭に置く、開始/停止と接続のしかたをまとめたカード。
 /// 停止中は「どう接続するか」の手順を、稼働中は「いまの接続先」をそのまま使える形で見せる。
@@ -122,15 +148,16 @@ struct ServerHeroCard: View {
       if let url = webServerManager.serverURL {
         HStack(alignment: .center, spacing: 16) {
           QRCodeView(text: url, size: 96)
-          VStack(alignment: .leading, spacing: 6) {
+          VStack(alignment: .leading, spacing: 8) {
             Text("スマホで読み取る")
               .font(.appBodyStrong)
-            Text(webServerManager.authEnabled
-              ? "カメラで読み取ると，ブラウザで接続先が開きます．開いたら「PIN認証」の6桁のPINを入力します．"
-              : "カメラで読み取ると，ブラウザで接続先が開きます．（PIN認証は無効です）")
+            Text(pinState.needsPINEntry
+              ? "カメラで読み取ると，ブラウザで接続先が開きます．開いたら下のPINを入力します．"
+              : "カメラで読み取ると，ブラウザで接続先が開きます．")
               .font(.appCaption)
               .foregroundStyle(NeomorphicTheme.muted)
               .fixedSize(horizontal: false, vertical: true)
+            pinRow
             Text("iPhoneアプリは，このMacを自動で見つけます．")
               .font(.appCaption)
               .foregroundStyle(NeomorphicTheme.muted)
@@ -141,6 +168,16 @@ struct ServerHeroCard: View {
     }
   }
 
+  // MARK: 接続 PIN（QR には含めない）
+
+  private var pinState: ConnectPINState {
+    ConnectPINState(authEnabled: webServerManager.authEnabled, pin: webServerManager.authPIN)
+  }
+
+  private var pinRow: some View {
+    ConnectPINRow(state: pinState)
+  }
+
   // MARK: 停止中：接続の手順
 
   private var connectionSteps: some View {
@@ -149,9 +186,13 @@ struct ServerHeroCard: View {
         .font(.appBodyStrong)
       step(1, "端末をMacと同じWi-Fiに接続します．")
       step(2, "iPhoneアプリでこのMacを選ぶか，ブラウザで接続先を開きます．")
-      step(3, webServerManager.authEnabled
-        ? "「PIN認証」に表示される6桁のPINを入力します．"
+      step(3, pinState.needsPINEntry
+        ? "下のPINを入力します．"
         : "PIN認証は無効です．同じWi-Fi内の端末はPINなしで接続できます．")
+      if pinState.needsPINEntry {
+        pinRow
+          .padding(.leading, 30)
+      }
       Text("接続先のURLは，サーバー開始後にここへ表示されます．")
         .font(.appCaption)
         .foregroundStyle(NeomorphicTheme.muted)
@@ -178,6 +219,40 @@ struct ServerHeroCard: View {
       webServerManager.stopServer()
     } else {
       webServerManager.startServer()
+    }
+  }
+}
+
+// MARK: - 接続 PIN の行
+/// 接続に必要な PIN を，接続先と同じカードにまとめて見せる行。クリックでコピーできる。
+/// 画面を見られても PIN が漏れないよう，QR には入れない（この行にだけ出す）。
+struct ConnectPINRow: View {
+  let state: ConnectPINState
+
+  var body: some View {
+    switch state {
+    case .required(let pin):
+      HStack(spacing: 10) {
+        Label("PIN", systemImage: "lock.fill")
+          .font(.appCaption)
+          .foregroundStyle(NeomorphicTheme.muted)
+        CopyableText(
+          text: pin,
+          font: .system(size: 20, weight: .semibold, design: .monospaced),
+          tint: NeomorphicTheme.ink
+        )
+      }
+      .accessibilityElement(children: .combine)
+      .accessibilityLabel("接続PIN \(pin)")
+    case .disabled:
+      Label("PIN認証は無効です．同じWi-Fi内の誰でも接続できます．", systemImage: "exclamationmark.triangle.fill")
+        .font(.appCaption)
+        .foregroundStyle(.orange)
+        .fixedSize(horizontal: false, vertical: true)
+    case .notIssued:
+      Label("PINを準備しています…", systemImage: "lock.fill")
+        .font(.appCaption)
+        .foregroundStyle(NeomorphicTheme.muted)
     }
   }
 }
