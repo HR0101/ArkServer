@@ -27,13 +27,14 @@ nonisolated struct HBServerDependencies: Sendable {
     let lockout: PINLockoutTracker
     let extraAllowedHosts: Set<String>
     let status: @Sendable () -> HBServerStatus
+    let library: HBLibraryServices
     let onAccess: @Sendable (HBAccessRecord) -> Void
 }
 
 // MARK: - ルーター
 
 nonisolated enum HBRouterFactory {
-    /// Swifter 版と同じ振る舞いのルーターを作る（段階 1 では，土台と一部のルートだけ）．
+    /// Swifter 版と同じ振る舞いのルーターを作る（段階 2 まで：土台，軽い API．動画配信・アップロード・削除系は段階 3）．
     ///
     /// 外側から順に，セキュリティヘッダ → Host/Origin 検証 → （ルートごとに）PIN 認証 を通る．
     static func makeRouter(_ dependencies: HBServerDependencies) -> Router<ArkRequestContext> {
@@ -103,6 +104,8 @@ nonisolated enum HBRouterFactory {
             let data = (try? JSONEncoder().encode(dependencies.status())) ?? Data()
             return HBResponses.json(data)
         }
+
+        addLibraryRoutes(to: standard, services: dependencies.library)
 
         return router
     }
