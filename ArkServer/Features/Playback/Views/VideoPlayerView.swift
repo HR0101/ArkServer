@@ -555,6 +555,13 @@ struct VideoPlayerView: View {
                 resumeNoticeBadge(notice)
             }
 
+            // 速度・リピート・シャッフル・消音がオンのままなのを，操作の帯が隠れていても分かるようにする。
+            // 左上の動画名の下に置く(動画名は操作の帯と同時に出入りするので，重ならないよう下へずらす)。
+            SinglePlaybackStatusBadges(settings: viewModel.settings, isMuted: viewModel.isMuted)
+                .padding(.horizontal, 16)
+                .padding(.top, PlayerCornerControls.titlebarClearance + 16 + 32 + 8)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+
             // スペースキー長押しで速く再生している間だけ「2x ▶▶」を出す。
             HoldBoostIndicatorOverlay(controller: viewModel.holdBoost)
                 .padding(.top, PlayerCornerControls.titlebarClearance + 16)
