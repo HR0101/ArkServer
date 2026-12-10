@@ -594,11 +594,208 @@ document.addEventListener('error', function (e) {
 // ======================= 通信 =======================
 function AuthError() {}
 
+/// サーバーに届かなかった（kind: 'network'）か，届いたが成功ではなかった（kind: 'http'）かを持つエラー。
+function ApiError(status, kind) {
+    this.status = status;
+    this.kind = kind;
+    this.message = kind === 'network' ? 'network' : 'HTTP ' + status;
+}
+ApiError.prototype = Object.create(Error.prototype);
+ApiError.prototype.constructor = ApiError;
+
 function api(path, opts) {
     return fetch(path, opts || {}).then(function (res) {
+        noteReachable();   // 401 や 5xx でも，サーバーには届いている
         if (res.status === 401) { showLogin(true); throw new AuthError(); }
-        if (!res.ok) throw new Error('HTTP ' + res.status);
+        if (!res.ok) throw new ApiError(res.status, 'http');
         return res;
+    }, function () {
+        // fetch が失敗する＝サーバーに届かない（スリープ，ネットワークの瞬断，サーバーの停止）。
+        noteUnreachable();
+        throw new ApiError(0, 'network');
+    });
+}
+
+// ===== connection-core:begin（DOM に触れない純粋関数。ArkServerTests が JavaScriptCore で読み込んで確かめる）=====
+var BACKOFF_STEPS_SECONDS = [1, 2, 4, 8, 15, 30];
+
+/// 再接続の待ち時間（秒）。失敗のたびに倍に近づけ，30 秒で頭打ちにする（0 回目は 1 秒）。
+function backoffDelaySeconds(attempt) {
+    var n = Math.max(0, Math.floor(attempt) || 0);
+    return BACKOFF_STEPS_SECONDS[Math.min(n, BACKOFF_STEPS_SECONDS.length - 1)];
+}
+
+/// 失敗の原因を，利用者が次にすることが分かる文章にする。outage は「待てば直るかもしれない」もの。
+function describeFailure(kind, status) {
+    if (kind === 'network') {
+        return { cause: 'network', outage: true,
+            message: 'サーバーに接続できません。Mac がスリープしているか，ネットワークが切れている可能性があります。' };
+    }
+    if (status === 403) {
+        return { cause: 'forbidden', outage: false,
+            message: 'このアドレスからのアクセスは許可されていません。Mac の ArkServer で，このアドレスを許可する設定を確認してください。' };
+    }
+    if (status === 503) {
+        return { cause: 'unavailable', outage: false,
+            message: 'ライブラリを読み込めません。Mac の ArkServer の画面で，エラーの内容を確認してください。' };
+    }
+    if (status >= 500) {
+        return { cause: 'server', outage: false,
+            message: 'サーバーでエラーが発生しました（HTTP ' + status + '）。しばらくしてからやり直してください。' };
+    }
+    return { cause: 'http', outage: false,
+        message: 'サーバーからの応答が正しくありませんでした（HTTP ' + status + '）。' };
+}
+
+/// 画面上部のバナーの文言。secondsLeft は次の試行までの秒数。
+function bannerMessage(secondsLeft, probing) {
+    if (probing) return 'サーバーに再接続しています…';
+    return 'サーバーに接続できません。' + Math.max(0, Math.ceil(secondsLeft)) + ' 秒後に再接続します。';
+}
+// ===== connection-core:end =====
+
+// ======================= 接続状態（自動再接続）=======================
+var PROBE_TIMEOUT_MS = 8000;
+var conn = {
+    online: true,        // 最後の通信でサーバーに届いたか
+    attempt: 0,          // 続けて失敗した回数（待ち時間の計算に使う）
+    timer: null,         // 次の試行のタイマー
+    tick: null,          // バナーの秒数表示を進めるタイマー
+    nextAt: 0,           // 次の試行の時刻
+    probing: false,      // 試行の最中か
+    viewFailed: false    // 一覧の読み込みが失敗したまま（復帰したら読み込み直す）
+};
+
+function failureInfo(e) {
+    if (e instanceof ApiError) return describeFailure(e.kind, e.status);
+    return describeFailure('http', 0);
+}
+
+function renderConnBanner() {
+    var banner = el('conn-banner');
+    if (conn.online) { banner.hidden = true; return; }
+    var left = Math.max(0, Math.ceil((conn.nextAt - Date.now()) / 1000));
+    el('conn-text').textContent = bannerMessage(left, conn.probing);
+    el('conn-retry').disabled = conn.probing;
+    banner.hidden = false;
+}
+
+function noteUnreachable() {
+    if (conn.online) { conn.online = false; conn.attempt = 0; }
+    renderConnBanner();
+    scheduleProbe();
+}
+function noteReachable() {
+    if (!conn.online) recovered();
+}
+
+function scheduleProbe() {
+    if (conn.timer || conn.probing) return;
+    var delay = backoffDelaySeconds(conn.attempt);
+    conn.nextAt = Date.now() + delay * 1000;
+    conn.timer = setTimeout(probeNow, delay * 1000);
+    if (!conn.tick) conn.tick = setInterval(renderConnBanner, 1000);
+    renderConnBanner();
+}
+
+/// 何かしら HTTP の応答があれば「届いている」。PIN が要らず，必ずあって小さい manifest を取る
+/// （存在しないパスだと，応答のたびにコンソールへ 404 が出てしまう）。
+function probeServer() {
+    var controller = typeof AbortController === 'function' ? new AbortController() : null;
+    var timer = controller ? setTimeout(function () { controller.abort(); }, PROBE_TIMEOUT_MS) : null;
+    function done() { if (timer) clearTimeout(timer); }
+    return fetch('/manifest.webmanifest', { cache: 'no-store', signal: controller ? controller.signal : undefined })
+        .then(done, function (e) { done(); throw e; });
+}
+
+function probeNow() {
+    clearTimeout(conn.timer);
+    conn.timer = null;
+    if (conn.probing) return;
+    conn.probing = true;
+    renderConnBanner();
+    probeServer().then(function () {
+        recovered();
+    }, function () {
+        conn.probing = false;
+        conn.attempt++;
+        scheduleProbe();
+    });
+}
+
+/// 接続中と思っているときに，本当に届くかを 1 回だけ確かめる（タブに戻ったとき，動画が読み込みに失敗したとき）。
+function verifyConnection() {
+    if (!conn.online || conn.probing) return;
+    probeServer().catch(function () { noteUnreachable(); });
+}
+
+function recovered() {
+    clearTimeout(conn.timer); conn.timer = null;
+    clearInterval(conn.tick); conn.tick = null;
+    conn.probing = false;
+    conn.attempt = 0;
+    if (conn.online) return;
+    conn.online = true;
+    renderConnBanner();
+    toast('接続が回復しました');
+    resumeAfterOutage();
+}
+
+/// 復帰したときの後始末：止まっていた動画を続きから再開し，読み込みに失敗していた一覧を読み直す。
+function resumeAfterOutage() {
+    var video = document.querySelector('#main-media');
+    if (video && video.error && video.error.code === 2) reloadMediaKeepingPosition(video);
+    var playerOpen = el('player-modal').classList.contains('open');
+    if (conn.viewFailed && !playerOpen) {
+        conn.viewFailed = false;
+        boot(true);   // 一覧を読み直す（同期もここで追いつく）
+        return;
+    }
+    pullSync().then(function () { if (state.syncDirty) pushSync(true); });
+}
+
+function reloadMediaKeepingPosition(video) {
+    var t = video.currentTime;
+    var src = video.getAttribute('src');
+    if (!src) return;
+    hidePlaybackError();
+    video.addEventListener('canplay', hidePlaybackError, { once: true });
+    video.addEventListener('loadedmetadata', function () {
+        if (t > 0) video.currentTime = t;
+        video.play().catch(function () {});
+    }, { once: true });
+    video.src = src;
+}
+
+/// 一覧の読み込みに失敗したときの表示。接続が切れているなら「待っています」，それ以外は原因と「再試行」を出す。
+function showLoadFailure(target, e, asGridChild) {
+    conn.viewFailed = true;
+    var info = failureInfo(e);
+    var body = '<div>' + esc(info.outage ? 'サーバーへの接続を待っています…（復帰すると自動で読み込みます）' : info.message) + '</div>' +
+        (info.outage ? '' : '<button class="pill" data-retry="1" type="button">再試行</button>');
+    target.innerHTML = asGridChild ? '<div class="state-box" style="grid-column:1/-1">' + body + '</div>' : body;
+}
+
+/// 操作の失敗を知らせる。原因が分かるときは，その一言を添える。
+function failToast(e, message) {
+    var info = failureInfo(e);
+    toast(info.cause === 'network' ? message + ' サーバーに接続できません。'
+        : info.cause === 'forbidden' ? message + ' このアドレスは許可されていません。'
+        : info.cause === 'unavailable' ? message + ' ライブラリを読み込めません。'
+        : message);
+}
+
+function bindConnection() {
+    el('conn-retry').addEventListener('click', function () { probeNow(); });
+    document.addEventListener('click', function (e) {
+        var t = e.target;
+        if (t && t.closest && t.closest('[data-retry]')) { conn.viewFailed = false; boot(true); }
+    });
+    window.addEventListener('online', function () { if (!conn.online) probeNow(); });
+    window.addEventListener('offline', function () { noteUnreachable(); });
+    document.addEventListener('visibilitychange', function () {
+        if (document.visibilityState !== 'visible') return;
+        if (!conn.online) probeNow(); else verifyConnection();
     });
 }
 
@@ -759,7 +956,7 @@ function openDeepLink(id) {
             else toast('このメディアは見つかりませんでした');
         });
     }).catch(function (e) {
-        if (!(e instanceof AuthError)) toast('このメディアは見つかりませんでした');
+        if (!(e instanceof AuthError)) failToast(e, 'このメディアは見つかりませんでした');
     });
 }
 
@@ -787,7 +984,7 @@ function ensureHome() {
         state.homeAll = shuffle(vids);
         applyHomeFilter();
     }).catch(function (e) {
-        if (!(e instanceof AuthError)) el('home-state').innerHTML = '<div>読み込みに失敗しました</div>';
+        if (!(e instanceof AuthError)) showLoadFailure(el('home-state'), e);
     }).then(function () {
         homeLoadPromise = null;
     });
@@ -823,7 +1020,7 @@ function ensureContinue() {
         renderContinue();
     }).catch(function (e) {
         if (e instanceof AuthError) return;
-        el('continue-state').innerHTML = '<div>読み込みに失敗しました</div>';
+        showLoadFailure(el('continue-state'), e);
     });
 }
 
@@ -1018,7 +1215,7 @@ function ensureAlbums(keepAlbum) {
     el('albums-list').innerHTML = '<div class="state-box"><div class="spinner"></div><div>読み込み中...</div></div>';
     loadAlbums(false).then(renderAlbums).catch(function (e) {
         if (e instanceof AuthError) return;
-        el('albums-list').innerHTML = '<div class="state-box">読み込みに失敗しました</div>';
+        showLoadFailure(el('albums-list'), e, true);
     });
 }
 
@@ -1205,7 +1402,7 @@ function renameCurrentAlbum() {
         toast('アルバム名を変更しました');
         return reloadAlbumList();
     }).catch(function (e) {
-        if (!(e instanceof AuthError)) toast('同名のアルバムがあるか，名前を変更できませんでした');
+        if (!(e instanceof AuthError)) failToast(e, '同名のアルバムがあるか，名前を変更できませんでした');
     });
 }
 
@@ -1241,7 +1438,7 @@ function deleteCurrentAlbum() {
         toast('アルバムを削除しました');
         return reloadAlbumList();
     }).catch(function (e) {
-        if (!(e instanceof AuthError)) toast('アルバムを削除できませんでした');
+        if (!(e instanceof AuthError)) failToast(e, 'アルバムを削除できませんでした');
     });
 }
 
@@ -1300,7 +1497,7 @@ function openAlbum(albumId, push) {
         renderAlbumGrid();
     }).catch(function (e) {
         if (e instanceof AuthError) return;
-        el('media-grid').innerHTML = '<div class="state-box" style="grid-column:1/-1">取得に失敗しました</div>';
+        showLoadFailure(el('media-grid'), e, true);
     });
 }
 
@@ -1462,7 +1659,7 @@ function bulkRemove(mode) {
         exitSelectMode();
         renderAlbumGrid();
     }).catch(function (e) {
-        if (!(e instanceof AuthError)) toast('操作に失敗しました');
+        if (!(e instanceof AuthError)) failToast(e, '操作に失敗しました');
     });
 }
 
@@ -1484,7 +1681,7 @@ function restoreSelectedFromTrash() {
         state.allPhotosAt = 0;
         toast(ids.length + ' 件を復元しました');
     }).catch(function (e) {
-        if (!(e instanceof AuthError)) toast('復元に失敗しました');
+        if (!(e instanceof AuthError)) failToast(e, '復元に失敗しました');
     });
 }
 
@@ -1499,7 +1696,7 @@ function emptyTrash() {
         refreshVirtualCounts();
         toast('ゴミ箱を空にしました');
     }).catch(function (e) {
-        if (!(e instanceof AuthError)) toast('ゴミ箱を空にできませんでした');
+        if (!(e instanceof AuthError)) failToast(e, 'ゴミ箱を空にできませんでした');
     });
 }
 
@@ -1524,7 +1721,7 @@ function emptyTrashToSystemTrash() {
             toast(movedIDs.length + ' 件をMacのゴミ箱へ移動しました');
         }
     }).catch(function (e) {
-        if (!(e instanceof AuthError)) toast('Macのゴミ箱へ移動できませんでした');
+        if (!(e instanceof AuthError)) failToast(e, 'Macのゴミ箱へ移動できませんでした');
     });
 }
 
@@ -1548,7 +1745,7 @@ function bulkMove() {
             exitSelectMode();
             return reloadAlbumList().then(function () { return openAlbum(a.id, false); });
         }).catch(function (e) {
-            if (!(e instanceof AuthError)) toast('移動に失敗しました');
+            if (!(e instanceof AuthError)) failToast(e, '移動に失敗しました');
         });
     });
 }
@@ -1818,6 +2015,7 @@ function openMedia(origin, index, push) {
             // 切り替え・閉じる際に破棄した旧 video が遅れて error を発火しても、今の動画の表示に波及させない
             if (!video.isConnected) return;
             showPlaybackError(media, video);
+            if (video.error && video.error.code === 2) verifyConnection();   // 接続が切れていれば，バナーと自動再接続へ
         });
         video.addEventListener('timeupdate', function () {
             if (video.currentTime > 2) setProgress(media.id, video.currentTime);
@@ -2086,7 +2284,7 @@ function addCurrentToPlaylist() {
             toast('「' + target.name + '」へ追加しました');
             return reloadAlbumList();
         }).catch(function (error) {
-            if (!(error instanceof AuthError)) toast('プレイリストへ追加できませんでした');
+            if (!(error instanceof AuthError)) failToast(error, 'プレイリストへ追加できませんでした');
         });
     }, true);
 }
@@ -2305,7 +2503,7 @@ function restoreCurrentFromTrash() {
         if (!list.length) { closePlayer(); return; }
         openMedia(state.playerOrigin, Math.min(state.playerIndex, list.length - 1), false);
     }).catch(function (error) {
-        if (!(error instanceof AuthError)) toast('復元に失敗しました');
+        if (!(error instanceof AuthError)) failToast(error, '復元に失敗しました');
     });
 }
 
@@ -2369,7 +2567,7 @@ function removeCurrent(mode) {
         if (state.tab === 'continue') renderContinue();
         if (state.currentAlbum) renderAlbumGrid();
     }).catch(function (e) {
-        if (!(e instanceof AuthError)) toast('操作に失敗しました');
+        if (!(e instanceof AuthError)) failToast(e, '操作に失敗しました');
     });
 }
 
@@ -2389,7 +2587,7 @@ function ensureShorts() {
         playShortAt(0);
     }).catch(function (e) {
         if (e instanceof AuthError) return;
-        el('shorts-state').innerHTML = '<div>読み込みに失敗しました</div>';
+        showLoadFailure(el('shorts-state'), e);
     });
 }
 
@@ -2831,7 +3029,7 @@ function bindGlobal() {
         api('/server/shutdown', { method: 'POST' }).then(function () {
             toast('サーバーを終了します');
         }).catch(function (error) {
-            if (!(error instanceof AuthError)) toast('サーバーを終了できませんでした');
+            if (!(error instanceof AuthError)) failToast(error, 'サーバーを終了できませんでした');
         });
     });
 
@@ -3131,7 +3329,7 @@ function boot(afterLogin) {
         applyLocation(!afterLogin);
     }).catch(function (e) {
         if (e instanceof AuthError) return;
-        el('home-state').innerHTML = '<div>サーバーに接続できません</div>';
+        showLoadFailure(el('home-state'), e);
     });
 }
 
@@ -3155,6 +3353,7 @@ if (savedPlayback) {
 }
 updatePlaybackButtons();
 bindGlobal();
+bindConnection();
 bindShortsMedia();
 bindKeyboard();
 renderShortsRail();
