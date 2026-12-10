@@ -262,6 +262,11 @@ struct VariantVideoView: View {
                 }
                 .opacity(isSelected ? 1 : 0.6)
                 .onTapGesture { model.toggle(item.id, inGroupAt: groupIndex) }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("差分候補 \(item.originalFilename)")
+                .accessibilityValue(isSelected ? "選択中" : "未選択")
+                .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
+                .accessibilityAction(named: "選択を切り替え") { model.toggle(item.id, inGroupAt: groupIndex) }
 
             Text(item.originalFilename)
                 .font(.appMicro)
@@ -304,7 +309,7 @@ struct VariantVideoView: View {
                     .font(.appCaption)
                 Slider(value: $thumbnailSide, in: 110...320, step: 2)
                     .frame(width: 150)
-                    .accessibilityLabel("サムネイルの大きさ")
+                    .accessibilityLabel("サムネイルサイズ")
                     .accessibilityValue("\(Int(thumbnailSide))ピクセル")
                 Text("\(Int(thumbnailSide))px")
                     .font(.appCaption.monospacedDigit())

@@ -393,7 +393,6 @@ struct IconTile: View {
 struct StatusDot: View {
     let active: Bool
     @State private var pulse = false
-    /// システム設定の「視差効果を減らす」。有効なときは，繰り返すパルスを出さない。
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -411,8 +410,9 @@ struct StatusDot: View {
                 .frame(width: 9, height: 9)
         }
         .frame(width: 18, height: 18)
-        .onAppear { pulse = active }
-        .onChange(of: active) { _, newValue in pulse = newValue }
+        .accessibilityHidden(true)
+        .onAppear { pulse = active && !reduceMotion }
+        .onChange(of: active) { _, newValue in pulse = newValue && !reduceMotion }
     }
 }
 

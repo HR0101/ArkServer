@@ -144,6 +144,11 @@ struct SimilarMediaView: View {
                 }
                 .opacity(isSelected ? 1 : 0.75)
                 .onTapGesture { model.toggle(item.id, inGroupAt: groupIndex) }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("類似メディア候補 \(item.originalFilename)")
+                .accessibilityValue(isKept ? "残す候補" : (isSelected ? "削除対象" : "対象外"))
+                .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
+                .accessibilityAction(named: "選択を切り替え") { model.toggle(item.id, inGroupAt: groupIndex) }
 
             Button(item.mediaType == .photo ? "これを残す" : "この音声版を残す") {
                 model.setKeep(item.id, inGroupAt: groupIndex)

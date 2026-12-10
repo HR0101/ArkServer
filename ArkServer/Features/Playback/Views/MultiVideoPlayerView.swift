@@ -73,12 +73,13 @@ struct MultiVideoPlayerView: View {
                 .videoSeekBack5,
                 .videoSeekForward5,
                 .videoSeekForward10,
-                .videoRandomSeek
+                .videoRandomSeek,
+                .videoToggleMute
             ],
             extraItems: [
                 ("0〜9", "0%〜90% の位置へ同時ジャンプ"),
                 ("Space 長押し", "2倍速で一時再生"),
-                ("M", "音声ミキサーの表示/非表示"),
+                ("⇧M", "音声ミキサーの表示/非表示"),
                 ("?", "ショートカット一覧を表示"),
                 ("Esc", "プレイヤーを閉じる")
             ]
@@ -460,7 +461,7 @@ struct MultiVideoPlayerView: View {
         case "?":
             showShortcutHelp.toggle()
             return .handled
-        case "m", "M":
+        case "m", "M" where press.modifiers.contains(.shift):
             withAnimation(.easeOut(duration: 0.18)) { isAudioConsoleVisible.toggle() }
             return .handled
         case .space:
@@ -475,6 +476,9 @@ struct MultiVideoPlayerView: View {
 
         if MediaShortcutSettings.matches(.videoPlayPause, press: press) {
             togglePlayPause()
+            return .handled
+        } else if MediaShortcutSettings.matches(.videoToggleMute, press: press) {
+            viewModel.toggleMuteAllTiles()
             return .handled
         } else if MediaShortcutSettings.matches(.videoRandomSeek, press: press) {
             viewModel.seekAllToRandomTime()

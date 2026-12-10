@@ -134,6 +134,11 @@ struct SketchCleanupView: View {
         }
         .contentShape(Rectangle())
         .onTapGesture { model.toggle(candidate.id) }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("不要ショット候補 \(candidate.item.originalFilename)")
+        .accessibilityValue(isSelected ? "削除対象に選択中" : "未選択")
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
+        .accessibilityAction(named: "選択を切り替え") { model.toggle(candidate.id) }
         .help(candidate.item.originalFilename)
     }
 
@@ -144,7 +149,7 @@ struct SketchCleanupView: View {
                     .font(.appCaption)
                 Slider(value: $model.threshold, in: 0.3...0.95)
                     .frame(width: 200)
-                    .accessibilityLabel("きびしさ")
+                    .accessibilityLabel("判定のきびしさ")
                     .accessibilityValue("\(Int(model.threshold * 100))パーセント")
                 Text("\(Int(model.threshold * 100))%")
                     .font(.appCaption.monospacedDigit())
