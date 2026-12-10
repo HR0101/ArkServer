@@ -246,8 +246,9 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
     private func extractPIN(from request: HttpRequest) -> String? {
         ServerAuthPolicy.extractPIN(
             headerValue: request.headers["x-auth-pin"],
+            authorizationHeader: request.headers["authorization"],
             cookieHeader: request.headers["cookie"],
-            queryValue: request.queryParams.first(where: { $0.0 == "pin" })?.1,
+            queryValue: nil,
             method: request.method,
             path: request.path
         )

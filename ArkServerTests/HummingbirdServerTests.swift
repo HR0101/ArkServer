@@ -1054,7 +1054,9 @@ final class HummingbirdServerTests: XCTestCase {
       let reply = try await send(server, path: "/video/\(item.id.uuidString)")
       XCTAssertEqual(reply.status, 401)
       let viaQuery = try await send(server, path: "/video/\(item.id.uuidString)?pin=\(Self.testPIN)")
-      XCTAssertEqual(viaQuery.status, 200, "メディア取得では ?pin= が使える（iPhone アプリの互換）")
+      XCTAssertEqual(viaQuery.status, 401, "?pin= クエリ認証は廃止されている (#95)")
+      let viaBearer = try await send(server, path: "/video/\(item.id.uuidString)", headers: ["Authorization": "Bearer \(Self.testPIN)"])
+      XCTAssertEqual(viaBearer.status, 200, "Authorization Bearer ヘッダでは取得できる")
     }
   }
 
