@@ -509,7 +509,10 @@ struct MusicVideoExportImprovementsTests {
     #expect(rms > 0.1, "フォールバック時は元の音声が残ること (rms=\(rms))")
   }
 
-  @Test @MainActor
+  // 音声デバイスのない CI(仮想環境)では，AVPlayer と AudioQueue が固まり，テスト全体が 20 分の上限で打ち切られる
+  // (AudioQueue の「Error (-4) getting reporterIDs」の直後に止まる)。手元の Mac では実行する。
+  @Test(.disabled(if: isRunningOnCIOrInVirtualMachine(), "音声デバイスのない仮想環境(CI)では，再生の後始末で固まることがある"))
+  @MainActor
   func viewModelSurfacesPromptOnSeparationFailureAndRetriesWithFallback() async throws {
     let dir = try makeTempDir("vm-separation-failure")
     let suite = "mv-sep-vm-\(UUID().uuidString)"
