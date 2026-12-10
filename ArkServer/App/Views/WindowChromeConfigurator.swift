@@ -36,7 +36,7 @@ final class WindowChromeView: NSView {
     )
     // 下地は単色なので、透過ウィンドウにはしない（角の表示も安定する）。
     window.isOpaque = true
-    window.backgroundColor = NSColor(NeomorphicTheme.rail)
+    window.backgroundColor = NeomorphicTheme.railNS
     window.toolbarStyle = .unifiedCompact
     window.toolbar?.isVisible = !isToolbarHidden
   }

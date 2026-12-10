@@ -41,7 +41,6 @@ struct ContentView: View {
             if shouldShowLibraryView {
               // デスクトップが透けるガラス地はやめ、単色の下地にする（色の濁りと環境による見た目の差をなくす）。
               NeomorphicTheme.rail
-                .id(appSettings.neomorphicDarkBase)
                 .ignoresSafeArea()
             } else {
               Color.black.ignoresSafeArea()
@@ -405,10 +404,6 @@ struct ContentView: View {
         // tint / preferredColorScheme / toolbarBackground / WindowChromeConfigurator は
         // 再生中もウィンドウに効かせ続ける必要があるため body 側（常駐する階層）に付けてある。
         .ignoresSafeArea()
-        // ベースカラーを切り替えたら、色を静的に参照している全ビュー（CommandDeckBackground・
-        // カード・サイドバー等）を確実に描き直すため、ライブラリ画面ごと作り直す。
-        // これをしないと一部だけ色が更新されず、白背景に白文字などのちぐはぐが起きる。
-        .id(appSettings.neomorphicDarkBase)
     }
 
     /// ツールバーの中央に伸びる透明な空き。macOS 26 では部品ごとに丸い背景が付くので、その背景は消す。

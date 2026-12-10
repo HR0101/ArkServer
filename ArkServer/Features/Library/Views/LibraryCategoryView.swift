@@ -181,7 +181,7 @@ struct LibraryCategoryView: View {
                     .padding(20)
                     .background(NeomorphicTheme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(NeomorphicTheme.cardBorder, lineWidth: 0.5))
-                    .environment(\.colorScheme, NeomorphicTheme.isDarkBase ? .dark : .light)
+                    .appColorScheme()
                 }
             }
             Divider()

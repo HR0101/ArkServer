@@ -173,7 +173,7 @@ struct AppUpdateView: View {
         .padding(24)
         .frame(minWidth: 560, idealWidth: 680, maxWidth: .infinity, minHeight: 420, idealHeight: 560, maxHeight: .infinity, alignment: .topLeading)
         .appSheet()
-        .environment(\.colorScheme, NeomorphicTheme.isDarkBase ? .dark : .light)
+        .appColorScheme()
     }
 
     @ViewBuilder

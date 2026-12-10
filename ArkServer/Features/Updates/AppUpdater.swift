@@ -940,7 +940,7 @@ final class AppUpdater: ObservableObject {
             self.window = window
         }
         window?.appearance = NSAppearance(named: NeomorphicTheme.isDarkBase ? .darkAqua : .aqua)
-        window?.backgroundColor = NSColor(NeomorphicTheme.canvas)
+        window?.backgroundColor = NeomorphicTheme.canvasNS
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }

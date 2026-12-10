@@ -361,7 +361,7 @@ private struct AppChoiceSurface<Header: View, Content: View>: View {
     .background(NeomorphicTheme.canvas)
     .foregroundStyle(NeomorphicTheme.ink)
     .tint(NeomorphicTheme.accent)
-    .environment(\.colorScheme, NeomorphicTheme.isDarkBase ? .dark : .light)
+    .appColorScheme()
     .background(AppChoiceFocusBridge())
     .onKeyPress(.escape) { close(); return .handled }
     .onKeyPress(.downArrow) {
@@ -462,7 +462,7 @@ private struct AppChoiceDialog<Actions: View, Message: View>: View {
     .frame(width: 480)
     .background(NeomorphicTheme.canvas)
     .tint(NeomorphicTheme.accent)
-    .environment(\.colorScheme, NeomorphicTheme.isDarkBase ? .dark : .light)
+    .appColorScheme()
     .interactiveDismissDisabled()
   }
 }

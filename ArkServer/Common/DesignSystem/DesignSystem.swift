@@ -62,64 +62,91 @@ enum NeomorphicTheme {
     // 配色の考え方：色味のない中立のグレーだけで面を作り、強弱は面の明るさと文字の濃淡でつける。
     // 色（アクセント）は、主要ボタン・スイッチ・選択中の枠のような「操作の目印」にだけ使う。
 
+    // 色は「いまの外観に追従する動的な色」にしてある（NSColor の動的プロバイダ）。
+    // 以前は，色の定義のたびに設定（UserDefaults）を読んでいたので，外観を切り替えても
+    // 色を静的に参照している画面は描き直されず，ルートに .id を付けて画面全体を作り直していた
+    // （スクロール位置や入力中の内容が消えた）。外観に追従する色なら，SwiftUI が colorScheme の変化に合わせて
+    // 描き直すので，作り直しは要らない。ウィンドウとビューの外観は，ルートの preferredColorScheme が決める。
+
+    /// 黒基調と明るい側で，別々の色を返す動的な色。
+    private static func token(dark: NSColor, light: NSColor) -> NSColor {
+        NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+        }
+    }
+
+    /// 無彩色。SwiftUI の Color(white:) と同じ sRGB で作る。
+    private static func gray(_ white: CGFloat, alpha: CGFloat = 1) -> NSColor {
+        NSColor(srgbRed: white, green: white, blue: white, alpha: alpha)
+    }
+
+    // AppKit（ウィンドウの背景など）でも同じ色を使うので，NSColor 版を公開しておく。
+    static let canvasNS = token(dark: gray(0.093), light: gray(0.965))
+    static let sidebarNS = token(dark: gray(0.133), light: gray(0.925))
+    static let railNS = token(dark: gray(0.204), light: gray(0.895))
+    static let cardNS = token(dark: gray(0.139), light: gray(1))
+    static let controlNS = token(dark: gray(1, alpha: 0.085), light: gray(0, alpha: 0.055))
+    static let controlSelectedNS = token(dark: gray(1, alpha: 0.17), light: gray(1))
+    static let cardBorderNS = token(dark: gray(1, alpha: 0.08), light: gray(0, alpha: 0.07))
+    static let surfaceNS = token(dark: gray(1, alpha: 0.06), light: gray(0, alpha: 0.04))
+    static let inkNS = token(dark: gray(0.93), light: gray(0.10))
+    static let mutedNS = token(dark: gray(0.62), light: gray(0.42))
+    static let accentNS = token(
+        dark: NSColor(srgbRed: 0.33, green: 0.60, blue: 1.0, alpha: 1),
+        light: NSColor(srgbRed: 0.0, green: 0.40, blue: 0.92, alpha: 1)
+    )
+    static let separatorNS = token(dark: gray(1, alpha: 0.08), light: gray(0, alpha: 0.08))
+    static let selectionNS = token(dark: gray(1, alpha: 0.09), light: gray(0, alpha: 0.08))
+    static let hoverNS = token(dark: gray(1, alpha: 0.05), light: gray(0, alpha: 0.045))
+    static let shadowNS = token(dark: gray(0, alpha: 0.5), light: gray(0, alpha: 0.12))
+
     /// 内容側の下地。
-    static var canvas: Color {
-        isDarkBase ? Color(white: 0.093) : Color(white: 0.965)
-    }
+    static var canvas: Color { Color(nsColor: canvasNS) }
     /// サイドバー・カードの面。下地よりわずかに明るい（黒基調）／白（明るい側）。
-    static var sidebar: Color {
-        isDarkBase ? Color(white: 0.133) : Color(white: 0.925)
-    }
+    static var sidebar: Color { Color(nsColor: sidebarNS) }
     /// 窓の枠の色。左のレールとタイトルバーに使い、内側のサイドバーと内容を一段くぼませて見せる。
-    static var rail: Color {
-        isDarkBase ? Color(white: 0.204) : Color(white: 0.895)
-    }
-    static var card: Color {
-        isDarkBase ? Color(white: 0.139) : Color.white
-    }
+    static var rail: Color { Color(nsColor: railNS) }
+    static var card: Color { Color(nsColor: cardNS) }
     /// 入力欄・検索欄・セグメントのような、面の上に置く操作部品の地。
-    static var control: Color {
-        isDarkBase ? Color.white.opacity(0.085) : Color.black.opacity(0.055)
-    }
+    static var control: Color { Color(nsColor: controlNS) }
     /// セグメントの選ばれている側。地（control）より一段はっきりさせる。
-    static var controlSelected: Color {
-        isDarkBase ? Color.white.opacity(0.17) : Color.white
-    }
-    static var cardBorder: Color {
-        isDarkBase ? Color.white.opacity(0.08) : Color.black.opacity(0.07)
-    }
+    static var controlSelected: Color { Color(nsColor: controlSelectedNS) }
+    static var cardBorder: Color { Color(nsColor: cardBorderNS) }
     static var background: Color { canvas }
-    static var surface: Color {
-        isDarkBase ? Color.white.opacity(0.06) : Color.black.opacity(0.04)
-    }
-    static var ink: Color {
-        isDarkBase ? Color(white: 0.93) : Color(white: 0.10)
-    }
-    static var muted: Color {
-        isDarkBase ? Color(white: 0.62) : Color(white: 0.42)
-    }
-    static var accent: Color {
-        isDarkBase ? Color(red: 0.33, green: 0.60, blue: 1.0) : Color(red: 0.0, green: 0.40, blue: 0.92)
-    }
-    static var separator: Color {
-        isDarkBase ? Color.white.opacity(0.08) : Color.black.opacity(0.08)
-    }
+    static var surface: Color { Color(nsColor: surfaceNS) }
+    static var ink: Color { Color(nsColor: inkNS) }
+    static var muted: Color { Color(nsColor: mutedNS) }
+    static var accent: Color { Color(nsColor: accentNS) }
+    static var separator: Color { Color(nsColor: separatorNS) }
     /// 選択中の行・セグメント。色を付けず、面を一段明るく（暗く）するだけにする。
-    static var selection: Color {
-        isDarkBase ? Color.white.opacity(0.09) : Color.black.opacity(0.08)
-    }
-    static var hover: Color {
-        isDarkBase ? Color.white.opacity(0.05) : Color.black.opacity(0.045)
-    }
-    static var shadow: Color {
-        Color.black.opacity(isDarkBase ? 0.5 : 0.12)
-    }
+    static var selection: Color { Color(nsColor: selectionNS) }
+    static var hover: Color { Color(nsColor: hoverNS) }
+    static var shadow: Color { Color(nsColor: shadowNS) }
     /// 稼働中・許可の目印（状態ドットと同じ落ち着いた緑）
     static let online = Color(red: 0.30, green: 0.78, blue: 0.45)
     /// 拒否・削除・エラーの目印（ハートや破壊的な操作と同じ赤）
     static let negative = Color(red: 1.0, green: 0.27, blue: 0.23)
     /// 「どちらとも言えない」「注意」の目印（強い黄・橙ではなく、落ち着いた琥珀）
     static let caution = Color(red: 0.96, green: 0.68, blue: 0.22)
+}
+
+// MARK: - 外観の引き継ぎ
+
+/// 外観の設定（黒基調かどうか）を，そのビューの colorScheme に反映する。
+/// シートやポップオーバーは，ルートの preferredColorScheme を引き継がないことがあるので，
+/// そこにだけ付ける。設定は @AppStorage で見ているので，切り替えるとここだけが描き直される。
+private struct AppColorSchemeModifier: ViewModifier {
+    @AppStorage(NeomorphicTheme.darkBaseDefaultsKey) private var isDarkBase = true
+
+    func body(content: Content) -> some View {
+        content.environment(\.colorScheme, isDarkBase ? .dark : .light)
+    }
+}
+
+extension View {
+    func appColorScheme() -> some View {
+        modifier(AppColorSchemeModifier())
+    }
 }
 
 // MARK: - 見出しつきのカード
