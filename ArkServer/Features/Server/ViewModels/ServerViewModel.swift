@@ -9,6 +9,16 @@ import MediaServerKit
 
 class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
     let server = HttpServer()
+
+    /// 使う HTTP サーバーの実装．既定は Swifter．
+    /// 実験的に，設定 `serverEngine` を `hummingbird` にすると Hummingbird 2 版を使う（#119 の移行中．
+    /// 段階 3 で全ルートの移植が終わるまでは，一部のルートしか無い）．
+    enum ServerEngineKind { case swifter, hummingbird }
+    static let serverEngineDefaultsKey = "serverEngine"
+    static var configuredServerEngine: ServerEngineKind {
+        UserDefaults.standard.string(forKey: serverEngineDefaultsKey) == "hummingbird" ? .hummingbird : .swifter
+    }
+    let hummingbirdEngine = HummingbirdServerEngine()
     private var netService: NetService?
 
     weak var dataManager: LibraryViewModel?
@@ -62,13 +72,13 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
 
     @Published var authEnabled: Bool = true {
         didSet {
-            authEnabledCache = authEnabled
+            authSettingsBox.value.authEnabled = authEnabled
             UserDefaults.standard.set(authEnabled, forKey: "authEnabled")
         }
     }
     @Published var authPIN: String = "" {
         didSet {
-            authPINCache = authPIN
+            authSettingsBox.value.pin = authPIN
             UserDefaults.standard.set(authPIN, forKey: "authPIN")
         }
     }
@@ -76,7 +86,7 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
     /// PINを要求するか。オンなら同一LAN上の第三者が閲覧はできても消すことはできない。
     @Published var requirePINForDeletion: Bool = true {
         didSet {
-            requirePINForDeletionCache = requirePINForDeletion
+            authSettingsBox.value.requirePINForDeletion = requirePINForDeletion
             UserDefaults.standard.set(requirePINForDeletion, forKey: "requirePINForDeletion")
         }
     }
@@ -104,21 +114,21 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
     /// アップロード受け入れの上限（GB）。ディスク枯渇とメモリ枯渇の防止用。
     @Published var maxUploadGB: Int = 20 {
         didSet {
-            maxUploadBytesCache = maxUploadGB * 1_073_741_824
+            maxUploadBytesBox.value = maxUploadGB * 1_073_741_824
             UserDefaults.standard.set(maxUploadGB, forKey: "maxUploadGB")
         }
     }
 
     // バックグラウンドスレッドから安全に読むためのスナップショット
-    private var authEnabledCache = true
-    private var authPINCache = ""
-    private var requirePINForDeletionCache = true
-    private var maxUploadBytesCache = 21_474_836_480
+    /// 認証設定のスナップショット（HTTP のワーカースレッドから読む）．書き込みは設定の didSet（メインスレッド）だけ．
+    let authSettingsBox = LockedBox(ServerAuthSettings(authEnabled: true, pin: "", requirePINForDeletion: true))
+    /// アップロード上限（バイト）のスナップショット（HTTP のワーカースレッドから読む）．
+    let maxUploadBytesBox = LockedBox(21_474_836_480)
 
     @Published var accessLogs: [AccessLogEntry] = []
     private let maxAccessLogs = 200
 
-    var maxUploadBytes: Int { maxUploadBytesCache }
+    var maxUploadBytes: Int { maxUploadBytesBox.value }
 
     /// ブラウザクライアントの視聴位置・お気に入り・履歴の同期保管庫。
     /// lazy var にしないのは、複数の HTTP ワーカースレッドから同時に初回アクセスされうるため。
@@ -174,10 +184,12 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
         self.maxUploadGB = savedMaxUploadGB
 
         // didSet は init 中に発火しないため、キャッシュと永続化を手動で行う
-        self.authEnabledCache = authEnabledValue
-        self.authPINCache = pin
-        self.requirePINForDeletionCache = requirePINForDeletionValue
-        self.maxUploadBytesCache = savedMaxUploadGB * 1_073_741_824
+        self.authSettingsBox.value = ServerAuthSettings(
+            authEnabled: authEnabledValue,
+            pin: pin,
+            requirePINForDeletion: requirePINForDeletionValue
+        )
+        self.maxUploadBytesBox.value = savedMaxUploadGB * 1_073_741_824
         UserDefaults.standard.set(pin, forKey: "authPIN")
 
         super.init()
@@ -213,18 +225,13 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
     }
 
     private func extractPIN(from request: HttpRequest) -> String? {
-        if let header = request.headers["x-auth-pin"], !header.isEmpty { return header }
-        // ?pin= は履歴・プロキシ・ログに残りうるため，ヘッダーを付けられないメディア取得
-        // （GET /thumbnail/:id と GET /video/:id）でだけ受け付ける．
-        if RequestGuard.allowsPINInQuery(method: request.method, path: request.path),
-           let q = request.queryParams.first(where: { $0.0 == "pin" })?.1, !q.isEmpty { return q }
-        if let cookie = request.headers["cookie"] {
-            for part in cookie.split(separator: ";") {
-                let kv = part.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
-                if kv.count == 2, kv[0] == "pin", !kv[1].isEmpty { return kv[1].removingPercentEncoding ?? kv[1] }
-            }
-        }
-        return nil
+        ServerAuthPolicy.extractPIN(
+            headerValue: request.headers["x-auth-pin"],
+            cookieHeader: request.headers["cookie"],
+            queryValue: request.queryParams.first(where: { $0.0 == "pin" })?.1,
+            method: request.method,
+            path: request.path
+        )
     }
 
     // MARK: - 総当たり攻撃対策
@@ -232,7 +239,7 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
     // 状態と判定は MediaServerKit の PINLockoutTracker に集約。
     // 5回目以降は失敗のたびに 30s → 60s → 120s … 最大 1 時間ロックする。
     // 通常の認証と削除時のみPINの両方が、必ずこの tracker を通ること。
-    private let pinLockout = PINLockoutTracker()
+    let pinLockout = PINLockoutTracker()
 
     // MARK: - サムネイル配信の負荷対策
     /// サムネイル生成の完了を待つリクエストの同時数の上限（HTTP ワーカースレッドの枯渇対策）。
@@ -245,17 +252,18 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
     /// 渡された PIN をロックアウト込みで検証する（ログイン用）．空の PIN は失敗として数えない．
     func verifyPIN(_ pin: String, for request: HttpRequest) -> Bool {
         guard !pin.isEmpty else { return false }
-        return pinLockout.verify(pin: pin, expected: authPINCache, ip: request.address ?? "unknown")
+        return pinLockout.verify(pin: pin, expected: authSettingsBox.value.pin, ip: request.address ?? "unknown")
     }
 
-    private func checkPIN(_ request: HttpRequest) -> Bool {
-        guard let pin = extractPIN(from: request) else { return false }
-        return pinLockout.verify(pin: pin, expected: authPINCache, ip: request.address ?? "unknown")
-    }
-
-    private func isAuthorized(_ request: HttpRequest) -> Bool {
-        if !authEnabledCache { return true }
-        return checkPIN(request)
+    /// 認可レベルに応じて，リクエストが許可されるかを判定する（判定そのものは MediaServerKit の共通ロジック）．
+    private func isAuthorized(_ request: HttpRequest, level: AuthLevel) -> Bool {
+        ServerAuthPolicy.authorize(
+            level: level,
+            settings: authSettingsBox.value,
+            presentedPIN: extractPIN(from: request),
+            ip: request.address ?? "unknown",
+            lockout: pinLockout
+        )
     }
 
     /// アクセスログに残すパスから認証情報を取り除く。
@@ -273,14 +281,19 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
     }
 
     func logAccess(_ request: HttpRequest, authorized: Bool) {
-        let ip = request.address ?? "unknown"
-        let method = request.method
-        let path = Self.sanitizedLogPath(request.path)
+        recordAccess(ip: request.address ?? "unknown", method: request.method, path: request.path, authorized: authorized)
+    }
+
+    /// アクセスログへ 1 件追加する．HTTP のどのスレッドからでも呼べる（Swifter / Hummingbird 共通）．
+    nonisolated func recordAccess(ip: String, method: String, path: String, authorized: Bool) {
+        let sanitizedPath = Self.sanitizedLogPath(path)
         DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-            self.accessLogs.insert(AccessLogEntry(date: Date(), ip: ip, method: method, path: path, authorized: authorized), at: 0)
-            if self.accessLogs.count > self.maxAccessLogs {
-                self.accessLogs.removeLast(self.accessLogs.count - self.maxAccessLogs)
+            MainActor.assumeIsolated {
+                guard let self = self else { return }
+                self.accessLogs.insert(AccessLogEntry(date: Date(), ip: ip, method: method, path: sanitizedPath, authorized: authorized), at: 0)
+                if self.accessLogs.count > self.maxAccessLogs {
+                    self.accessLogs.removeLast(self.accessLogs.count - self.maxAccessLogs)
+                }
             }
         }
     }
@@ -289,7 +302,7 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
     func protected(_ handler: @escaping (HttpRequest) -> HttpResponse) -> (HttpRequest) -> HttpResponse {
         return { [weak self] request in
             guard let self = self else { return .internalServerError }
-            let ok = self.isAuthorized(request)
+            let ok = self.isAuthorized(request, level: .standard)
             self.logAccess(request, authorized: ok)
             if !ok {
                 let body = Array(#"{"error":"auth_required"}"#.utf8)
@@ -307,14 +320,7 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
     func protectedDestructive(_ handler: @escaping (HttpRequest) -> HttpResponse) -> (HttpRequest) -> HttpResponse {
         return { [weak self] request in
             guard let self = self else { return .internalServerError }
-            let ok: Bool
-            if self.authEnabledCache {
-                ok = self.isAuthorized(request)
-            } else if self.requirePINForDeletionCache && !self.authPINCache.isEmpty {
-                ok = self.checkPIN(request)
-            } else {
-                ok = true
-            }
+            let ok = self.isAuthorized(request, level: .destructive)
             self.logAccess(request, authorized: ok)
             if !ok {
                 let body = Array(#"{"error":"auth_required"}"#.utf8)
@@ -328,13 +334,18 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
 
     // MARK: - Server Control
     func startServer() {
-        guard !server.operating else { return }
+        guard !server.operating, !hummingbirdEngine.isRunning else { return }
         guard dataManager?.isReadyForOperations == true else {
             statusMessage = "❌ ライブラリ保存先を利用できないため，サーバーを開始できません．"
             return
         }
 
         let portToUse = in_port_t(targetPort)
+
+        if Self.configuredServerEngine == .hummingbird {
+            startHummingbirdServer(port: Int(portToUse))
+            return
+        }
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
@@ -347,19 +358,7 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
                 try self.server.start(portToUse, forceIPv4: true, priority: .userInitiated)
                 let actualPort = try self.server.port()
                 DispatchQueue.main.async {
-                    self.targetPort = Int(actualPort)
-                    guard let computerName = Host.current().localizedName else {
-                        self.statusMessage = "❌ [FATAL] Could not get computer name."; self.server.stop(); return
-                    }
-                    let userName = NSUserName()
-                    let customName = self.serverDisplayName.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let uniqueServiceName = customName.isEmpty ? "\(computerName) (\(userName))" : customName
-                    self.netService = NetService(domain: "local.", type: "_myvideoserver._tcp.", name: uniqueServiceName, port: Int32(actualPort))
-                    self.netService?.delegate = self
-                    self.netService?.publish()
-
-                    self.serverStartTime = Date()
-                    self.startUptimeTimer()
+                    self.completeServerStart(actualPort: Int(actualPort)) { self.server.stop() }
                 }
             } catch {
                 DispatchQueue.main.async {
@@ -367,6 +366,60 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
                 }
             }
         }
+    }
+
+    /// Hummingbird 版サーバーを起動する（実験的）．
+    private func startHummingbirdServer(port: Int) {
+        let dependencies = makeHummingbirdDependencies()
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let actualPort = try await self.hummingbirdEngine.start(port: port, dependencies: dependencies)
+                self.completeServerStart(actualPort: actualPort) {
+                    let engine = self.hummingbirdEngine
+                    Task { await engine.stop() }
+                }
+            } catch {
+                self.statusMessage = "❌ 起動失敗: ポート \(port) は既に使用されている可能性があります．"
+            }
+        }
+    }
+
+    /// Hummingbird 版に渡す依存．アプリの状態そのものではなく，スレッドセーフな値と関数だけを渡す．
+    private func makeHummingbirdDependencies() -> HBServerDependencies {
+        let startTime = snapshotServerStartTime
+        let uploadLimit = maxUploadBytesBox
+        return HBServerDependencies(
+            content: HBServerContent(page: WebClientHTML.page, manifest: WebClientHTML.manifest, pwaIcon: pwaIconData),
+            authSettings: authSettingsBox,
+            lockout: pinLockout,
+            extraAllowedHosts: Self.extraAllowedHostNames(),
+            status: {
+                let uptime = startTime.value.map { Int(Date().timeIntervalSince($0)) } ?? 0
+                return HBServerStatus(uptime: uptime, maxUploadBytes: uploadLimit.value)
+            },
+            onAccess: { [weak self] record in
+                self?.recordAccess(ip: record.ip, method: record.method, path: record.path, authorized: record.authorized)
+            }
+        )
+    }
+
+    /// 待ち受けが始まったあとの共通処理（ポートの反映，Bonjour の公開，稼働時間の開始）．
+    /// コンピュータ名を取れなかったときは，`stopOnFailure` で止める．
+    private func completeServerStart(actualPort: Int, stopOnFailure: () -> Void) {
+        targetPort = actualPort
+        guard let computerName = Host.current().localizedName else {
+            statusMessage = "❌ [FATAL] Could not get computer name."; stopOnFailure(); return
+        }
+        let userName = NSUserName()
+        let customName = serverDisplayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let uniqueServiceName = customName.isEmpty ? "\(computerName) (\(userName))" : customName
+        netService = NetService(domain: "local.", type: "_myvideoserver._tcp.", name: uniqueServiceName, port: Int32(actualPort))
+        netService?.delegate = self
+        netService?.publish()
+
+        serverStartTime = Date()
+        startUptimeTimer()
     }
 
     private func startUptimeTimer() {
@@ -408,6 +461,8 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
     func stopServerInternal() {
         netService?.stop(); netService = nil
         server.stop()
+        let engine = hummingbirdEngine
+        Task { await engine.stop() }
 
         DispatchQueue.main.async {
             self.serverStartTime = nil

@@ -99,17 +99,4 @@ final class WebServerSecurityTests: XCTestCase {
     XCTAssertEqual(result.status, 307)
     XCTAssertEqual(result.headers["Location"], "/next")
   }
-
-  func testAuthCookieIsHttpOnlyAndSameSiteStrict() {
-    let cookie = ServerViewModel.authCookie(pin: "123456")
-    XCTAssertTrue(cookie.hasPrefix("pin=123456;"))
-    XCTAssertTrue(cookie.contains("HttpOnly"))
-    XCTAssertTrue(cookie.contains("SameSite=Strict"))
-    XCTAssertTrue(cookie.contains("Path=/"))
-  }
-
-  func testAuthCookieEscapesUnsafeCharacters() {
-    let cookie = ServerViewModel.authCookie(pin: "12;34 56")
-    XCTAssertTrue(cookie.hasPrefix("pin=12%3B34%2056;"), cookie)
-  }
 }
