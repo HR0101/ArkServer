@@ -359,21 +359,26 @@ struct AppUpdaterTests {
             logDirectory: logDirectory
         )
 
+        // 入れ替えの完了は，「版が変わる」→「ログに完了を書く」→「失敗の目印を消す」の順に進む。
+        // 版が変わった直後に調べると，ログがまだ無いことがある(動作の遅い CI で起きた)。
+        // そのため，3 つとも揃うまで待つ。最長 10 秒。
+        let logURL = logDirectory.appendingPathComponent(AppUpdateInstaller.updateLogName)
         var updatedVersion: String?
-        for _ in 0..<100 {
+        var log = ""
+        for _ in 0..<200 {
             if !fm.fileExists(atPath: stagedAppURL.path),
                let plist = try? readInfoPlist(of: targetAppURL),
                let version = plist["CFBundleShortVersionString"] as? String,
                version == "2.1.0" {
                 updatedVersion = version
-                break
+                log = (try? String(contentsOf: logURL, encoding: .utf8)) ?? ""
+                if log.contains("入れ替えが完了しました"), !fm.fileExists(atPath: markerURL.path) { break }
             }
             try await Task.sleep(for: .milliseconds(50))
         }
         #expect(updatedVersion == "2.1.0")
         #expect(!fm.fileExists(atPath: markerURL.path), "成功したら，前回の失敗の目印を消す")
-        let log = try String(contentsOf: logDirectory.appendingPathComponent(AppUpdateInstaller.updateLogName), encoding: .utf8)
-        #expect(log.contains("入れ替えが完了しました"))
+        #expect(log.contains("入れ替えが完了しました"), "ログ: \(log)")
     }
 
     // MARK: - #75 署名の主体と SHA-256
