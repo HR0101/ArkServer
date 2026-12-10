@@ -51,6 +51,7 @@ PIN 認証が有効なときは，**次の 5 ルートを除く全エンドポ�
 | GET | `/albums/:id/variants` | アルバム内の差分動画グループ一覧（JSON．`?tolerance=`, `?distance=`, `?title=` 指定可） |
 | GET | `/trash` | ゴミ箱内のメディア一覧（JSON） |
 | GET | `/video/:id` | 動画・画像ストリーム配信（Range 対応・`?q=original\|1080p`・`?pin=` 可．プロキシがあれば優先） |
+| GET | `/video/:id/subtitle` | 動画の隣の字幕ファイル（`.srt` / `.vtt`。`.ja.srt` など言語つきも）を WebVTT（`text/vtt`）にして返す。元のファイルを動かさずに取り込んだ動画だけが対象で，字幕が無い・読めないときは 404 |
 | GET | `/video/:id/prepare` | 1080p プロキシのオンデマンド生成と進捗取得（`?q=1080p`・JSON `{state, progress}`） |
 | GET | `/thumbnail/:id` | サムネイル JPEG（`?time=秒` で 1 秒単位丸め・`?original=true`・`?max=400..3000`・`?pin=` 可） |
 

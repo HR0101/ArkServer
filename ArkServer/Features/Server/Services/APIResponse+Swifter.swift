@@ -12,6 +12,8 @@ extension APIResponse {
             return .ok(.data(data, contentType: "application/json"))
         case .text(let message):
             return .ok(.text(message))
+        case .webVTT(let vtt):
+            return .raw(200, "OK", ["Content-Type": "text/vtt; charset=utf-8"], { try? $0.write(Array(vtt.utf8)) })
         case .badRequest(let message):
             return .badRequest(.text(message))
         case .notFound:

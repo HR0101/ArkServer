@@ -2004,6 +2004,7 @@ function openMedia(origin, index, push) {
         video.playsInline = true;
         video.src = mediaURL(media.id, state.quality);
         applyPlaybackToVideo(video);
+        attachSubtitle(video, media);
         var saved = resumeSecondsFor(media);
         video.addEventListener('loadedmetadata', function () {
             // メタデータ読み込みで速度が既定に戻る実装があるので入れ直す
@@ -2364,6 +2365,28 @@ function closePlayer(useHistory) {
     // デバウンス待ちの2秒の間に別端末へ移られると取りこぼすので、ここだけは即座に送る。
     pushSync(true);
     if (useHistory !== false) history.back();
+}
+
+// 動画の隣にある字幕ファイル（.srt / .vtt。サーバーが WebVTT にして返す）があれば，字幕として付ける。
+// 字幕が無い動画（404）や，読めなかった場合は，何もしない（再生には影響しない）。
+function attachSubtitle(video, media) {
+    fetch('/video/' + encodeURIComponent(media.id) + '/subtitle', { credentials: 'same-origin' })
+        .then(function (r) { return r.ok ? r.text() : null; })
+        .then(function (vtt) {
+            // 取得を待つ間に別の動画へ移っていたら，付けない。
+            if (!vtt || !document.contains(video)) return;
+            var url = URL.createObjectURL(new Blob([vtt], { type: 'text/vtt' }));
+            var track = document.createElement('track');
+            track.kind = 'subtitles';
+            track.label = '字幕';
+            track.srclang = 'ja';
+            track.default = true;
+            track.addEventListener('load', function () { URL.revokeObjectURL(url); });
+            track.addEventListener('error', function () { URL.revokeObjectURL(url); });
+            track.src = url;
+            video.appendChild(track);
+        })
+        .catch(function () { /* 字幕は付けられなくても再生は続ける */ });
 }
 
 function updateMangaButton() {
