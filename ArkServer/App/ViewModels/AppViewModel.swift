@@ -74,6 +74,12 @@ final class AppViewModel: ObservableObject {
       .assign(to: &$currentServerURL)
 
     bridgeFavorites()
+
+    // アップデートは，書き出しの実行中には始めない（アプリを終了すると，その書き出しを失うため）。
+    AppUpdater.shared.activeWorkProvider = { [weak sceneExtraction = self.sceneExtraction] in
+      guard let sceneExtraction, sceneExtraction.isExportingClip || sceneExtraction.isExportingDataset else { return nil }
+      return "シーン抽出の書き出し"
+    }
   }
 
   // MARK: - 詳細設定ページ
