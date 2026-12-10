@@ -19,6 +19,17 @@ struct ArkServerApp: App {
         .commands {
             AppMenuCommands()
         }
+
+        WindowGroup("動画プレイヤー", id: DetachedPlaybackRequest.windowSceneID, for: DetachedPlaybackRequest.self) { $request in
+            if let request {
+                DetachedVideoPlayerWindowView(request: request)
+                    .frame(minWidth: 420, minHeight: 260)
+            } else {
+                Text("再生対象の動画が選択されていません")
+                    .frame(minWidth: 420, minHeight: 260)
+            }
+        }
+        .defaultSize(width: 960, height: 540)
     }
 
     /// GUIアプリはLaunchServices経由の起動だとNOFILEソフトリミットが既定256のままになりやすく、
