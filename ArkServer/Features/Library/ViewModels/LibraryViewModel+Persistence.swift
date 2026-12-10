@@ -376,6 +376,45 @@ extension LibraryViewModel {
         albums = container.albums
         duplicateCheckStates = container.duplicateCheckStates ?? [:]
     }
+
+    /// 選択されたバックアップファイルを整合性チェック・現在の `library.json` 退避のうえで復元し、メモリ状態へ反映する。
+    func restoreLibrary(from candidateURL: URL) async throws -> LibraryRestoreOutcome {
+        guard !isSecondaryInstance else {
+            throw LibraryBackupRestoreError.safetyBackupFailed("読み取り専用の二重起動インスタンスからは復元できません。")
+        }
+        if isReadyForOperations && isLibraryLoaded && !isLibraryReadOnly {
+            flushPendingSave()
+        } else {
+            pendingSaveTask?.cancel()
+            pendingSaveTask = nil
+        }
+
+        saveGeneration += 1
+        let targetGeneration = saveGeneration
+        let dataURL = dataFileURL
+        let rootURL = appRootURL
+
+        let outcome: LibraryRestoreOutcome = try await Task.detached(priority: .userInitiated) {
+            try LibraryViewModel.saveQueue.sync {
+                LibraryViewModel.lastWrittenSaveGeneration = max(
+                    LibraryViewModel.lastWrittenSaveGeneration,
+                    targetGeneration
+                )
+                return try LibraryBackupRestoreService.restore(
+                    from: candidateURL,
+                    dataFileURL: dataURL,
+                    appRootURL: rootURL
+                )
+            }
+        }.value
+
+        libraryReadOnlySchemaVersion = nil
+        libraryLoadFailure = nil
+        librarySaveFailure = nil
+        applyLoadedContainer(outcome.container)
+        isLibraryLoaded = true
+        return outcome
+    }
     func setupInitialAlbums() { updateOrCreateSystemAlbum(name: LibraryViewModel.allVideosAlbumName, type: .video, ids: Set(videos.filter { $0.mediaType == .video }.map { $0.id })); updateOrCreateSystemAlbum(name: LibraryViewModel.allPhotosAlbumName, type: .photo, ids: Set(videos.filter { $0.mediaType == .photo }.map { $0.id })) }
     func pruneDuplicateCheckStates() { let albumIDs = Set(albums.map { $0.id }); duplicateCheckStates = duplicateCheckStates.filter { albumIDs.contains($0.key) } }
     func updateOrCreateSystemAlbum(name: String, type: AlbumType, ids: Set<UUID>) { if let index = albums.firstIndex(where: { $0.name == name }) { albums[index].videoIDs = Array(ids); albums[index].type = type } else { albums.insert(Album(id: UUID(), name: name, videoIDs: Array(ids), type: type), at: 0) } }

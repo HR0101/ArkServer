@@ -12,6 +12,7 @@ struct SettingsPageView: View {
   @ObservedObject var appSettings: AppSettings
 
   @AppStorage("thumbnailMemoryCacheLimit") private var thumbnailMemoryCacheLimit = 600
+  @State private var showBackupRestoreWizard = false
 
   private static let physicalMemoryGB = Int(ProcessInfo.processInfo.physicalMemory / 1_073_741_824)
 
@@ -159,30 +160,52 @@ struct SettingsPageView: View {
   // MARK: - データの安全
 
   private var dataSafety: some View {
-    SettingsSection(title: "メディアの扱い") {
-      SettingsGroup {
-        SettingsRow(
-          title: "インポート時にファイルをアプリ内へコピー",
-          detail: "オンにすると，元のフォルダを消してもサーバー内に実体が残ります（ディスク容量を消費）．オフ（既定）は元の場所を参照するだけで，元ファイルを消すと再生できなくなります．"
-        ) {
-          SettingsSwitch(title: "インポート時にファイルをアプリ内へコピー", isOn: $dataManager.importCopiesFiles)
-        }
-        SettingsRow(title: "ゴミ箱の自動削除", detail: "ゴミ箱に入れてから指定日数が経過した項目を，起動時に完全削除します．") {
-          AppChoicePicker("ゴミ箱の自動削除", selection: $dataManager.trashAutoDeleteDays) {
-            Text("しない").tag(0)
-            Text("30日後").tag(30)
-            Text("90日後").tag(90)
+    VStack(alignment: .leading, spacing: 28) {
+      SettingsSection(title: "メディアの扱い") {
+        SettingsGroup {
+          SettingsRow(
+            title: "インポート時にファイルをアプリ内へコピー",
+            detail: "オンにすると，元のフォルダを消してもサーバー内に実体が残ります（ディスク容量を消費）．オフ（既定）は元の場所を参照するだけで，元ファイルを消すと再生できなくなります．"
+          ) {
+            SettingsSwitch(title: "インポート時にファイルをアプリ内へコピー", isOn: $dataManager.importCopiesFiles)
           }
-          .labelsHidden()
-          .fixedSize()
-        }
-        SettingsRow(
-          title: "起動時にリンク切れメディアを自動整理",
-          detail: "元ファイルが見つからない項目を起動時に自動削除します．外付けドライブのメディアを参照している場合はオフのままにしてください（未接続時に誤って消えます）．"
-        ) {
-          SettingsSwitch(title: "起動時にリンク切れメディアを自動整理", isOn: $dataManager.autoCleanupMissingFilesEnabled)
+          SettingsRow(title: "ゴミ箱の自動削除", detail: "ゴミ箱に入れてから指定日数が経過した項目を，起動時に完全削除します．") {
+            AppChoicePicker("ゴミ箱の自動削除", selection: $dataManager.trashAutoDeleteDays) {
+              Text("しない").tag(0)
+              Text("30日後").tag(30)
+              Text("90日後").tag(90)
+            }
+            .labelsHidden()
+            .fixedSize()
+          }
+          SettingsRow(
+            title: "起動時にリンク切れメディアを自動整理",
+            detail: "元ファイルが見つからない項目を起動時に自動削除します．外付けドライブのメディアを参照している場合はオフのままにしてください（未接続時に誤って消えます）．"
+          ) {
+            SettingsSwitch(title: "起動時にリンク切れメディアを自動整理", isOn: $dataManager.autoCleanupMissingFilesEnabled)
+          }
         }
       }
+
+      SettingsSection(
+        title: "バックアップと復元",
+        footer: "自動保存された 3 世代および復元前の退避バックアップから，差分を確認しつつ安全に巻き戻せます．"
+      ) {
+        SettingsGroup {
+          SettingsRow(
+            title: "バックアップからライブラリを復元",
+            detail: "動画数・アルバム数の差分を確認してから復元します．実行前に現在の library.json は自動退避されます．"
+          ) {
+            Button("復元ウィザードを開く…") {
+              showBackupRestoreWizard = true
+            }
+            .buttonStyle(.quiet)
+          }
+        }
+      }
+    }
+    .sheet(isPresented: $showBackupRestoreWizard) {
+      BackupRestoreWizardView(dataManager: dataManager)
     }
   }
 
