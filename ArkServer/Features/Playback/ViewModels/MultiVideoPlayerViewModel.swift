@@ -116,6 +116,14 @@ final class MultiVideoPlayerViewModel: ObservableObject {
         }
     }
 
+    func toggleMuteAllTiles() {
+        let shouldMute = tileAudio.contains(where: { !$0.isMuted })
+        for i in tileAudio.indices {
+            tileAudio[i].isMuted = shouldMute
+            applyTileAudio(at: i)
+        }
+    }
+
     func commonSliderEditingChanged(isEditing: Bool) {
         self.isSliderEditing = isEditing
         if !isEditing {
