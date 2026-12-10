@@ -156,6 +156,9 @@ struct MusicVideoTuningSections: View {
           }
         }
       }
+      MusicVideoField(title: "フレームレート", detail: frameRateDetail) {
+        MusicVideoChoices(options: MusicVideoFrameRate.allCases, title: \.displayName, selection: $viewModel.frameRate, minimumWidth: 100)
+      }
       MusicVideoField(title: "画面の合わせ方", detail: viewModel.lookTuning.fitMode.summary) {
         MusicVideoChoices(options: MusicVideoFitMode.allCases, title: \.displayName, selection: $viewModel.lookTuning.fitMode, minimumWidth: 120)
       }
@@ -183,6 +186,12 @@ struct MusicVideoTuningSections: View {
         }
       }
       .disabled(viewModel.lookTuning.sourceAudio == .off)
+      if let warning = viewModel.audioSeparationWarning {
+        Text(warning)
+          .font(.appCaption)
+          .foregroundStyle(Color.orange)
+          .fixedSize(horizontal: false, vertical: true)
+      }
       MusicVideoFoldout(title: "映像と音のフェード", summary: viewModel.lookTuning.fadeSeconds == 0 ? "なし" : Self.seconds(viewModel.lookTuning.fadeSeconds)) {
         MusicVideoParameterBar(
           title: "最初と最後のフェード", options: MusicVideoLookTuning.fadeChoices,
@@ -193,12 +202,21 @@ struct MusicVideoTuningSections: View {
   }
 
   private var renderDetail: String {
-    let size = viewModel.renderPreset.settings
-    var text = "完成映像の大きさです．いま \(size.width)×\(size.height)．"
+    let size = viewModel.currentRenderSettings
+    var text = "完成映像の大きさです．いま \(size.width)×\(size.height)（\(size.framesPerSecond) fps）．"
     if viewModel.renderPreset.isPortrait {
       text += "\n縦向きは一時的な選択です．アプリを開き直すと、横に戻ります．"
     }
     return text
+  }
+
+  private var frameRateDetail: String {
+    switch viewModel.frameRate {
+    case .fps30:
+      return "標準的な 30 fps で作成します．"
+    case .fps60:
+      return "60 fps のなめらかな動きで作成します（ファイルサイズが増えます）．"
+    }
   }
 
   private var sourceAudioPartsDetail: String {
@@ -215,16 +233,36 @@ struct MusicVideoTuningSections: View {
   // MARK: - 書き出し
 
   private var exportSection: some View {
-    MusicVideoParameterBar(
-      title: "書き出しの画質", options: Array(MusicVideoExportQuality.allCases.reversed()),
-      valueLabel: \.displayName, selection: $viewModel.exportQuality, detail: exportSizeText
-    )
+    VStack(alignment: .leading, spacing: 24) {
+      MusicVideoField(title: "書き出し形式", detail: exportCodecDetail) {
+        MusicVideoChoices(
+          options: MusicVideoExportCodec.allCases,
+          title: \.shortName,
+          selection: $viewModel.exportCodec,
+          minimumWidth: 120
+        )
+      }
+      MusicVideoParameterBar(
+        title: "書き出しの画質", options: Array(MusicVideoExportQuality.allCases.reversed()),
+        valueLabel: \.displayName, selection: $viewModel.exportQuality, detail: exportSizeText
+      )
+    }
+  }
+
+  private var exportCodecDetail: String {
+    var text = viewModel.exportCodec.summary
+    if viewModel.composedColorSpace?.isHDR == true {
+      text += viewModel.exportCodec == .hevc10Bit
+        ? "\n現在の映像は HDR 素材を含んでおり、そのまま HDR として書き出します．"
+        : "\n現在の映像は HDR 素材を含んでいますが、H.264 のため SDR（BT.709）へトーンマップして書き出します．"
+    }
+    return text
   }
 
   /// 選んだ画質での、ファイルサイズの目安。映像にする長さが分かっていれば、全体の大きさも出す。
   private var exportSizeText: String {
-    let render = viewModel.renderPreset.settings
-    let perMinute = viewModel.exportQuality.estimatedMegabytesPerMinute(for: render)
+    let render = viewModel.currentRenderSettings
+    let perMinute = viewModel.exportQuality.estimatedMegabytesPerMinute(for: render, codec: viewModel.exportCodec)
     var text = "1分あたり約\(Int(perMinute.rounded()))MB"
     if let duration = viewModel.targetDuration {
       text += "・この映像で約\(Int((perMinute * duration / 60).rounded()))MB"

@@ -76,11 +76,19 @@ nonisolated enum MusicVideoRenderPreset: String, Codable, CaseIterable, Hashable
   }
 
   var settings: MusicVideoRenderSettings {
+    settings(frameRate: .fps30)
+  }
+
+  func settings(frameRate: MusicVideoFrameRate) -> MusicVideoRenderSettings {
     switch self {
-    case .landscapeFullHD: return .landscapeFullHD
-    case .landscapeHD: return .landscapeHD
-    case .portraitFullHD: return .portraitFullHD
-    case .portraitHD: return .portraitHD
+    case .landscapeFullHD:
+      return MusicVideoRenderSettings(width: 1920, height: 1080, framesPerSecond: frameRate.rawValue)
+    case .landscapeHD:
+      return MusicVideoRenderSettings(width: 1280, height: 720, framesPerSecond: frameRate.rawValue)
+    case .portraitFullHD:
+      return MusicVideoRenderSettings(width: 1080, height: 1920, framesPerSecond: frameRate.rawValue)
+    case .portraitHD:
+      return MusicVideoRenderSettings(width: 720, height: 1280, framesPerSecond: frameRate.rawValue)
     }
   }
 
@@ -94,6 +102,55 @@ nonisolated enum MusicVideoRenderPreset: String, Codable, CaseIterable, Hashable
     case .portraitFullHD: return .landscapeFullHD
     case .portraitHD: return .landscapeHD
     case .landscapeFullHD, .landscapeHD: return self
+    }
+  }
+}
+
+/// 完成映像のフレームレート。
+nonisolated enum MusicVideoFrameRate: Int, Codable, CaseIterable, Hashable, Sendable {
+  case fps30 = 30
+  case fps60 = 60
+
+  var displayName: String {
+    switch self {
+    case .fps30: return "30 fps"
+    case .fps60: return "60 fps"
+    }
+  }
+}
+
+/// 書き出し映像のコーデック。
+nonisolated enum MusicVideoExportCodec: String, Codable, CaseIterable, Hashable, Sendable {
+  case h264
+  case hevc10Bit
+
+  var displayName: String {
+    switch self {
+    case .h264: return "H.264（互換性重視）"
+    case .hevc10Bit: return "HEVC 10-bit（高階調・HDR）"
+    }
+  }
+
+  var shortName: String {
+    switch self {
+    case .h264: return "H.264"
+    case .hevc10Bit: return "HEVC 10-bit"
+    }
+  }
+
+  var summary: String {
+    switch self {
+    case .h264:
+      return "幅広い端末やブラウザで再生できます．HDR 素材は標準色域（BT.709）へ変換して書き出します．"
+    case .hevc10Bit:
+      return "10-bit 階調でなめらかに書き出します．HDR（HLG / PQ）素材の色域・輝度も保持できます．"
+    }
+  }
+
+  var bitRateMultiplier: Double {
+    switch self {
+    case .h264: return 1.0
+    case .hevc10Bit: return 0.75
     }
   }
 }
@@ -124,15 +181,15 @@ nonisolated enum MusicVideoExportQuality: String, Codable, CaseIterable, Hashabl
     }
   }
 
-  /// 画面サイズ・フレームレートに応じた映像のビットレート(bps)。
-  func videoBitRate(for render: MusicVideoRenderSettings) -> Int {
-    let raw = Double(render.width * render.height * render.framesPerSecond) * bitsPerPixel
+  /// 画面サイズ・フレームレート・コーデックに応じた映像のビットレート(bps)。
+  func videoBitRate(for render: MusicVideoRenderSettings, codec: MusicVideoExportCodec = .h264) -> Int {
+    let raw = Double(render.width * render.height * render.framesPerSecond) * bitsPerPixel * codec.bitRateMultiplier
     return max(300_000, Int(raw))
   }
 
   /// 1分あたりのファイルサイズの目安(MB)。音声を含む。
-  func estimatedMegabytesPerMinute(for render: MusicVideoRenderSettings) -> Double {
-    Double(videoBitRate(for: render) + Self.audioBitRate) * 60 / 8 / 1_000_000
+  func estimatedMegabytesPerMinute(for render: MusicVideoRenderSettings, codec: MusicVideoExportCodec = .h264) -> Double {
+    Double(videoBitRate(for: render, codec: codec) + Self.audioBitRate) * 60 / 8 / 1_000_000
   }
 }
 
