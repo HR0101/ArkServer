@@ -144,6 +144,8 @@ struct SketchCleanupView: View {
                     .font(.appCaption)
                 Slider(value: $model.threshold, in: 0.3...0.95)
                     .frame(width: 200)
+                    .accessibilityLabel("きびしさ")
+                    .accessibilityValue("\(Int(model.threshold * 100))パーセント")
                 Text("\(Int(model.threshold * 100))%")
                     .font(.appCaption.monospacedDigit())
                     .frame(width: 38, alignment: .leading)

@@ -393,10 +393,12 @@ struct IconTile: View {
 struct StatusDot: View {
     let active: Bool
     @State private var pulse = false
+    /// システム設定の「視差効果を減らす」。有効なときは，繰り返すパルスを出さない。
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack {
-            if active {
+            if active && !reduceMotion {
                 Circle()
                     .fill(Color(red: 0.30, green: 0.78, blue: 0.45).opacity(0.35))
                     .frame(width: 16, height: 16)

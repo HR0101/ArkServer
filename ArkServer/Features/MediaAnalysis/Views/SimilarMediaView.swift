@@ -219,6 +219,8 @@ struct SimilarMediaView: View {
                     .font(.appCaption)
                 Slider(value: $model.maxDistance, in: 0...16, step: 1)
                     .frame(width: 200)
+                    .accessibilityLabel("似ている度合い")
+                    .accessibilityValue("±\(Int(model.maxDistance))")
                 Text("±\(Int(model.maxDistance))")
                     .font(.appCaption.monospacedDigit())
                     .frame(width: 38, alignment: .leading)

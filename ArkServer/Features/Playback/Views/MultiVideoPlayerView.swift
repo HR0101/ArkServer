@@ -275,6 +275,7 @@ struct MultiVideoPlayerView: View {
                     }
                     .buttonStyle(.plain)
                     .help(tile.isMuted ? "ミュート解除" : "ミュート")
+                    .accessibilityLabel("\(index + 1)番を" + (tile.isMuted ? "ミュート解除" : "ミュート"))
                     Button {
                         viewModel.soloTile(at: index)
                     } label: {
@@ -282,6 +283,7 @@ struct MultiVideoPlayerView: View {
                     }
                     .buttonStyle(.plain)
                     .help("これだけ鳴らす（他を全部ミュート）")
+                    .accessibilityLabel("\(index + 1)番だけ鳴らす")
                 }
 
                 HStack(spacing: 6) {
@@ -300,6 +302,8 @@ struct MultiVideoPlayerView: View {
                     )
                     .controlSize(.mini)
                     .disabled(tile.isMuted)
+                    .accessibilityLabel("\(index + 1)番の音量")
+                    .accessibilityValue("\(Int((tile.volume * 100).rounded()))パーセント")
                 }
 
                 HStack(spacing: 6) {
@@ -318,6 +322,8 @@ struct MultiVideoPlayerView: View {
                     )
                     .controlSize(.mini)
                     .disabled(tile.isMuted)
+                    .accessibilityLabel("\(index + 1)番の左右バランス")
+                    .accessibilityValue(Self.panDescription(tile.pan))
                     Text("R")
                         .font(.appMicro.weight(.bold))
                         .foregroundStyle(.secondary)
@@ -356,6 +362,8 @@ struct MultiVideoPlayerView: View {
                 viewModel.commonSliderEditingChanged(isEditing: isEditing)
             }
             .tint(.white.opacity(0.92))
+            .accessibilityLabel("再生位置")
+            .accessibilityValue("\(formatTime(viewModel.commonCurrentTime))、全体 \(formatTime(viewModel.commonDuration))")
             Text(formatTime(viewModel.commonDuration))
                 .font(.system(size: 12, weight: .medium).monospacedDigit())
                 .foregroundStyle(PlayerChrome.iconMuted)
@@ -492,5 +500,13 @@ struct MultiVideoPlayerView: View {
         let seconds = Int(time)
         guard seconds >= 0 else { return "0:00" }
         return String(format: "%d:%02d", seconds / 60, seconds % 60)
+    }
+
+    /// パン（-1〜1）を，読み上げ用の言葉にする（0 付近は「中央」）。
+    nonisolated static func panDescription(_ pan: Float) -> String {
+        let centerThreshold: Float = 0.05
+        let percent = Int((abs(pan) * 100).rounded())
+        if abs(pan) < centerThreshold { return "中央" }
+        return pan < 0 ? "左 \(percent)パーセント" : "右 \(percent)パーセント"
     }
 }
