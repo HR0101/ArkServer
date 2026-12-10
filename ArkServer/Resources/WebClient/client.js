@@ -578,8 +578,18 @@ window.thumbFailed = function (img) {
     if (img.parentElement) img.parentElement.classList.add('thumb-fallback');
 };
 function imgTag(url, cls) {
-    return '<img class="' + cls + '" src="' + esc(url) + '" loading="lazy" decoding="async" onload="thumbLoaded(this)" onerror="thumbFailed(this)">';
+    return '<img class="' + esc(cls) + '" src="' + esc(url) + '" loading="lazy" decoding="async" data-thumb>';
 }
+// load / error は泡のように上へ伝わらないので，捕捉段階（第3引数 true）で document に 1 つだけ置く。
+// HTML の属性（onload= など）に書くと，CSP でインラインのスクリプトを禁じたときに動かなくなる。
+document.addEventListener('load', function (e) {
+    var t = e.target;
+    if (t && t.tagName === 'IMG' && t.hasAttribute('data-thumb')) window.thumbLoaded(t);
+}, true);
+document.addEventListener('error', function (e) {
+    var t = e.target;
+    if (t && t.tagName === 'IMG' && t.hasAttribute('data-thumb')) window.thumbFailed(t);
+}, true);
 
 // ======================= 通信 =======================
 function AuthError() {}
@@ -790,7 +800,7 @@ function applyHomeFilter() {
         ? state.homeAll.filter(function (v) { return v.filename.toLowerCase().indexOf(q) >= 0; })
         : state.homeAll.slice();
     state.homeRendered = 0;
-    el('home-feed').innerHTML = '';
+    el('home-feed').textContent = '';
     if (!state.homeFiltered.length) {
         el('home-state').classList.remove('hidden');
         el('home-state').innerHTML = '<div>' + (q ? '一致する動画がありません' : '動画がありません') + '</div>';
@@ -832,7 +842,7 @@ function renderContinue() {
 
     var host = el('continue-feed');
     if (!state.continueList.length) {
-        host.innerHTML = '';
+        host.textContent = '';
         el('continue-state').classList.remove('hidden');
         el('continue-state').innerHTML = q
             ? '<div>一致する動画がありません</div>'
@@ -868,7 +878,7 @@ function rerenderHomeFeed() {
     state.shelfOrdinal = 0;
     state.feedCols = feedColumns();
     state.shelfPlan = buildShelfPlan(state.homeFiltered.length, state.feedCols);
-    el('home-feed').innerHTML = '';
+    el('home-feed').textContent = '';
     renderHomeChunk();
 }
 
@@ -1338,7 +1348,7 @@ function renderAlbumGrid() {
     el('sort-select').classList.toggle('hidden', isVirtualAlbumID(state.currentAlbum ? state.currentAlbum.id : ''));
 
     state.albumRendered = 0;
-    el('media-grid').innerHTML = '';
+    el('media-grid').textContent = '';
     if (!list.length) {
         el('media-grid').innerHTML = '<div class="state-box" style="grid-column:1/-1">メディアがありません</div>';
         return;
@@ -1851,7 +1861,7 @@ function renderChapters(media) {
     var strip = el('chapters');
     state.chapterToken++;
     state.chapterTimes = [];
-    strip.innerHTML = '';
+    strip.textContent = '';
 
     // 写真と、区切っても意味がない短い動画では出さない。
     // サーバーのサムネ名は秒を切り捨てた整数なので、刻みが1秒未満だと同じ絵が並んでしまう。
@@ -2142,7 +2152,7 @@ function closePlayer(useHistory) {
     // 閉じたあともサムネ読み込みが走り続けないよう、合図の番号を進めて打ち切る
     state.chapterToken++;
     state.chapterTimes = [];
-    el('chapters').innerHTML = '';
+    el('chapters').textContent = '';
     el('chapters').classList.add('hidden');
     el('player-modal').classList.remove('open');
     el('player-modal').classList.remove('mini');
@@ -2571,7 +2581,7 @@ function updateZoomHint() {
 }
 
 function railButton(id, title, svg, on) {
-    return '<button class="rail-btn' + (on ? ' on' : '') + '" data-rail="' + id + '" title="' + title + '">' + svg + '</button>';
+    return '<button class="rail-btn' + (on ? ' on' : '') + '" data-rail="' + esc(id) + '" title="' + esc(title) + '">' + svg + '</button>';
 }
 var ICO_MUTE = '<svg class="ico" viewBox="0 0 24 24"><path d="M3.6 2.2 2.2 3.6 7.6 9H3v6h4l5 5v-6.8l4.2 4.2c-.6.5-1.4.9-2.2 1.1v2.1c1.4-.3 2.7-.9 3.7-1.8l2.1 2.1 1.4-1.4zM12 4 9.9 6.1 12 8.2zm7 8c0 .8-.2 1.6-.5 2.3l1.5 1.5c.6-1.1 1-2.4 1-3.8 0-4-2.8-7.4-6.5-8.2v2.1C17.1 6.7 19 9.1 19 12"/></svg>';
 var ICO_SOUND = '<svg class="ico" viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9zm13.5 3A4.5 4.5 0 0 0 14 7.97v8.05A4.47 4.47 0 0 0 16.5 12M14 3.23v2.06c2.9.86 5 3.54 5 6.71s-2.1 5.85-5 6.71v2.06c4-.91 7-4.49 7-8.77s-3-7.86-7-8.77"/></svg>';
@@ -2806,7 +2816,7 @@ function bindGlobal() {
         state.trash = []; state.trashAt = 0;
         el('albums-list').dataset.loaded = '';
         loadAlbums(true).then(function () {
-            if (state.tab === 'home') { el('home-feed').innerHTML = ''; ensureHome(); }
+            if (state.tab === 'home') { el('home-feed').textContent = ''; ensureHome(); }
             if (state.tab === 'albums') { if (state.currentAlbum) openAlbum(state.currentAlbum.id, false); else ensureAlbums(); }
             if (state.tab === 'continue') ensureContinue();
             if (state.tab === 'shorts') { state.shortsPool = []; ensureShorts(); }

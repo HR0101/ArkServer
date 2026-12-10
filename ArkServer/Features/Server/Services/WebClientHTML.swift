@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import OSLog
 
@@ -21,6 +22,11 @@ enum WebClientHTML {
             return WebClientResources.fallbackPage(reason: error.localizedDescription)
         }
     }()
+
+    /// ページに埋め込んだスクリプトのハッシュ（CSP の `script-src` に書く `sha256-` + Base64）。
+    /// このハッシュと一致するスクリプトだけをブラウザに実行させ、
+    /// 万一 HTML に紛れ込んだ `<script>` やイベント属性が実行されないようにする。
+    static let scriptHash: String? = WebClientResources.scriptHash(ofPage: page)
 
     /// PWA のマニフェスト（JSON）。
     static let manifest: String = {
@@ -88,6 +94,21 @@ enum WebClientResources {
             throw LoadError.unreadable("\(name).\(fileExtension)")
         }
         return text
+    }
+
+    /// ページに埋め込まれたスクリプトの中身（`<script>` と `</script>` の間。ブラウザがハッシュを取る文字列そのもの）。
+    /// 埋め込みが 1 つに決まらないときは nil。
+    static func inlineScript(inPage page: String) -> String? {
+        guard page.components(separatedBy: "<script>").count == 2,
+              let open = page.range(of: "<script>"),
+              let close = page.range(of: "</script>", range: open.upperBound..<page.endIndex) else { return nil }
+        return String(page[open.upperBound..<close.lowerBound])
+    }
+
+    /// CSP で使うスクリプトのハッシュ（`sha256-` + Base64）。スクリプトが無い（読み込み失敗のページなど）ときは nil。
+    static func scriptHash(ofPage page: String) -> String? {
+        guard let script = inlineScript(inPage: page) else { return nil }
+        return "sha256-" + Data(SHA256.hash(data: Data(script.utf8))).base64EncodedString()
     }
 
     /// 読み込みに失敗したときに返す、原因だけを示す最小のページ（白紙のままにしない）。
