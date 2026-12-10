@@ -7,6 +7,9 @@ final class MultiVideoPlayerViewModel: ObservableObject {
     @Published var players: [AVPlayer] = []
     @Published var commonCurrentTime: Double = 0
     @Published var commonDuration: Double = 1.0
+    @Published private(set) var playbackRate: Double = 1.0
+
+    let holdBoost: HoldBoostController
 
     /// 再生位置合わせ・一斉スタートの面倒はここが見る（差分切り替え再生と共通）。
     private let group: SynchronizedPlayerGroup
@@ -26,7 +29,8 @@ final class MultiVideoPlayerViewModel: ObservableObject {
     /// 処理タップへ値を渡す箱。`tileAudio` と同じ並び。
     private var tapSettings: [AudioTapSettings] = []
 
-    init(videos: [VideoItem], dataManager: LibraryViewModel) {
+    init(videos: [VideoItem], dataManager: LibraryViewModel, holdBoost: HoldBoostController? = nil) {
+        self.holdBoost = holdBoost ?? HoldBoostController()
         let playable = videos.compactMap { item -> (VideoItem, URL)? in
             guard let url = dataManager.fileURL(for: item) else { return nil }
             return (item, url)
@@ -59,6 +63,7 @@ final class MultiVideoPlayerViewModel: ObservableObject {
             self.commonCurrentTime = time
         }
         attachAudioProcessing()
+        self.holdBoost.player = self
     }
 
     /// 各プレイヤーの音声トラックに処理タップを挟む。
@@ -115,12 +120,28 @@ final class MultiVideoPlayerViewModel: ObservableObject {
 
     var isPlaying: Bool { group.isPlaying }
 
-    func playAll() { group.play() }
+    func setPlaybackRate(_ rate: Double) {
+        group.setPlaybackRate(rate)
+        playbackRate = group.playbackRate
+    }
 
-    func pauseAll() { group.pause() }
+    func playAll() {
+        objectWillChange.send()
+        group.play()
+    }
+
+    func pauseAll() {
+        holdBoost.interrupt(.playbackPausedExternally)
+        objectWillChange.send()
+        group.pause()
+    }
 
     func togglePlayPauseAll() {
-        if isPlaying { group.pause() } else { group.play() }
+        if isPlaying {
+            pauseAll()
+        } else {
+            playAll()
+        }
     }
 
     func seekAll(by seconds: Double) { group.seekAll(by: seconds) }
@@ -131,7 +152,32 @@ final class MultiVideoPlayerViewModel: ObservableObject {
     func seekAllToRandomTime() { group.seekAllToRandomTime() }
 
     func cleanup() {
+        holdBoost.reset()
         group.cleanup()
         players.removeAll()
+    }
+}
+
+extension MultiVideoPlayerViewModel: HoldBoostPlayer {
+    var isReadyForHoldBoost: Bool {
+        group.isReadyForPlayback && group.canPlayFastForward
+    }
+
+    var isPlayingForHoldBoost: Bool { isPlaying }
+
+    var baseRateForHoldBoost: Double { playbackRate }
+
+    func togglePlayPause() {
+        togglePlayPauseAll()
+    }
+
+    func beginTemporaryRate(_ rate: Double) {
+        objectWillChange.send()
+        group.beginTemporaryRate(rate)
+    }
+
+    func endTemporaryRate(restoresPause: Bool) {
+        objectWillChange.send()
+        group.endTemporaryRate(restoresPause: restoresPause)
     }
 }
