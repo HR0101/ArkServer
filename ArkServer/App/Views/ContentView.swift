@@ -699,6 +699,13 @@ private struct LibraryStorageInitializationErrorView: View {
                     Label("Finder で確認", systemImage: "folder")
                 }
 
+                // 外付けディスクが使えないときなどに，別の場所を選び直せる（次回の起動から使う）．
+                Button {
+                    LibraryStorageLocationPicker.chooseAndApply()
+                } label: {
+                    Label("保存先を選び直す…", systemImage: "externaldrive.badge.plus")
+                }
+
                 Button {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(
