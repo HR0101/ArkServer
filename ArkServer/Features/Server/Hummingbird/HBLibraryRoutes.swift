@@ -18,6 +18,12 @@ nonisolated struct HBLibraryServices: Sendable {
     var renameAlbum: @Sendable (LibraryAPI.RenameAlbum) async -> Void
     var moveVideos: @Sendable (LibraryAPI.MoveVideos) async -> Void
     var restoreFromTrash: @Sendable ([UUID]) async -> Void
+    var deleteAlbum: @Sendable (UUID) async -> Void
+    var deleteAlbums: @Sendable ([UUID], LibraryAPI.ContentDisposal) async -> Void
+    var moveMediaFilesToSystemTrash: @Sendable ([UUID]) async -> SystemTrashResult
+    var removeVideosFromAlbum: @Sendable ([UUID], UUID) async -> Void
+    var deleteVideos: @Sendable ([UUID]) async -> Void
+    var emptyTrash: @Sendable () async -> Void
     var syncStore: WebSyncStore
     var remoteSnapshot: @Sendable () -> RemotePlaybackSnapshot
     var remoteOpen: @Sendable (RemotePlaybackAPI.Open) async -> Void

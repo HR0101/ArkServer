@@ -19,6 +19,7 @@ final class HummingbirdServerTests: XCTestCase {
     let calls = LockedBox<[String]>([])
     let remoteSnapshot = LockedBox(RemotePlaybackSnapshot.idle)
     let remoteHandlesCommands = LockedBox(true)
+    let systemTrashResult = LockedBox(SystemTrashResult(movedVideoIDs: [], failures: []))
     let syncStore = WebSyncStore(rootURL: URL(fileURLWithPath: NSTemporaryDirectory()), persistenceEnabled: false)
 
     func record(_ call: String) { calls.value.append(call) }
@@ -36,6 +37,15 @@ final class HummingbirdServerTests: XCTestCase {
         renameAlbum: { [self] rename in record("rename \(rename.albumID.uuidString) \(rename.name)") },
         moveVideos: { [self] move in record("move \(move.videoIDs.count) \(move.sourceAlbumID.uuidString) \(move.targetAlbumID.uuidString)") },
         restoreFromTrash: { [self] ids in record("restore \(ids.count)") },
+        deleteAlbum: { [self] id in record("deleteAlbum \(id.uuidString)") },
+        deleteAlbums: { [self] ids, disposal in record("deleteAlbums \(ids.count) \(disposal)") },
+        moveMediaFilesToSystemTrash: { [self] ids in
+          record("systemTrash \(ids.count)")
+          return systemTrashResult.value
+        },
+        removeVideosFromAlbum: { [self] ids, albumID in record("removeFromAlbum \(ids.count) \(albumID.uuidString)") },
+        deleteVideos: { [self] ids in record("deleteVideos \(ids.count)") },
+        emptyTrash: { [self] in record("emptyTrash") },
         syncStore: syncStore,
         remoteSnapshot: { [remoteSnapshot] in remoteSnapshot.value },
         remoteOpen: { [self] open in record("open \(open.current.id.uuidString) playlist=\(open.playlist.count)") },
@@ -47,20 +57,75 @@ final class HummingbirdServerTests: XCTestCase {
     }
   }
 
+  /// 動画・サムネイル・アップロードの代わり．保存先は一時ディレクトリ．
+  private final class FakeMedia: @unchecked Sendable {
+    let root: URL
+    let storage: MediaStorageURLs
+    let calls = LockedBox<[String]>([])
+    let maxUploadBytes = LockedBox(1_000_000)
+    let thumbnailLimiter = LockedBox(InFlightLimiter(limit: 16))
+    let generatedThumbnail = LockedBox<Data?>(Data("JPEGDATA".utf8))
+    let proxyStatus = LockedBox(ProxyPrepareStatus(state: "ready", progress: 0, message: nil))
+    let importedContents = LockedBox<[String]>([])
+
+    init() {
+      root = FileManager.default.temporaryDirectory.appendingPathComponent("hb-media-\(UUID().uuidString)")
+      storage = MediaStorageURLs(
+        video: root.appendingPathComponent("videos"),
+        download: root.appendingPathComponent("downloads"),
+        proxy: root.appendingPathComponent("proxies"),
+        thumbnail: root.appendingPathComponent("thumbnails")
+      )
+      for url in [storage.video, storage.download, storage.proxy, storage.thumbnail] {
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+      }
+    }
+
+    deinit { try? FileManager.default.removeItem(at: root) }
+
+    func record(_ call: String) { calls.value.append(call) }
+
+    var services: HBMediaServices {
+      HBMediaServices(
+        storage: { [storage] in storage },
+        maxUploadBytes: { [maxUploadBytes] in maxUploadBytes.value },
+        thumbnailLimiter: thumbnailLimiter.value,
+        generateThumbnail: { [self] _, _, isOriginal, time, maxPixel in
+          record("generate original=\(isOriginal) time=\(time.map { String($0) } ?? "-") max=\(maxPixel.map { String($0) } ?? "-")")
+          return generatedThumbnail.value
+        },
+        noteTimedThumbnailWritten: { [self] _ in record("noteTimed") },
+        placeholderThumbnail: { Data("PLACEHOLDER".utf8) },
+        prepareProxy: { [self] id, quality, retry in
+          record("prepare \(quality) retry=\(retry)")
+          return proxyStatus.value
+        },
+        deleteAllProxies: { [self] in record("deleteAllProxies") },
+        importUpload: { [self] tempURL, albumID, filename in
+          let text = (try? String(contentsOf: tempURL, encoding: .utf8)) ?? "<unreadable>"
+          importedContents.value.append(text)
+          record("import \(filename) \(albumID.uuidString)")
+        },
+        shutdown: { [self] in record("shutdown") }
+      )
+    }
+  }
+
   /// テスト用の依存．アクセスログは `records` に溜める．
   private final class Fixture: @unchecked Sendable {
     let settings: LockedBox<ServerAuthSettings>
     let lockout = PINLockoutTracker()
     let records = LockedBox<[HBAccessRecord]>([])
     let library = FakeLibrary()
+    let media = FakeMedia()
     let engine = HummingbirdServerEngine()
     private(set) var port = 0
 
-    init(authEnabled: Bool = true) {
+    init(authEnabled: Bool = true, requirePINForDeletion: Bool = true) {
       settings = LockedBox(ServerAuthSettings(
         authEnabled: authEnabled,
         pin: HummingbirdServerTests.testPIN,
-        requirePINForDeletion: true
+        requirePINForDeletion: requirePINForDeletion
       ))
     }
 
@@ -72,6 +137,7 @@ final class HummingbirdServerTests: XCTestCase {
         extraAllowedHosts: extraAllowedHosts,
         status: { HBServerStatus(uptime: 42, maxUploadBytes: 1_000) },
         library: library.services,
+        media: media.services,
         onAccess: { [records] record in records.value.append(record) }
       )
       port = try await engine.start(port: 0, dependencies: dependencies)
@@ -169,10 +235,11 @@ final class HummingbirdServerTests: XCTestCase {
   /// 起動して，終わったら必ず止める．
   private func withServer(
     authEnabled: Bool = true,
+    requirePINForDeletion: Bool = true,
     extraAllowedHosts: Set<String> = [],
     _ body: (Fixture) async throws -> Void
   ) async throws {
-    let fixture = Fixture(authEnabled: authEnabled)
+    let fixture = Fixture(authEnabled: authEnabled, requirePINForDeletion: requirePINForDeletion)
     try await fixture.start(extraAllowedHosts: extraAllowedHosts)
     do {
       try await body(fixture)
@@ -388,6 +455,7 @@ final class HummingbirdServerTests: XCTestCase {
       extraAllowedHosts: [],
       status: { HBServerStatus(uptime: 0, maxUploadBytes: 0) },
       library: fixture.library.services,
+      media: fixture.media.services,
       onAccess: { _ in }
     )
     let secondPort = try await again.start(port: port, dependencies: dependencies)
@@ -416,6 +484,7 @@ final class HummingbirdServerTests: XCTestCase {
       extraAllowedHosts: [],
       status: { HBServerStatus(uptime: 0, maxUploadBytes: 0) },
       library: first.library.services,
+      media: first.media.services,
       onAccess: { _ in }
     )
     do {
@@ -625,6 +694,399 @@ final class HummingbirdServerTests: XCTestCase {
         "command pause",
         "command pause",
       ])
+    }
+  }
+
+  // MARK: - 段階 3：削除系・動画配信・サムネイル・アップロード
+
+  /// 1000 バイトの動画ファイル（内容は `0123456789` の繰り返し）を置き，ライブラリに登録する．
+  private func seedVideoFile(_ fixture: Fixture, bytes: Int = 1_000) throws -> VideoItem {
+    let content = String((0..<bytes).map { Character(String($0 % 10)) })
+    let item = VideoItem(id: UUID(), originalFilename: "movie.mp4", internalFilename: "movie.mp4", duration: 60, importDate: Date(), creationDate: nil, fileHash: "h")
+    try content.write(to: fixture.media.storage.video.appendingPathComponent("movie.mp4"), atomically: true, encoding: .utf8)
+    let all = Album(id: UUID(), name: LibraryViewModel.allVideosAlbumName, videoIDs: [item.id], type: .video)
+    fixture.library.snapshot.value = LibrarySnapshotData(videos: [item], albums: [all])
+    return item
+  }
+
+  // MARK: 削除系の認可
+
+  func testDestructiveRoutesRequirePINEvenWhenAuthIsOff() async throws {
+    try await withServer(authEnabled: false, requirePINForDeletion: true) { server in
+      let normal = try await send(server, path: "/albums")
+      XCTAssertEqual(normal.status, 200, "認証オフなら通常の API は PIN なし")
+
+      for (method, path) in [("POST", "/deleteVideos"), ("POST", "/deleteVideosCompletely"), ("POST", "/moveVideosToSystemTrash"),
+                             ("POST", "/albums/delete"), ("DELETE", "/trash"), ("DELETE", "/video/\(UUID().uuidString)/proxy"),
+                             ("DELETE", "/albums/\(UUID().uuidString)"), ("POST", "/server/shutdown")] {
+        let reply = try await send(server, method: method, path: path)
+        XCTAssertEqual(reply.status, 401, "\(method) \(path)")
+      }
+      XCTAssertTrue(server.library.calls.value.isEmpty)
+      XCTAssertTrue(server.media.calls.value.isEmpty)
+    }
+  }
+
+  func testDestructiveRoutesAreOpenWhenDeletionProtectionIsOff() async throws {
+    try await withServer(authEnabled: false, requirePINForDeletion: false) { server in
+      let reply = try await send(server, method: "DELETE", path: "/trash")
+      XCTAssertEqual(reply.status, 200)
+      XCTAssertEqual(server.library.calls.value, ["emptyTrash"])
+    }
+  }
+
+  // MARK: 削除系
+
+  func testDeleteAlbumRejectsSystemAndUnknownAlbums() async throws {
+    try await withServer { server in
+      let seeded = seedLibrary(server)
+      let bad = try await send(server, method: "DELETE", path: "/albums/nope", headers: Self.pinHeader)
+      XCTAssertEqual(bad.status, 400)
+      let unknown = try await send(server, method: "DELETE", path: "/albums/\(UUID().uuidString)", headers: Self.pinHeader)
+      XCTAssertEqual(unknown.status, 404)
+      let system = try await send(server, method: "DELETE", path: "/albums/\(seeded.allAlbum.id.uuidString)", headers: Self.pinHeader)
+      XCTAssertEqual(system.status, 400, "システムアルバムは消せない")
+      XCTAssertTrue(server.library.calls.value.isEmpty)
+
+      let ok = try await send(server, method: "DELETE", path: "/albums/\(seeded.customAlbum.id.uuidString)", headers: Self.pinHeader)
+      XCTAssertEqual(ok.status, 200)
+      XCTAssertEqual(server.library.calls.value, ["deleteAlbum \(seeded.customAlbum.id.uuidString)"])
+    }
+  }
+
+  func testDeleteAlbumsValidatesDisposalAndHandlesSystemTrashFailure() async throws {
+    try await withServer { server in
+      let seeded = seedLibrary(server)
+      let albumID = seeded.customAlbum.id.uuidString
+
+      let badBody = try await send(server, method: "POST", path: "/albums/delete", headers: Self.pinHeader, body: "{")
+      XCTAssertEqual(badBody.status, 400)
+      let noIDs = try await send(server, method: "POST", path: "/albums/delete", headers: Self.pinHeader, body: #"{"albumIds":["x"],"contentDisposal":"keep"}"#)
+      XCTAssertEqual(noIDs.status, 400)
+      let badDisposal = try await send(server, method: "POST", path: "/albums/delete", headers: Self.pinHeader, body: #"{"albumIds":["\#(albumID)"],"contentDisposal":"burn"}"#)
+      XCTAssertEqual(badDisposal.status, 400)
+      XCTAssertTrue(server.library.calls.value.isEmpty)
+
+      let keep = try await send(server, method: "POST", path: "/albums/delete", headers: Self.pinHeader, body: #"{"albumIds":["\#(albumID)"],"contentDisposal":"keep"}"#)
+      XCTAssertEqual(keep.status, 200)
+      XCTAssertTrue(keep.body.contains(albumID))
+      XCTAssertEqual(server.library.calls.value, ["deleteAlbums 1 keep"])
+
+      // macOS のゴミ箱へ送るのに失敗したら，アルバムは消さない
+      server.library.calls.value = []
+      server.library.systemTrashResult.value = SystemTrashResult(
+        movedVideoIDs: [],
+        failures: [SystemTrashFailure(videoID: seeded.live.id, filename: "live.mp4", reason: "busy")]
+      )
+      let failed = try await send(server, method: "POST", path: "/albums/delete", headers: Self.pinHeader, body: #"{"albumIds":["\#(albumID)"],"contentDisposal":"systemTrash"}"#)
+      XCTAssertEqual(failed.status, 200)
+      XCTAssertTrue(failed.body.contains(#""deletedAlbumIDs":[]"#), "失敗したら消したことにしない: \(failed.body)")
+      XCTAssertEqual(server.library.calls.value, ["systemTrash 2"], "アルバムの動画（重複なし）を送り，アルバムは消さない")
+
+      // 成功したらアルバムを消す（中身は実ファイルごと送ったので keep）
+      server.library.calls.value = []
+      server.library.systemTrashResult.value = SystemTrashResult(movedVideoIDs: [seeded.live.id], failures: [])
+      let moved = try await send(server, method: "POST", path: "/albums/delete", headers: Self.pinHeader, body: #"{"albumIds":["\#(albumID)"],"contentDisposal":"systemTrash"}"#)
+      XCTAssertEqual(moved.status, 200)
+      XCTAssertEqual(server.library.calls.value, ["systemTrash 2", "deleteAlbums 1 keep"])
+    }
+  }
+
+  func testVideoDeletionRoutes() async throws {
+    try await withServer { server in
+      let a = UUID().uuidString, v = UUID().uuidString
+
+      let badAlbum = try await send(server, method: "POST", path: "/deleteVideos", headers: Self.pinHeader, body: #"{"videoIds":["\#(v)"],"albumId":"x"}"#)
+      XCTAssertEqual(badAlbum.status, 400)
+      let remove = try await send(server, method: "POST", path: "/deleteVideos", headers: Self.pinHeader, body: #"{"videoIds":["\#(v)"],"albumId":"\#(a)"}"#)
+      XCTAssertEqual(remove.status, 200)
+
+      let completely = try await send(server, method: "POST", path: "/deleteVideosCompletely", headers: Self.pinHeader, body: #"{"videoIds":["\#(v)","bad"]}"#)
+      XCTAssertEqual(completely.status, 200)
+
+      let noIDs = try await send(server, method: "POST", path: "/moveVideosToSystemTrash", headers: Self.pinHeader, body: #"{"videoIds":["bad"]}"#)
+      XCTAssertEqual(noIDs.status, 400)
+      let trash = try await send(server, method: "POST", path: "/moveVideosToSystemTrash", headers: Self.pinHeader, body: #"{"videoIds":["\#(v)"]}"#)
+      XCTAssertEqual(trash.status, 200)
+      XCTAssertTrue(trash.body.contains("movedVideoIDs"))
+
+      let empty = try await send(server, method: "DELETE", path: "/trash", headers: Self.pinHeader)
+      XCTAssertEqual(empty.status, 200)
+
+      XCTAssertEqual(server.library.calls.value, [
+        "removeFromAlbum 1 \(a)", "deleteVideos 1", "systemTrash 1", "emptyTrash",
+      ])
+    }
+  }
+
+  func testProxyDeletionAndShutdown() async throws {
+    try await withServer { server in
+      let proxy = try await send(server, method: "DELETE", path: "/video/\(UUID().uuidString)/proxy", headers: Self.pinHeader)
+      XCTAssertEqual(proxy.status, 200)
+      let shutdown = try await send(server, method: "POST", path: "/server/shutdown", headers: Self.pinHeader)
+      XCTAssertEqual(shutdown.status, 200)
+      XCTAssertEqual(shutdown.body, "Shutdown initiated")
+      XCTAssertEqual(server.media.calls.value, ["deleteAllProxies", "shutdown"])
+    }
+  }
+
+  // MARK: 動画の配信
+
+  func testVideoServesFullFileAndAdvertisesRanges() async throws {
+    try await withServer { server in
+      let item = try seedVideoFile(server)
+      let reply = try await send(server, path: "/video/\(item.id.uuidString)", headers: Self.pinHeader)
+      XCTAssertEqual(reply.status, 200)
+      XCTAssertEqual(reply.headers["content-length"], "1000")
+      XCTAssertEqual(reply.headers["accept-ranges"], "bytes")
+      XCTAssertEqual(reply.headers["content-type"], "video/mp4")
+      XCTAssertEqual(reply.body.count, 1000)
+      XCTAssertTrue(reply.body.hasPrefix("0123456789"))
+    }
+  }
+
+  func testVideoServesPartialContent() async throws {
+    try await withServer { server in
+      let item = try seedVideoFile(server)
+      let path = "/video/\(item.id.uuidString)"
+
+      let middle = try await send(server, path: path, headers: Self.pinHeader.merging(["Range": "bytes=100-199"]) { $1 })
+      XCTAssertEqual(middle.status, 206)
+      XCTAssertEqual(middle.headers["content-range"], "bytes 100-199/1000")
+      XCTAssertEqual(middle.headers["content-length"], "100")
+      XCTAssertEqual(middle.body, String((100..<200).map { Character(String($0 % 10)) }))
+
+      let tail = try await send(server, path: path, headers: Self.pinHeader.merging(["Range": "bytes=900-"]) { $1 })
+      XCTAssertEqual(tail.status, 206)
+      XCTAssertEqual(tail.headers["content-range"], "bytes 900-999/1000")
+      XCTAssertEqual(tail.body.count, 100)
+
+      let clamped = try await send(server, path: path, headers: Self.pinHeader.merging(["Range": "bytes=990-99999"]) { $1 })
+      XCTAssertEqual(clamped.status, 206)
+      XCTAssertEqual(clamped.headers["content-range"], "bytes 990-999/1000", "終端は末尾に収める")
+
+      let broken = try await send(server, path: path, headers: Self.pinHeader.merging(["Range": "bytes=abc"]) { $1 })
+      XCTAssertEqual(broken.status, 200, "読めない Range は無視して全体を返す（Swifter 版と同じ）")
+      XCTAssertEqual(broken.body.count, 1000)
+    }
+  }
+
+  func testVideoHeadReturnsHeadersWithoutBody() async throws {
+    try await withServer { server in
+      let item = try seedVideoFile(server)
+      let reply = try await send(server, method: "HEAD", path: "/video/\(item.id.uuidString)", headers: Self.pinHeader)
+      XCTAssertEqual(reply.status, 200)
+      XCTAssertEqual(reply.headers["content-length"], "1000")
+      XCTAssertTrue(reply.body.isEmpty)
+    }
+  }
+
+  func testVideoNotFoundCases() async throws {
+    try await withServer { server in
+      _ = try seedVideoFile(server)
+      let badID = try await send(server, path: "/video/nope", headers: Self.pinHeader)
+      XCTAssertEqual(badID.status, 404)
+      let unknown = try await send(server, path: "/video/\(UUID().uuidString)", headers: Self.pinHeader)
+      XCTAssertEqual(unknown.status, 404)
+    }
+  }
+
+  func testVideoPrefersProxyForRequestedQualityAndFallsBack() async throws {
+    try await withServer { server in
+      let item = try seedVideoFile(server)
+      try "PROXY540".write(to: server.media.storage.proxy.appendingPathComponent("\(item.id.uuidString)_540p.mp4"), atomically: true, encoding: .utf8)
+      let path = "/video/\(item.id.uuidString)"
+
+      let proxy = try await send(server, path: path + "?q=540p", headers: Self.pinHeader)
+      XCTAssertEqual(proxy.body, "PROXY540")
+      let missing = try await send(server, path: path + "?q=1080p", headers: Self.pinHeader)
+      XCTAssertEqual(missing.body.count, 1000, "プロキシが無ければ元ファイルへ戻る")
+    }
+  }
+
+  func testVideoRequiresPIN() async throws {
+    try await withServer { server in
+      let item = try seedVideoFile(server)
+      let reply = try await send(server, path: "/video/\(item.id.uuidString)")
+      XCTAssertEqual(reply.status, 401)
+      let viaQuery = try await send(server, path: "/video/\(item.id.uuidString)?pin=\(Self.testPIN)")
+      XCTAssertEqual(viaQuery.status, 200, "メディア取得では ?pin= が使える（iPhone アプリの互換）")
+    }
+  }
+
+  func testPrepareReportsProxyStatus() async throws {
+    try await withServer { server in
+      let id = UUID().uuidString
+      server.media.proxyStatus.value = ProxyPrepareStatus(state: "generating", progress: 0.5, message: nil)
+      let reply = try await send(server, path: "/video/\(id)/prepare?q=540p&retry=true", headers: Self.pinHeader)
+      XCTAssertEqual(reply.status, 200)
+      let status = try JSONDecoder().decode(ProxyPrepareStatus.self, from: Data(reply.body.utf8))
+      XCTAssertEqual(status.state, "generating")
+      XCTAssertEqual(status.progress, 0.5)
+      XCTAssertEqual(server.media.calls.value, ["prepare 540p retry=true"])
+
+      let bad = try await send(server, path: "/video/nope/prepare", headers: Self.pinHeader)
+      XCTAssertEqual(bad.status, 404)
+    }
+  }
+
+  // MARK: サムネイル
+
+  func testThumbnailServesCachedFileWithCacheHeader() async throws {
+    try await withServer { server in
+      let item = try seedVideoFile(server)
+      try "CACHED".write(to: server.media.storage.thumbnail.appendingPathComponent("\(item.id.uuidString).jpg"), atomically: true, encoding: .utf8)
+      let reply = try await send(server, path: "/thumbnail/\(item.id.uuidString)", headers: Self.pinHeader)
+      XCTAssertEqual(reply.status, 200)
+      XCTAssertEqual(reply.body, "CACHED")
+      XCTAssertEqual(reply.headers["content-type"], "image/jpeg")
+      XCTAssertEqual(reply.headers["cache-control"], "max-age=3600")
+      XCTAssertTrue(server.media.calls.value.isEmpty, "キャッシュがあれば生成しない")
+    }
+  }
+
+  func testThumbnailGeneratesAndCaches() async throws {
+    try await withServer { server in
+      let item = try seedVideoFile(server)
+      let path = "/thumbnail/\(item.id.uuidString)"
+      let first = try await send(server, path: path, headers: Self.pinHeader)
+      XCTAssertEqual(first.status, 200)
+      XCTAssertEqual(first.body, "JPEGDATA")
+      XCTAssertEqual(first.headers["cache-control"], "max-age=3600")
+      XCTAssertEqual(server.media.calls.value, ["generate original=false time=- max=-"])
+
+      let second = try await send(server, path: path, headers: Self.pinHeader)
+      XCTAssertEqual(second.body, "JPEGDATA")
+      XCTAssertEqual(server.media.calls.value.count, 1, "2 回目はキャッシュから返す")
+    }
+  }
+
+  func testThumbnailTimeIsValidatedQuantizedAndCached() async throws {
+    try await withServer { server in
+      let item = try seedVideoFile(server)
+      let path = "/thumbnail/\(item.id.uuidString)"
+      for bad in ["nan", "inf", "-1", "abc"] {
+        let reply = try await send(server, path: path + "?time=\(bad)", headers: Self.pinHeader)
+        XCTAssertEqual(reply.status, 400, "time=\(bad)")
+      }
+      XCTAssertTrue(server.media.calls.value.isEmpty, "不正な time では生成しない")
+
+      let ok = try await send(server, path: path + "?time=12.7", headers: Self.pinHeader)
+      XCTAssertEqual(ok.status, 200)
+      XCTAssertEqual(server.media.calls.value, ["generate original=false time=12.0 max=-", "noteTimed"], "1 秒単位に丸め，時刻指定のキャッシュを数える")
+      XCTAssertTrue(FileManager.default.fileExists(atPath: server.media.storage.thumbnail.appendingPathComponent("\(item.id.uuidString)_t12000.jpg").path))
+    }
+  }
+
+  func testThumbnailOriginalClampsMaxPixelSize() async throws {
+    try await withServer { server in
+      let item = try seedVideoFile(server)
+      let reply = try await send(server, path: "/thumbnail/\(item.id.uuidString)?original=true&max=99999", headers: Self.pinHeader)
+      XCTAssertEqual(reply.status, 200)
+      XCTAssertEqual(server.media.calls.value, ["generate original=true time=- max=3000"])
+      XCTAssertTrue(FileManager.default.fileExists(atPath: server.media.storage.thumbnail.appendingPathComponent("\(item.id.uuidString)_fit3000.jpg").path))
+    }
+  }
+
+  func testThumbnailReturnsPlaceholderWhenBusyOrGenerationFails() async throws {
+    try await withServer { server in
+      let item = try seedVideoFile(server)
+      let path = "/thumbnail/\(item.id.uuidString)"
+
+      server.media.generatedThumbnail.value = nil
+      let failed = try await send(server, path: path, headers: Self.pinHeader)
+      XCTAssertEqual(failed.status, 202)
+      XCTAssertEqual(failed.body, "PLACEHOLDER")
+      XCTAssertEqual(failed.headers["cache-control"], "no-store", "仮画像はキャッシュさせない")
+    }
+  }
+
+  func testThumbnailReturnsPlaceholderWithoutGeneratingWhenLimiterIsFull() async throws {
+    // 枠が 1 つだけの制限器を，すでに満杯にした状態で差し込んだサーバーを別に立てる
+    let fixture = Fixture()
+    let busy = InFlightLimiter(limit: 1)
+    XCTAssertTrue(busy.tryEnter())
+    fixture.media.thumbnailLimiter.value = busy
+    try await fixture.start()
+    do {
+      let item = try seedVideoFile(fixture)
+      let reply = try await send(fixture, path: "/thumbnail/\(item.id.uuidString)", headers: Self.pinHeader)
+      XCTAssertEqual(reply.status, 202)
+      XCTAssertEqual(reply.body, "PLACEHOLDER")
+      XCTAssertTrue(fixture.media.calls.value.isEmpty, "混んでいるときは生成を始めない")
+    } catch {
+      await fixture.stop()
+      throw error
+    }
+    await fixture.stop()
+  }
+
+  func testThumbnailNotFoundForUnknownVideoAndMissingFile() async throws {
+    try await withServer { server in
+      let item = try seedVideoFile(server)
+      let unknown = try await send(server, path: "/thumbnail/\(UUID().uuidString)", headers: Self.pinHeader)
+      XCTAssertEqual(unknown.status, 404)
+
+      try FileManager.default.removeItem(at: server.media.storage.video.appendingPathComponent("movie.mp4"))
+      let missing = try await send(server, path: "/thumbnail/\(item.id.uuidString)", headers: Self.pinHeader)
+      XCTAssertEqual(missing.status, 404, "実ファイルが無ければ作れない")
+    }
+  }
+
+  // MARK: アップロード
+
+  func testUploadStoresBodyAndImportsIntoAllVideosByDefault() async throws {
+    try await withServer { server in
+      let seeded = seedLibrary(server)
+      let reply = try await send(server, method: "POST", path: "/upload", headers: Self.pinHeader.merging(["X-Filename": "clip.mp4"]) { $1 }, body: "hello upload")
+      XCTAssertEqual(reply.status, 200)
+      XCTAssertEqual(reply.body, "Upload successful")
+      XCTAssertEqual(server.media.importedContents.value, ["hello upload"])
+      XCTAssertEqual(server.media.calls.value, ["import clip.mp4 \(seeded.allAlbum.id.uuidString)"])
+    }
+  }
+
+  func testUploadUsesRequestedAlbumAndDecodesFilename() async throws {
+    try await withServer { server in
+      let seeded = seedLibrary(server)
+      let headers = Self.pinHeader.merging(["X-Filename": "%E6%97%A5%E6%9C%AC.mp4", "X-Album-ID": seeded.customAlbum.id.uuidString]) { $1 }
+      let reply = try await send(server, method: "POST", path: "/upload", headers: headers, body: "x")
+      XCTAssertEqual(reply.status, 200)
+      XCTAssertEqual(server.media.calls.value, ["import 日本.mp4 \(seeded.customAlbum.id.uuidString)"])
+    }
+  }
+
+  func testUploadRejectsUnsafeFilenames() async throws {
+    try await withServer { server in
+      _ = seedLibrary(server)
+      for name in ["malware.exe", "..%2F..%2Fetc%2Fpasswd", ".hidden.mp4", ""] {
+        let reply = try await send(server, method: "POST", path: "/upload", headers: Self.pinHeader.merging(["X-Filename": name]) { $1 }, body: "x")
+        XCTAssertEqual(reply.status, 400, "X-Filename=\(name)")
+      }
+      XCTAssertTrue(server.media.calls.value.isEmpty)
+    }
+  }
+
+  func testUploadRejectsBodiesOverTheLimit() async throws {
+    try await withServer { server in
+      _ = seedLibrary(server)
+      server.media.maxUploadBytes.value = 10
+      let reply = try await send(server, method: "POST", path: "/upload", headers: Self.pinHeader.merging(["X-Filename": "big.mp4"]) { $1 }, body: String(repeating: "x", count: 50))
+      XCTAssertEqual(reply.status, 413)
+      XCTAssertEqual(reply.body, "File too large")
+      XCTAssertTrue(server.media.calls.value.isEmpty, "取り込まない")
+
+      let ok = try await send(server, method: "POST", path: "/upload", headers: Self.pinHeader.merging(["X-Filename": "small.mp4"]) { $1 }, body: "0123456789")
+      XCTAssertEqual(ok.status, 200, "ちょうど上限は受け付ける")
+    }
+  }
+
+  func testUploadRequiresPIN() async throws {
+    try await withServer { server in
+      _ = seedLibrary(server)
+      let reply = try await send(server, method: "POST", path: "/upload", headers: ["X-Filename": "clip.mp4"], body: "x")
+      XCTAssertEqual(reply.status, 401)
+      XCTAssertTrue(server.media.calls.value.isEmpty)
     }
   }
 }
