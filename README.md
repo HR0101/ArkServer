@@ -131,4 +131,5 @@ Xcode で `ArkServer.xcodeproj` を開き，ターゲット `ArkServer` を実�
 
 ## ライセンス / クレジット
 
-個人プロジェクト。HTTP サーバーに [Swifter](https://github.com/httpswift/swifter) を利用しています。
+- **ArkServer**: [MIT License](LICENSE)（Copyright (c) 2024-2026 HR0101）
+- **サードパーティライセンス**: HTTP サーバーに [Swifter](https://github.com/httpswift/swifter)（BSD-3-Clause）を利用しています．ライセンス全文は [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) およびアプリ内「設定 ＞ ライセンス」に収録しています．

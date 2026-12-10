@@ -53,6 +53,7 @@ struct SettingsPageView: View {
     case .export: export
     case .updates: UpdateSettingsSection()
     case .shortcuts: MediaShortcutSettingsSection()
+    case .licenses: LicenseSettingsSection()
     }
   }
 
