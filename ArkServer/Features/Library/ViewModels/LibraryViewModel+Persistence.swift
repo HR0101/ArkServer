@@ -21,7 +21,7 @@ extension LibraryViewModel {
         saveGeneration += 1
         let generation = saveGeneration
         let container = DataContainer(videos: videos, albums: albums, duplicateCheckStates: duplicateCheckStates, schemaVersion: Self.librarySchemaVersion)
-        let url = dataFileURL
+        let store = libraryStore
         let written = writtenGeneration
 
         pendingSaveTask?.cancel()
@@ -32,7 +32,7 @@ extension LibraryViewModel {
                 // このライブラリで、より新しい世代が既に書かれていたら、この古いスナップショットは破棄する
                 guard generation > written.value else { return }
                 written.value = generation
-                let failure = LibraryViewModel.writeContainer(container, to: url)
+                let failure = store.save(container)
                 Task { @MainActor in self?.recordSaveResult(failure) }
             }
         }
@@ -72,29 +72,25 @@ extension LibraryViewModel {
         saveGeneration += 1
         let generation = saveGeneration
         let container = DataContainer(videos: videos, albums: albums, duplicateCheckStates: duplicateCheckStates, schemaVersion: Self.librarySchemaVersion)
-        let url = dataFileURL
+        let store = libraryStore
         let written = writtenGeneration
         // 同期実行: キューに残っている古い書き込みを先に流し切ったうえで、
         // 最新世代として書き込み、以降に紛れ込む古い世代の上書きを世代番号で防ぐ。
         LibraryViewModel.saveQueue.sync {
             guard generation > written.value else { return }
             written.value = generation
-            _ = LibraryViewModel.writeContainer(container, to: url)
+            _ = store.save(container)
         }
     }
     var backupFileURL: URL { appRootURL.appendingPathComponent("library.backup.json") }
 
     func startLoadingData() {
         guard isReadyForOperations, libraryLoadTask == nil else { return }
-        let dataFileURL = self.dataFileURL
-        let appRootURL = self.appRootURL
+        let store = libraryStore
 
         libraryLoadTask = Task { [weak self] in
             let result = await Task.detached(priority: .utility) {
-                Self.loadLibrary(
-                    dataFileURL: dataFileURL,
-                    appRootURL: appRootURL
-                )
+                store.load()
             }.value
             guard let self, !Task.isCancelled else { return }
             self.applyLibraryLoadResult(result)
