@@ -132,6 +132,14 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/ArkServerDerivedData" \
             -parallel-testing-enabled NO \
             CODE_SIGNING_ALLOWED=NO
+      # テストが使った Debug のビルド成果物は，以降の工程で使わない。残しておくと，
+      # 後ろの universal ビルドと DMG の作成でランナーのディスクが足りなくなる(No space left on device)。
+      - name: Free disk space used by tests
+        if: always()
+        run: |
+          echo "--- 掃除の前"; df -h / "$RUNNER_TEMP" | cat
+          rm -rf "$RUNNER_TEMP/ArkServerDerivedData"
+          echo "--- 掃除の後"; df -h / "$RUNNER_TEMP" | cat
       - name: Build universal release
         run: >-
           xcodebuild build -project ArkServer.xcodeproj -scheme ArkServer
@@ -140,6 +148,14 @@ jobs:
           ARCHS='arm64 x86_64' ONLY_ACTIVE_ARCH=NO
           MARKETING_VERSION="$APP_VERSION" CURRENT_PROJECT_VERSION="$APP_BUILD"
           CODE_SIGNING_ALLOWED=NO
+      # DMG に入れるのは ArkServer.app だけ。中間生成物は，パッケージの前に消してディスクを空ける。
+      - name: Free disk space before packaging
+        run: |
+          REL="$RUNNER_TEMP/ArkServerRelease"
+          echo "--- 掃除の前"; df -h / "$RUNNER_TEMP" | cat
+          rm -rf "$REL/Build/Intermediates.noindex" "$REL/ModuleCache.noindex" "$REL/SourcePackages" "$REL/Index.noindex" "$REL/Logs"
+          echo "--- 掃除の後"; df -h / "$RUNNER_TEMP" | cat
+          du -sh "$REL/Build/Products/Release/ArkServer.app"
       - name: Import Developer ID certificate
         if: env.SIGNING_ENABLED == 'true'
         env:
