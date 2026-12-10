@@ -27,10 +27,10 @@ struct VariantSwitchPlayerView: View {
 
     /// 差分を直接選ぶキー。数字はシークバーの割合ジャンプ（他のプレイヤーと同じ）に使うので、
     /// キーボード上段を左から順に 1本目〜9本目へ割り当てる（本数の上限も 9 本）。
-    private static let directSelectKeys = ["q", "w", "e", "r", "t", "y", "u", "i", "o"]
-
+    /// 割り当てを変えて，ほかの操作に使われているキーは，直接選択から外れる（ヘルプも同じ判断で出す）。
     private static func directSelectKey(for index: Int) -> String? {
-        directSelectKeys.indices.contains(index) ? directSelectKeys[index].uppercased() : nil
+        let taken = VariantDirectSelect.takenKeys(keysFor: MediaShortcutSettings.keys(for:))
+        return VariantDirectSelect.key(forIndex: index, taken: taken)?.uppercased()
     }
 
     init(
@@ -650,8 +650,9 @@ struct VariantSwitchPlayerView: View {
                 .videoSeekForward5,
                 .videoSeekForward10
             ],
-            extraItems: [
-                ("Q W E R T Y U I O", "1本目〜9本目の差分へ直接切り替え（操作パネルは出しません）"),
+            extraItems: VariantDirectSelect.helpItems(
+                taken: VariantDirectSelect.takenKeys(keysFor: MediaShortcutSettings.keys(for:))
+            ) + [
                 ("0〜9", "0%〜90% の位置へジャンプ"),
                 ("− / +", "切り替え間隔を調整（0.5秒以下は0.1秒刻み）"),
                 ("P", "操作パネルを出しっぱなしにする／自動で隠す"),
@@ -736,7 +737,10 @@ struct VariantSwitchPlayerView: View {
         } else if MediaShortcutSettings.matches(.videoSeekForward10, press: press) {
             revealsChrome = false
             viewModel.seek(by: 10)
-        } else if let index = Self.directSelectKeys.firstIndex(of: pressedLetter(press)) {
+        } else if let index = VariantDirectSelect.index(
+            forKey: pressedLetter(press),
+            taken: VariantDirectSelect.takenKeys(keysFor: MediaShortcutSettings.keys(for:))
+        ) {
             revealsChrome = false
             viewModel.showVariant(at: index)
         } else {
