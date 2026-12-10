@@ -18,7 +18,8 @@ let package = Package(
     .target(name: "VoiceSeparationSoundAnalysis", dependencies: ["VoiceSeparation"]),
     .testTarget(
       name: "VoiceSeparationTests",
-      dependencies: ["VoiceSeparation", "VoiceSeparationSoundAnalysis"]
+      dependencies: ["VoiceSeparation", "VoiceSeparationSoundAnalysis"],
+      resources: [.copy("Resources")]
     ),
   ]
 )

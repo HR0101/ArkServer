@@ -44,11 +44,26 @@ nonisolated struct ClipPoolBuilder: Sendable {
   /// 動画の読み込み(復号)は、標本数に関わらず全フレームぶん行うので、細かくしても重さはあまり増えない。
   var analysisFramesPerSecond = 12.0
   /// 同時に解析する動画の数。
-  var maxConcurrentAnalyses = 3
+  var maxConcurrentAnalyses = ClipPoolBuilder.defaultMaxConcurrentAnalyses
   /// 解析する動画の最大本数。これを超えたらシードで無作為に選ぶ。
   var maxVideos = 40
   /// キャッシュの保存先。nil ならキャッシュしない。
   var cacheDirectory: URL?
+
+  /// 実行環境に応じた既定の同時解析数。
+  /// 仮想環境や CI では複数の H.264 デコーダを同時に開くと停滞しやすいため 1 本ずつ処理する。
+  static var defaultMaxConcurrentAnalyses: Int {
+    if ProcessInfo.processInfo.environment["CI"] != nil {
+      return 1
+    }
+    var isVirtualMachine: Int32 = 0
+    var size = MemoryLayout<Int32>.size
+    if sysctlbyname("kern.hv_vmm_present", &isVirtualMachine, &size, nil, 0) == 0,
+       isVirtualMachine == 1 {
+      return 1
+    }
+    return min(3, max(1, ProcessInfo.processInfo.activeProcessorCount / 2))
+  }
 
   private static let cacheVersion = 2
 
