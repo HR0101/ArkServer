@@ -93,6 +93,11 @@ HTTP サーバー（Swifter 版・Hummingbird 版のどちらも）は，1 リ�
 
 置き場所は，環境変数 `ARKSERVER_LOG_DIR` で変えられます．`ARKSERVER_DATA_PARENT` を使っているとき（テストや確認用の隔離環境）は，その下の `Logs/` に置き，実際のログを汚しません．
 
+### 診断バンドルと死活監視
+
+- **診断バンドル**: メニュー「サーバー」→「診断バンドルを書き出す…」で ZIP を作ります．不具合の報告に添付するためのものです．中身は `report.txt`（アプリ・環境・ライブラリの件数・ストレージの使用量），`access.log`（直近 2,000 行），`update.log`（直近 500 行）だけです．IP の最後の 1 つ（IPv6 は全体），ホームのパス，`pin=` の値は伏せます．動画やアルバムの名前，PIN，接続先の URL は含めません．実装は `Features/Diagnostics/` と `MediaServerKit` の `Diagnostics.swift` です．
+- **`GET /healthz`**: 監視ツール向けです．PIN なしでは `{"status":"ok"}`（`ok` / `degraded` / `error`）だけを返し，有効な PIN（認証オフなら無条件）があれば，稼働時間・ライブラリの状態・ディスクの空きも返します．ライブラリを使えない（`error`）ときだけ 503 です．
+
 ## ソース構成
 
 macOS アプリは機能単位の MVVM 構成に加え，ドメイン固有の再利用ロジックを `Packages/` へ切り出しています．プロジェクトは Xcode の `PBXFileSystemSynchronizedRootGroup` を使用しているため，`ArkServer/` や `ArkServerTests/` 配下へ新規ファイルを追加した際に `project.pbxproj` の手動編集は通常不要です．

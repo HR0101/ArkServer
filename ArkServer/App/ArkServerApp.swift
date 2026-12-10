@@ -46,6 +46,7 @@ struct AppMenuContext {
     let showPreferences: () -> Void
     let showStorageManager: () -> Void
     let showAccessLog: () -> Void
+    let exportDiagnostics: () -> Void
     let showHome: () -> Void
     let showAllVideos: () -> Void
     let showAllPhotos: () -> Void
@@ -173,6 +174,11 @@ struct AppMenuCommands: Commands {
 
             Button("アクセスログ…") {
                 context?.showAccessLog()
+            }
+            .disabled(context == nil)
+
+            Button("診断バンドルを書き出す…") {
+                context?.exportDiagnostics()
             }
             .disabled(context == nil)
         }
