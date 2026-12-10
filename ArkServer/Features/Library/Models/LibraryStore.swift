@@ -15,6 +15,34 @@ nonisolated protocol LibraryStore: Sendable {
   func save(_ container: DataContainer) -> LibrarySaveFailure?
 }
 
+/// どの保存方式を使うか（#120）．既定は JSON．
+///
+/// 設定 `libraryStore` を `sqlite` にするか，起動引数 `-libraryStore sqlite` を付けたときだけ SQLite 版になる．
+/// 書き間違いや未設定は JSON のまま（意図せず別の形式で始まらないように）．
+/// 段階 2 では，`library.json` から `library.sqlite` への移行は無い．
+nonisolated enum LibraryStoreKind: String, Sendable {
+  case json
+  case sqlite
+
+  static let defaultsKey = "libraryStore"
+
+  static func resolve(defaults: UserDefaults = .standard) -> LibraryStoreKind {
+    defaults.string(forKey: defaultsKey) == LibraryStoreKind.sqlite.rawValue ? .sqlite : .json
+  }
+
+  func makeStore(dataFileURL: URL, appRootURL: URL) -> any LibraryStore {
+    switch self {
+    case .json:
+      return JSONLibraryStore(dataFileURL: dataFileURL, appRootURL: appRootURL)
+    case .sqlite:
+      return SQLiteLibraryStore(
+        databaseURL: appRootURL.appendingPathComponent(SQLiteLibraryStore.databaseFileName),
+        legacyJSONURL: dataFileURL
+      )
+    }
+  }
+}
+
 /// 今の保存方式．`library.json` へ読み書きする（バックアップの世代管理や，破損時の退避も，ここに含まれる）．
 nonisolated struct JSONLibraryStore: LibraryStore {
   let dataFileURL: URL

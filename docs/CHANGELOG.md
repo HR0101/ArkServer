@@ -29,6 +29,7 @@
 - **HTTP サーバーの既定を Hummingbird 2 に変更**（#119 の段階 4 の前半）: これまで設定で選べた Hummingbird 2 版を既定にしました．Swifter 版は残してあり，`defaults write hr.AllServerForMac serverEngine swifter` で戻せます．Swifter の削除は，しばらく使って問題が無いことを確かめてからにします．詳しくは [development.md](development.md#http-サーバーの実装hummingbird-と-swifter)
 - **外部の字幕ファイル（SRT / WebVTT）の表示**: 動画の隣の `動画名.srt` / `.vtt`（`.ja.srt` などの言語つきも）を自動で読み，再生画面の下寄りに重ねて出します。再生設定メニューから手でも選べ，選択は動画ごとに覚えます。パーサーは `MediaServerKit` の `SubtitleParser` で，SRT / WebVTT・文字コードの判別・上限（5 MB / 2 万件）・WebVTT への変換を持ちます（#123）。ブラウザ UI へは `GET /video/:id/subtitle`（WebVTT）で配信し，再生画面が `<track>` として付けます。
 - **ライブラリの読み込みと保存を `LibraryStore` に分離**（#120 の段階 1）: `LibraryViewModel` は，保存先がファイルかデータベースかを知らずに，`LibraryStore` の窓口だけを使います．今は `JSONLibraryStore`（`library.json`）だけで，**動作とデータ形式は変わりません**．将来 SQLite などを足すときは，窓口を実装するだけで差し替えられ，テストでは，ディスクに触れない実装に差し替えられます．
+- **SQLite 版のライブラリ保存先を追加（まだ既定ではない）**（#120 の段階 2）: GRDB（SQLite，WAL モード）に保存する `SQLiteLibraryStore` を追加しました．既定は従来どおり `library.json` で，設定 `libraryStore` を `sqlite`（または起動引数 `-libraryStore sqlite`）にしたときだけ使います．保存は 1 つのトランザクションで，変わった行だけを書き換えます．**`library.json` からの移行とバックアップの世代管理は，まだありません**（段階 3）．そのため `library.json` があって `library.sqlite` が無いときは，空で始めずに読み込みを失敗にして，何も書き込みません．
 
 ### 2026-12-10 サーバーセキュリティ強化
 
