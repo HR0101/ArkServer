@@ -2,17 +2,15 @@ import Foundation
 
 /// 声を取り除いた残りを、音楽と効果音に分ける。
 ///
-/// 音楽は、一定の時間のあいだ同じような強さで鳴り続ける（和音・伴奏・環境の連続音）。
-/// 効果音は、短く突発的に鳴る（衝撃・動作の音）。そこで、周波数の帯ごとに、前後 `musicStationarySeconds` 秒の
-/// 強さの中央値を「鳴り続けている分」とみなし、全体のうちその分を音楽、はみ出した分を効果音とする。
-/// ただし、音楽が鳴っているとは限らないので、外から与える「音楽の度合い」が低い区間は、すべて効果音にする。
-///
-/// これは、音楽と効果音を**スペクトルで見分けている**のではなく、「鳴り続けるか、突発的か」で分けているだけ。
-/// 長く鳴り続ける効果音は音楽に、音楽のドラムのような短い音は効果音に入ることがある。
+/// 音楽は、一定の時間のあいだ持続して鳴る調和成分（和音・伴奏・環境の連続音）。
+/// 効果音は、短く突発的かつ広帯域に鳴る打撃・環境遷移音。そこで、周波数帯ごとの振幅スペクトログラムに対して
+/// 2D HPSS（時間方向メディアンで持続調和音 $H$、周波数方向メディアンで突発打撃音 $P$）を適用し、
+/// Wiener ソフトマスク $H^2 / (H^2 + P^2 + \epsilon)$ で音楽と効果音に分ける。
+/// さらに外から与える「音楽の度合い」「効果音の度合い」のゲートを掛け合わせる。
 struct MusicEffectsSplitter {
   let configuration: VoiceSeparationConfiguration
 
-  /// 帯に束ねるビンの数。ビンごとの細かいばらつきに、中央値が左右されないようにする。
+  /// 帯に束ねるビンの数。ビンごとの細かいばらつきを抑えつつ、和音と効果音の帯域構造を保つ。
   private static let bandWidth = 4
 
   func split(
@@ -33,35 +31,29 @@ struct MusicEffectsSplitter {
     let bands = (bins + width - 1) / width
     var level = [Float](repeating: 0, count: frames * bands)
     for frame in 0..<frames {
+      let frameBase = frame * bins
+      let bandBase = frame * bands
       for band in 0..<bands {
         let first = band * width
         let last = min(bins, first + width)
         var sum: Float = 0
-        for bin in first..<last { sum += magnitude[frame * bins + bin] }
-        level[frame * bands + band] = sum / Float(last - first)
+        for bin in first..<last { sum += magnitude[frameBase + bin] }
+        level[bandBase + band] = sum / Float(last - first)
       }
     }
 
-    // 2. 帯ごとに、前後の中央値（鳴り続けている分）を求め、全体に占める割合を出す。
-    let halfWindow = max(2, Int((configuration.musicStationarySeconds * background.sampleRate / Double(configuration.hopSize)).rounded()))
-    var share = [Float](repeating: 0, count: frames * bands)
-    var window: [Float] = []
-    window.reserveCapacity(halfWindow + 1)
-    for band in 0..<bands {
-      for frame in 0..<frames {
-        window.removeAll(keepingCapacity: true)
-        var other = max(0, frame - halfWindow)
-        let end = min(frames - 1, frame + halfWindow)
-        while other <= end {
-          window.append(level[other * bands + band])
-          other += 2
-        }
-        window.sort()
-        let stationary = window[window.count / 2]
-        let current = level[frame * bands + band]
-        share[frame * bands + band] = current > 1e-9 ? min(1, stationary / current) : 0
-      }
-    }
+    // 2. 2D HPSS により、各帯の「持続的な音楽成分（Harmonic）」の割合を求める。
+    let timeHalfWindow = max(2, Int((configuration.musicStationarySeconds * background.sampleRate / Double(configuration.hopSize)).rounded()))
+    let freqHalfWindow = max(3, min(12, bands / 16))
+    let share = HPSS.harmonicMask(
+      magnitude: level,
+      frames: frames,
+      bins: bands,
+      timeHalfWindow: timeHalfWindow,
+      freqHalfWindow: freqHalfWindow,
+      timeStride: 2,
+      power: 2.0
+    )
 
     // 3. 音楽の度合いで、区間ごとに音楽を認めるかを決める（低ければ、すべて効果音）。
     let low = configuration.musicGateLow
@@ -74,7 +66,7 @@ struct MusicEffectsSplitter {
     }
 
     // 効果音の度合いが分かるときは、効果音が起きている区間の突発的な成分だけを効果音とし、それ以外は音楽とする
-    // （効果音が起きていない所で、音楽のドラムなどを効果音と誤らない）。分からないときは、鳴り続けている成分だけを音楽とする。
+    // （効果音が起きていない所で、音楽のドラムなどを効果音と誤らない）。分からないときは、調和音成分だけを音楽とする。
     //   音楽の割合 = 音楽の区間の度合い ×（1 − 突発成分の割合 × 効果音の区間の度合い）
     var gains = [Float](repeating: 0, count: frames * bins)
     if let effectsActivity, !effectsActivity.values.isEmpty {
@@ -84,15 +76,19 @@ struct MusicEffectsSplitter {
         let time = stft.centerTime(ofFrame: frame, sampleRate: background.sampleRate)
         let x = min(max(((effectsActivity.value(at: time) ?? 0) - effectsLow) / (effectsHigh - effectsLow), 0), 1)
         let effectsGate = x * x * (3 - 2 * x)
+        let frameBase = frame * bins
+        let bandBase = frame * bands
         for bin in 0..<bins {
-          let transient = 1 - share[frame * bands + bin / width]
-          gains[frame * bins + bin] = gate[frame] * (1 - transient * effectsGate)
+          let transient = 1 - share[bandBase + bin / width]
+          gains[frameBase + bin] = gate[frame] * (1 - transient * effectsGate)
         }
       }
     } else {
       for frame in 0..<frames where gate[frame] > 0 {
+        let frameBase = frame * bins
+        let bandBase = frame * bands
         for bin in 0..<bins {
-          gains[frame * bins + bin] = share[frame * bands + bin / width] * gate[frame]
+          gains[frameBase + bin] = share[bandBase + bin / width] * gate[frame]
         }
       }
     }
@@ -100,17 +96,14 @@ struct MusicEffectsSplitter {
     // 4. 全チャンネルに同じ割合を当てる。音楽 + 効果音 = 入力。
     var musicChannels: [[Float]] = []
     var effectsChannels: [[Float]] = []
-    for samples in background.channels {
-      var spectrogram = background.channels.count == 1 ? decision : stft.analyze(samples)
-      for position in 0..<spectrogram.real.count {
-        spectrogram.real[position] *= gains[position]
-        spectrogram.imag[position] *= gains[position]
-      }
+    for (channelIndex, samples) in background.channels.enumerated() {
+      var spectrogram = (channelIndex == 0 && background.channels.count == 1)
+        ? decision
+        : stft.analyze(samples)
+      spectrogram.applyGains(gains)
       let music = stft.synthesize(spectrogram, length: frameCount)
       musicChannels.append(music)
-      var effects = [Float](repeating: 0, count: frameCount)
-      for position in 0..<frameCount { effects[position] = samples[position] - music[position] }
-      effectsChannels.append(effects)
+      effectsChannels.append(AudioSignal.subtract(samples, music))
     }
     return (
       AudioSignal(sampleRate: background.sampleRate, channels: musicChannels),
