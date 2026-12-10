@@ -8,7 +8,7 @@ iPhone アプリやブラウザ UI が使っている HTTP API の一覧です�
 
 - [認証ポリシー](#認証ポリシー)
 - [HTTP API 一覧](#http-api-一覧)
-  - [Web UI・ログイン（PIN 不要）](#web-uiログインpin-不要)
+  - [Web UI・ログイン・死活監視（PIN 不要）](#web-uiログイン死活監視pin-不要)
   - [ライブラリ閲覧・メディア配信](#ライブラリ閲覧メディア配信)
   - [ライブラリ操作・削除](#ライブラリ操作削除)
   - [視聴状態同期](#視聴状態同期)
@@ -18,12 +18,13 @@ iPhone アプリやブラウザ UI が使っている HTTP API の一覧です�
 
 ## 認証ポリシー
 
-PIN 認証が有効なときは，**次の 4 ルートを除く全エンドポイント**で認可（`X-Auth-PIN` ヘッダまたは `pin` Cookie）が必要です：
+PIN 認証が有効なときは，**次の 5 ルートを除く全エンドポイント**で認可（`X-Auth-PIN` ヘッダまたは `pin` Cookie）が必要です：
 
 - `GET /`（ブラウザ用 Web UI のログイン画面／本体）
 - `GET /manifest.webmanifest`
 - `GET /pwa-icon.png`
 - `POST /login`（フォーム送信された `X-Auth-PIN` を検証し，認証 Cookie を発行するルート）
+- `GET /healthz`（死活監視用．PIN なしでは状態の 1 値だけを返す．詳細は後述）
 
 > `GET /thumbnail/:id` と `GET /video/:id` も **PIN 認証の対象** です（免除されません）．ヘッダを付けられない `<img>` / `<video>` タグ向けに限り，`?pin=` クエリでの PIN 指定を追加で許可しています．
 
@@ -31,7 +32,7 @@ PIN 認証が有効なときは，**次の 4 ルートを除く全エンドポ�
 
 ## HTTP API 一覧
 
-### Web UI・ログイン（PIN 不要）
+### Web UI・ログイン・死活監視（PIN 不要）
 
 | メソッド | パス | 説明 |
 |---|---|---|
@@ -39,6 +40,7 @@ PIN 認証が有効なときは，**次の 4 ルートを除く全エンドポ�
 | GET | `/manifest.webmanifest` | PWA マニフェスト（JSON） |
 | GET | `/pwa-icon.png` | PWA アプリアイコン（PNG） |
 | POST | `/login` | Web UI ログイン．`X-Auth-PIN` ヘッダを検証し，正しければ `HttpOnly; SameSite=Strict` の Cookie（`pin`）を発行 |
+| GET | `/healthz` | 死活監視．PIN なしは `{"status":"ok"}`（`ok` / `degraded` / `error`）だけ．有効な PIN（認証オフなら無条件）があれば，`uptime`，`library`（`ready` / `readOnly` / `failed`），`freeDiskBytes`，`lowDisk` も返す．ライブラリを使えない（`error`）ときだけ **503**，ほかは 200 |
 
 ### ライブラリ閲覧・メディア配信
 
