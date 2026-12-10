@@ -470,8 +470,9 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
     /// スケジュール解除（LaunchAgent削除 + pmset起床解除）
     func removeSchedule() {
         removeLaunchAgent()
-        cancelWake()
-        DispatchQueue.main.async { self.scheduleStatusMessage = "スケジュールを解除しました．" }
+        cancelWake { warning in
+            DispatchQueue.main.async { self.scheduleStatusMessage = warning ?? "スケジュールを解除しました．" }
+        }
     }
 
     private func installLaunchAgent() {
@@ -519,12 +520,15 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
 
     /// スリープ中でも起動時刻にMacを起こす（pmset / 管理者権限が必要）。起動2分前に起床させる
     private func scheduleWake() {
-        let cal = Calendar.current
-        let comp = cal.dateComponents([.hour, .minute], from: scheduleStartTime)
-        var total = (comp.hour ?? 9) * 60 + (comp.minute ?? 0) - 2
-        if total < 0 { total += 24 * 60 }
+        let total = wakeMinuteOfDay()
         let timeStr = String(format: "%02d:%02d:00", total / 60, total % 60)
+        // 設定の前後の差で，ArkServer が加えた行を記録する（解除のとき，利用者がほかに設定したものを消さないため）
+        let before = currentRepeatingPowerEvents()
         runAdminShell("/usr/bin/pmset repeat wakeorpoweron MTWRFSU \(timeStr)") { ok in
+            if ok, let before, let after = self.currentRepeatingPowerEvents() {
+                self.ownedWakeEvents = PowerScheduleGuard.ownedEvents(
+                    before: before, after: after, previouslyOwned: self.ownedWakeEvents)
+            }
             DispatchQueue.main.async {
                 if !ok {
                     self.scheduleStatusMessage = "⚠️ 自動起動は登録しましたが，スリープ起床(pmset)の設定がキャンセル/失敗しました．"
@@ -533,8 +537,51 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
         }
     }
 
-    private func cancelWake() {
-        runAdminShell("/usr/bin/pmset repeat cancel") { _ in }
+    /// 起床させる時刻（0 時からの分）．起動の 2 分前。
+    private func wakeMinuteOfDay() -> Int {
+        let comp = Calendar.current.dateComponents([.hour, .minute], from: scheduleStartTime)
+        var total = (comp.hour ?? 9) * 60 + (comp.minute ?? 0) - 2
+        if total < 0 { total += 24 * 60 }
+        return total
+    }
+
+    /// 起床の設定を解除する．`pmset repeat cancel` は繰り返しのイベントをすべて消すので，
+    /// ArkServer が設定したものだけが残っているときに限って実行する．
+    /// - Parameter completion: 解除できたら nil．実行しなかった，または失敗したときは，利用者に見せる警告文．
+    private func cancelWake(completion: @escaping (String?) -> Void) {
+        let total = wakeMinuteOfDay()
+        let hints = PowerScheduleGuard.timeHints(hour: total / 60, minute: total % 60)
+        let owned = ownedWakeEvents
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let current = self.currentRepeatingPowerEvents() else {
+                completion("⚠️ 電源スケジュールを確認できなかったため，スリープ起床の設定は変更していません．")
+                return
+            }
+            switch PowerScheduleGuard.decideCancel(current: current, owned: owned, legacyTimeHints: hints) {
+            case .nothingToCancel:
+                self.ownedWakeEvents = []
+                completion(nil)
+            case .cancelOurs:
+                self.runAdminShell("/usr/bin/pmset repeat cancel") { ok in
+                    if ok { self.ownedWakeEvents = [] }
+                    completion(ok ? nil : "⚠️ スリープ起床(pmset)の解除がキャンセル/失敗しました．")
+                }
+            case .keepForeign(let events):
+                completion("⚠️ ほかの電源スケジュール（\(events.joined(separator: " / "))）が設定されているため，スリープ起床の設定は変更していません．不要な場合は，ターミナルで「sudo pmset repeat cancel」を実行してください．")
+            }
+        }
+    }
+
+    /// ArkServer が `pmset repeat` に加えたと記録している行．
+    private var ownedWakeEvents: [String] {
+        get { UserDefaults.standard.stringArray(forKey: "scheduleOwnedWakeEvents") ?? [] }
+        set { UserDefaults.standard.set(newValue, forKey: "scheduleOwnedWakeEvents") }
+    }
+
+    /// いまの繰り返しの電源イベント（`pmset -g sched`．管理者権限は要らない）．読み取れなければ nil。
+    private func currentRepeatingPowerEvents() -> [String]? {
+        guard let output = runProcessCapturingOutput("/usr/bin/pmset", ["-g", "sched"]) else { return nil }
+        return PowerScheduleGuard.repeatingEvents(fromSchedOutput: output)
     }
 
     /// 管理者権限でシェルコマンドを実行（GUIでパスワード入力を求める）
@@ -550,6 +597,26 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
                 completion(false)
             }
         }
+    }
+
+    /// コマンドを実行して標準出力を返す．起動できない，または異常終了したときは nil。
+    private func runProcessCapturingOutput(_ launchPath: String, _ args: [String]) -> String? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: launchPath)
+        process.arguments = args
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+        } catch {
+            return nil
+        }
+        // 出力を読み切ってから終了を待つ（パイプが満杯になって止まるのを避ける）
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { return nil }
+        return String(decoding: data, as: UTF8.self)
     }
 
     @discardableResult
