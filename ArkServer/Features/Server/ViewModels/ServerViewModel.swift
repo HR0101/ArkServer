@@ -11,13 +11,20 @@ import MediaServerKit
 class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
     let server = AccessLoggingHttpServer()
 
-    /// 使う HTTP サーバーの実装．既定は Swifter．
-    /// 実験的に，設定 `serverEngine` を `hummingbird` にすると Hummingbird 2 版を使う（#119 の移行中．
-    /// 段階 3 で全ルートの移植が終わるまでは，一部のルートしか無い）．
+    /// 使う HTTP サーバーの実装．既定は Hummingbird 2（#119）．
+    /// Swifter 版は，問題が出たときに戻れるよう残してある．設定 `serverEngine` を `swifter` にすると，
+    /// 次のサーバー起動から Swifter 版を使う（`defaults write <バンドル ID> serverEngine swifter`，
+    /// または起動引数 `-serverEngine swifter`）．`docs/development.md` を参照．
     enum ServerEngineKind { case swifter, hummingbird }
     static let serverEngineDefaultsKey = "serverEngine"
     static var configuredServerEngine: ServerEngineKind {
-        UserDefaults.standard.string(forKey: serverEngineDefaultsKey) == "hummingbird" ? .hummingbird : .swifter
+        engine(forSetting: UserDefaults.standard.string(forKey: serverEngineDefaultsKey))
+    }
+
+    /// 設定値から使うエンジンを決める．`swifter` と書いたときだけ Swifter で，未設定・`hummingbird`・
+    /// 読めない値はすべて Hummingbird（書き間違いで，意図せず古い版へ戻らないように）．
+    nonisolated static func engine(forSetting value: String?) -> ServerEngineKind {
+        value?.trimmingCharacters(in: .whitespaces).lowercased() == "swifter" ? .swifter : .hummingbird
     }
     let hummingbirdEngine = HummingbirdServerEngine()
     private var netService: NetService?
@@ -859,5 +866,7 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
     func netService(_ sender: NetService, didNotResolve errorDict: [String : NSNumber]) {
         self.statusMessage = "❌ Bonjour publish failed."
         self.server.stop()
+        let engine = hummingbirdEngine
+        Task { await engine.stop() }
     }
 }
