@@ -209,7 +209,10 @@ struct AppMenuCommands: Commands {
 /// チェーンの終点であるアプリのデリゲートで受ければ、フォーカスに一切触らずに済む。
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
-        guard NSClassFromString("XCTestCase") == nil, AppUpdater.shared.automaticallyChecks else { return }
+        guard NSClassFromString("XCTestCase") == nil else { return }
+        // 前回の更新の失敗を知らせている間は，自動の更新確認でその表示を上書きしない．
+        let showedFailure = AppUpdater.shared.performStartupMaintenance()
+        guard !showedFailure, AppUpdater.shared.automaticallyChecks else { return }
         AppUpdater.shared.check(manual: false)
     }
 

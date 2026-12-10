@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import Combine
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -61,6 +62,8 @@ struct AppRelease: Decodable, Equatable {
     struct Asset: Decodable, Equatable {
         let name: String
         let browser_download_url: URL
+        /// GitHub がアップロード時に計算して API で返す `sha256:<64桁の16進>`。古いリリースには無い。
+        var digest: String? = nil
     }
     let tag_name: String
     let html_url: URL
@@ -71,6 +74,15 @@ struct AppRelease: Decodable, Equatable {
 
     var downloadURL: URL? {
         assets.first { $0.name == "ArkServer.dmg" && Self.trustedURL($0.browser_download_url, download: true) }?.browser_download_url
+    }
+    /// 配布物（`ArkServer.dmg`）の公開済み SHA-256（小文字16進 64 桁）。形式が正しくなければ nil。
+    /// ダウンロード元（github.com のリリース配布）とは別の経路（API 応答）で得た値と突き合わせるために使う。
+    var downloadDigest: String? {
+        guard let asset = assets.first(where: { $0.name == "ArkServer.dmg" && Self.trustedURL($0.browser_download_url, download: true) }),
+              let raw = asset.digest?.lowercased(), raw.hasPrefix("sha256:") else { return nil }
+        let hex = String(raw.dropFirst("sha256:".count))
+        guard hex.count == 64, hex.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }
+        return hex
     }
     static func trustedURL(_ url: URL, download: Bool = false) -> Bool {
         url.scheme == "https" && url.host == "github.com" && url.user == nil && url.password == nil
@@ -331,6 +343,8 @@ enum AppUpdateError: LocalizedError, Equatable {
     case bundleIdentifierMismatch(expected: String, actual: String?)
     case signatureVerificationFailed(String)
     case relaunchFailed(String)
+    case digestMismatch
+    case busyWithWork(String)
 
     var errorDescription: String? {
         switch self {
@@ -355,14 +369,31 @@ enum AppUpdateError: LocalizedError, Equatable {
         case .bundleIdentifierMismatch(let expected, let actual):
             return "アプリケーションの識別子が一致しません（期待値: \(expected), 実際: \(actual ?? "不明")）。"
         case .signatureVerificationFailed(let detail):
-            return "ダウンロードしたアプリケーションの署名検証に失敗しました（\(detail)）。"
+            return "ダウンロードしたアプリケーションの署名検証に失敗しました（\(detail)）。署名者（Team ID）または識別子が，このアプリと一致しない可能性があります。"
         case .relaunchFailed(let detail):
             return "更新後の再起動処理を開始できませんでした（\(detail)）。"
+        case .digestMismatch:
+            return "ダウンロードしたファイルが，公開されている SHA-256 と一致しませんでした。ファイルが破損または改ざんされている可能性があるため，更新を中止しました。"
+        case .busyWithWork(let work):
+            return "「\(work)」の実行中はアップデートできません。完了してからもう一度お試しください。"
         }
     }
 }
 
 enum AppUpdateInstaller {
+    /// 更新の配布物を署名してよい開発者チーム．アプリの Developer ID 署名（`DEVELOPMENT_TEAM`）と同じ値．
+    nonisolated static let trustedTeamIdentifier = "FDKP7YY7G8"
+
+    /// 置換スクリプトのログと，失敗の目印を置く場所．
+    nonisolated static var defaultLogDirectory: URL {
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/ArkServer", isDirectory: true)
+    }
+    nonisolated static let updateLogName = "update.log"
+    nonisolated static let failureMarkerName = "update-failed.txt"
+
+    /// コマンドの実行（テストで差し替えて，実行順を確かめられるようにする）。
+    typealias CommandRunner = @Sendable (_ executablePath: String, _ arguments: [String]) throws -> CommandOutput
+
     struct CommandOutput: Sendable {
         let status: Int32
         let stdout: String
@@ -389,6 +420,46 @@ enum AppUpdateInstaller {
         )
     }
 
+    /// 署名の要件（Developer ID で，指定のチームが署名し，識別子が一致する）．不正な文字を含む場合は nil。
+    ///
+    /// 「署名が有効」というだけでは，誰かが別に署名した別のアプリでも通ってしまう．
+    /// そこで署名者（Team ID）と識別子まで固定する．
+    nonisolated static func signingRequirement(teamIdentifier: String, bundleIdentifier: String?) -> String? {
+        func isSafe(_ text: String, allowing extra: Set<Character>) -> Bool {
+            !text.isEmpty && text.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || extra.contains($0)) }
+        }
+        guard isSafe(teamIdentifier, allowing: []) else { return nil }
+        var clauses: [String] = []
+        if let bundleIdentifier {
+            guard isSafe(bundleIdentifier, allowing: [".", "-"]) else { return nil }
+            clauses.append("identifier \"\(bundleIdentifier)\"")
+        }
+        clauses += [
+            "anchor apple generic",
+            "certificate 1[field.1.2.840.113635.100.6.2.6] exists",   // Developer ID 認証局
+            "certificate leaf[field.1.2.840.113635.100.6.1.13] exists", // Developer ID Application 証明書
+            "certificate leaf[subject.OU] = \"\(teamIdentifier)\"",
+        ]
+        return clauses.joined(separator: " and ")
+    }
+
+    /// ファイルの SHA-256（小文字16進）．大きなファイルでも，メモリに全部載せずに塊ごとに計算する。
+    nonisolated static func sha256Hex(of fileURL: URL) throws -> String {
+        let handle = try FileHandle(forReadingFrom: fileURL)
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty {
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// 公開されている SHA-256 と突き合わせる．公開値が無い（nil）ときは，この検証だけを行わない（署名の検証は別に行う）。
+    nonisolated static func verifyDigest(of fileURL: URL, expected: String?) throws {
+        guard let expected else { return }
+        guard try sha256Hex(of: fileURL) == expected else { throw AppUpdateError.digestMismatch }
+    }
+
     nonisolated static func canWrite(to targetBundleURL: URL) -> Bool {
         let fm = FileManager.default
         guard targetBundleURL.pathExtension == "app",
@@ -412,11 +483,17 @@ enum AppUpdateInstaller {
     }
 
     /// DMGをマウントして中の `.app` を検証し、対象アプリと同じ親ディレクトリ内に一時配置して返す。
+    ///
+    /// 検証の順序: 識別子 → **署名（チームと識別子の固定）** → すべて通ってから検疫属性を外す。
+    /// 署名を確かめる前に検疫属性を外すと，未検証のアプリから Gatekeeper の守りだけを先に取り除くことになる。
+    /// - Parameter trustedTeamIdentifier: 署名してよいチーム．nil なら，署名の有効性だけを確かめる（テスト用）。
     nonisolated static func stageUpdate(
         fromDMG dmgURL: URL,
         targetBundleURL: URL,
         expectedBundleIdentifier: String?,
-        verifySignature: Bool = true
+        verifySignature: Bool = true,
+        trustedTeamIdentifier: String? = AppUpdateInstaller.trustedTeamIdentifier,
+        runner: CommandRunner = { try AppUpdateInstaller.runCommand($0, $1) }
     ) throws -> URL {
         try validateWritableTarget(targetBundleURL)
         let fm = FileManager.default
@@ -427,7 +504,7 @@ enum AppUpdateInstaller {
         let mountPoint = workDir.appendingPathComponent("mnt", isDirectory: true)
         try fm.createDirectory(at: mountPoint, withIntermediateDirectories: true)
 
-        let attach = try runCommand(
+        let attach = try runner(
             "/usr/bin/hdiutil",
             ["attach", "-nobrowse", "-readonly", "-noverify", "-noautoopen", "-mountpoint", mountPoint.path, dmgURL.path]
         )
@@ -436,7 +513,7 @@ enum AppUpdateInstaller {
             throw AppUpdateError.mountFailed(detail.isEmpty ? "exit \(attach.status)" : detail)
         }
         defer {
-            _ = try? runCommand("/usr/bin/hdiutil", ["detach", mountPoint.path, "-force"])
+            _ = try? runner("/usr/bin/hdiutil", ["detach", mountPoint.path, "-force"])
         }
 
         guard let appInDMG = try findAppBundle(in: mountPoint, preferredName: targetBundleURL.lastPathComponent) else {
@@ -444,13 +521,11 @@ enum AppUpdateInstaller {
         }
 
         let extractedAppURL = workDir.appendingPathComponent(targetBundleURL.lastPathComponent, isDirectory: true)
-        let copyFromDMG = try runCommand("/usr/bin/ditto", [appInDMG.path, extractedAppURL.path])
+        let copyFromDMG = try runner("/usr/bin/ditto", [appInDMG.path, extractedAppURL.path])
         guard copyFromDMG.status == 0 else {
             let detail = copyFromDMG.stderr.isEmpty ? "exit \(copyFromDMG.status)" : copyFromDMG.stderr
             throw AppUpdateError.copyFailed(detail)
         }
-
-        _ = try? runCommand("/usr/bin/xattr", ["-dr", "com.apple.quarantine", extractedAppURL.path])
 
         let infoPlistURL = extractedAppURL.appendingPathComponent("Contents/Info.plist")
         guard let plistData = try? Data(contentsOf: infoPlistURL),
@@ -469,23 +544,37 @@ enum AppUpdateInstaller {
             throw AppUpdateError.bundleIdentifierMismatch(expected: expected, actual: actualBundleID)
         }
 
-        if verifySignature {
-            let verify = try runCommand("/usr/bin/codesign", ["--verify", "--deep", "--strict", extractedAppURL.path])
-            guard verify.status == 0 else {
-                let detail = verify.stderr.isEmpty ? verify.stdout : verify.stderr
-                throw AppUpdateError.signatureVerificationFailed(detail.isEmpty ? "exit \(verify.status)" : detail)
-            }
-        }
-
         let parentDir = targetBundleURL.deletingLastPathComponent()
         let baseName = targetBundleURL.deletingPathExtension().lastPathComponent
         let stagedInParentURL = parentDir.appendingPathComponent(".\(baseName)-update-\(UUID().uuidString).app", isDirectory: true)
-        let stageCopy = try runCommand("/usr/bin/ditto", [extractedAppURL.path, stagedInParentURL.path])
+        let stageCopy = try runner("/usr/bin/ditto", [extractedAppURL.path, stagedInParentURL.path])
         guard stageCopy.status == 0 else {
             try? fm.removeItem(at: stagedInParentURL)
             let detail = stageCopy.stderr.isEmpty ? "exit \(stageCopy.status)" : stageCopy.stderr
             throw AppUpdateError.copyFailed(detail)
         }
+
+        // 実際に入れ替える対象（ステージ済みのコピー）を検証する．通らなければ，何も残さずに中止する。
+        if verifySignature {
+            var arguments = ["--verify", "--deep", "--strict"]
+            if let trustedTeamIdentifier {
+                guard let requirement = signingRequirement(teamIdentifier: trustedTeamIdentifier, bundleIdentifier: expectedBundleIdentifier) else {
+                    try? fm.removeItem(at: stagedInParentURL)
+                    throw AppUpdateError.signatureVerificationFailed("署名の要件を組み立てられませんでした")
+                }
+                arguments.append("-R=\(requirement)")
+            }
+            arguments.append(stagedInParentURL.path)
+            let verify = try runner("/usr/bin/codesign", arguments)
+            guard verify.status == 0 else {
+                try? fm.removeItem(at: stagedInParentURL)
+                let detail = verify.stderr.isEmpty ? verify.stdout : verify.stderr
+                throw AppUpdateError.signatureVerificationFailed(detail.isEmpty ? "exit \(verify.status)" : detail)
+            }
+        }
+
+        // すべての検証に通ってから，検疫属性を外す（外さないと，再起動のたびに Gatekeeper の確認が出る）。
+        _ = try? runner("/usr/bin/xattr", ["-dr", "com.apple.quarantine", stagedInParentURL.path])
 
         return stagedInParentURL
     }
@@ -516,11 +605,17 @@ enum AppUpdateInstaller {
     }
 
     /// 現在のプロセス終了を待ってからアプリバンドルを差し替え、新しいアプリを起動する独立プロセスを開始する。
+    ///
+    /// 経過は `logDirectory/update.log` に追記し，失敗したら理由を `update-failed.txt` に残す．
+    /// 次回の起動時に，アプリがそれを読んで利用者へ知らせる（失敗を黙って終わらせない）。
+    /// - Parameter waitLimitTenths: アプリの終了を待つ上限（0.1 秒単位）．既定は 60 秒。
     nonisolated static func launchReplacementScriptAndRelaunch(
         targetBundleURL: URL,
         stagedBundleURL: URL,
         waitingForPID pid: Int32,
-        reopen: Bool = true
+        reopen: Bool = true,
+        logDirectory: URL = AppUpdateInstaller.defaultLogDirectory,
+        waitLimitTenths: Int = 600
     ) throws {
         let parentDir = targetBundleURL.deletingLastPathComponent()
         let baseName = targetBundleURL.deletingPathExtension().lastPathComponent
@@ -533,27 +628,43 @@ enum AppUpdateInstaller {
         STAGED="$3"
         BACKUP="$4"
         REOPEN="$5"
+        LOGDIR="$6"
+        LIMIT="$7"
+        LOG="$LOGDIR/\(updateLogName)"
+        MARKER="$LOGDIR/\(failureMarkerName)"
+
+        mkdir -p "$LOGDIR" 2>/dev/null
+        if [ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 262144 ]; then : > "$LOG"; fi
+        log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "$LOG" 2>/dev/null; }
+        fail() { log "失敗: $1"; printf '%s\n' "$1" > "$MARKER" 2>/dev/null; }
+
+        rm -f "$MARKER"
+        log "更新を開始します（終了を待つ PID: $PID，対象: $TARGET）"
 
         i=0
         while kill -0 "$PID" 2>/dev/null; do
             i=$((i + 1))
-            if [ "$i" -ge 300 ]; then
+            if [ "$i" -ge "$LIMIT" ]; then
+                fail "アプリが終了しなかったため，アプリの入れ替えを中止しました．"
                 rm -rf "$STAGED"
                 exit 1
             fi
             sleep 0.1
         done
+        log "アプリの終了を確認しました．入れ替えます"
 
         rm -rf "$BACKUP"
-        if mv "$TARGET" "$BACKUP" && mv "$STAGED" "$TARGET"; then
+        if mv "$TARGET" "$BACKUP" 2>>"$LOG" && mv "$STAGED" "$TARGET" 2>>"$LOG"; then
             rm -rf "$BACKUP"
+            log "入れ替えが完了しました"
             if [ "$REOPEN" = "1" ]; then
                 /usr/bin/open "$TARGET"
             fi
             exit 0
         else
+            fail "アプリの入れ替えに失敗しました．"
             if [ ! -e "$TARGET" ] && [ -e "$BACKUP" ]; then
-                mv "$BACKUP" "$TARGET"
+                mv "$BACKUP" "$TARGET" 2>>"$LOG" && log "元のアプリを元の場所へ戻しました"
             fi
             rm -rf "$STAGED"
             if [ "$REOPEN" = "1" ]; then
@@ -573,7 +684,9 @@ enum AppUpdateInstaller {
             targetBundleURL.path,
             stagedBundleURL.path,
             backupURL.path,
-            reopen ? "1" : "0"
+            reopen ? "1" : "0",
+            logDirectory.path,
+            "\(waitLimitTenths)"
         ]
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
@@ -584,6 +697,51 @@ enum AppUpdateInstaller {
             try? FileManager.default.removeItem(at: stagedBundleURL)
             throw AppUpdateError.relaunchFailed(error.localizedDescription)
         }
+    }
+
+    /// 前回の更新が失敗していれば，その理由を返し，目印を消す．無ければ nil。
+    nonisolated static func readAndClearFailureMarker(in logDirectory: URL) -> String? {
+        let markerURL = logDirectory.appendingPathComponent(failureMarkerName)
+        guard let data = try? Data(contentsOf: markerURL) else { return nil }
+        try? FileManager.default.removeItem(at: markerURL)
+        let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? "理由は記録されていません．" : text
+    }
+
+    /// 更新の途中で残った一時ファイルを片付ける．消した件数を返す。
+    ///
+    /// 対象は，アプリの隣の隠しフォルダ（`.ArkServer-update-*.app`，`.ArkServer-backup-*.app`）と，
+    /// 一時フォルダの作業用フォルダ（`ArkServerUpdateStage-*`，`ArkServerDownload-*`）だけ。
+    /// 更新が進行中のものを消さないよう，`minimumAge` 秒より新しいものは残す。
+    @discardableResult
+    nonisolated static func cleanupLeftovers(
+        targetBundleURL: URL,
+        temporaryDirectory: URL = FileManager.default.temporaryDirectory,
+        minimumAge: TimeInterval = 600,
+        now: Date = Date()
+    ) -> Int {
+        let fm = FileManager.default
+        let baseName = targetBundleURL.deletingPathExtension().lastPathComponent
+        let candidates: [(directory: URL, matches: (String) -> Bool)] = [
+            (targetBundleURL.deletingLastPathComponent(), { name in
+                name.hasSuffix(".app")
+                    && (name.hasPrefix(".\(baseName)-update-") || name.hasPrefix(".\(baseName)-backup-"))
+            }),
+            (temporaryDirectory, { name in
+                name.hasPrefix("ArkServerUpdateStage-") || name.hasPrefix("ArkServerDownload-")
+            }),
+        ]
+        var removed = 0
+        for (directory, matches) in candidates {
+            guard let names = try? fm.contentsOfDirectory(atPath: directory.path) else { continue }
+            for name in names where matches(name) {
+                let url = directory.appendingPathComponent(name)
+                let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+                guard now.timeIntervalSince(modified) >= minimumAge else { continue }
+                if (try? fm.removeItem(at: url)) != nil { removed += 1 }
+            }
+        }
+        return removed
     }
 
     private nonisolated static func findAppBundle(in mountPoint: URL, preferredName: String) throws -> URL? {
@@ -649,6 +807,10 @@ final class AppUpdater: ObservableObject {
     private let presentsWindows: Bool
     private let relaunchHandler: RelaunchHandler?
     private let downloadsDirectory: URL?
+    private let trustedTeamIdentifier: String?
+    private let logDirectory: URL
+    /// 更新を始めてはいけない作業（書き出しなど）の実行中なら，その名前を返す。アプリ側が設定する。
+    var activeWorkProvider: (@MainActor () -> String?)?
 
     init(
         defaults: UserDefaults = .standard,
@@ -659,8 +821,12 @@ final class AppUpdater: ObservableObject {
         targetBundleURL: URL = Bundle.main.bundleURL,
         expectedBundleIdentifier: String? = Bundle.main.bundleIdentifier,
         relaunchHandler: RelaunchHandler? = nil,
-        downloadsDirectory: URL? = nil
+        downloadsDirectory: URL? = nil,
+        trustedTeamIdentifier: String? = AppUpdateInstaller.trustedTeamIdentifier,
+        logDirectory: URL = AppUpdateInstaller.defaultLogDirectory
     ) {
+        self.trustedTeamIdentifier = trustedTeamIdentifier
+        self.logDirectory = logDirectory
         self.defaults = defaults
         self.session = session
         self.presentsWindows = presentsWindows
@@ -790,7 +956,7 @@ final class AppUpdater: ObservableObject {
                 progress = nil
                 state = .installing(release)
 
-                try await performInstallation(fromDMG: dmgURL)
+                try await performInstallation(fromDMG: dmgURL, expectedDigest: release.downloadDigest)
             } catch {
                 guard !Task.isCancelled else { return }
                 downloadID = nil
@@ -829,32 +995,59 @@ final class AppUpdater: ObservableObject {
         }
     }
 
-    private func performInstallation(fromDMG dmgURL: URL) async throws {
+    /// - Parameter expectedDigest: 公開されている SHA-256．nil なら，この検証だけを行わない（署名の検証は必ず行う）。
+    private func performInstallation(fromDMG dmgURL: URL, expectedDigest: String? = nil) async throws {
         let targetURL = targetBundleURL
         let expectedBundleID = expectedBundleIdentifier
+        let teamID = trustedTeamIdentifier
         let stagedBundleURL = try await Task.detached(priority: .userInitiated) {
-            try AppUpdateInstaller.stageUpdate(
+            // マウントする前に，ダウンロードしたファイルが公開された値と一致することを確かめる。
+            try AppUpdateInstaller.verifyDigest(of: dmgURL, expected: expectedDigest)
+            return try AppUpdateInstaller.stageUpdate(
                 fromDMG: dmgURL,
                 targetBundleURL: targetURL,
-                expectedBundleIdentifier: expectedBundleID
+                expectedBundleIdentifier: expectedBundleID,
+                trustedTeamIdentifier: teamID
             )
         }.value
+
+        // 書き出しなどの実行中に終了すると，その処理を失う．入れ替える前の最後の時点で確かめる。
+        if let work = activeWorkProvider?() {
+            try? FileManager.default.removeItem(at: stagedBundleURL)
+            throw AppUpdateError.busyWithWork(work)
+        }
 
         if let relaunchHandler {
             try relaunchHandler(targetURL, stagedBundleURL)
         } else {
-            NotificationCenter.default.post(name: NSApplication.willTerminateNotification, object: NSApp)
             try AppUpdateInstaller.launchReplacementScriptAndRelaunch(
                 targetBundleURL: targetURL,
                 stagedBundleURL: stagedBundleURL,
                 waitingForPID: ProcessInfo.processInfo.processIdentifier,
-                reopen: true
+                reopen: true,
+                logDirectory: logDirectory
             )
+            // 通常の終了手順で終わらせる．`terminate` が `willTerminate` を通知するので，ライブラリの保存などはそこで完了する。
+            // 以前は，ここで通知を手動で流したうえ，2 秒後に `exit(0)` で強制終了していたため，
+            // 終了処理（保存や書き出し）の途中で打ち切られる恐れがあった。
+            // 置換スクリプトは，終了を最大 60 秒待つ（終わらなければ中止して，理由を記録する）。
             NSApplication.shared.terminate(nil)
-            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 2) {
-                exit(0)
-            }
         }
+    }
+
+    /// 起動時の後始末．前回の更新が失敗していれば画面で知らせ，途中で残った一時ファイルを片付ける。
+    /// - Returns: 失敗を知らせたら true（この場合，自動の更新確認で表示を上書きしないようにする）。
+    @discardableResult
+    func performStartupMaintenance() -> Bool {
+        let target = targetBundleURL
+        Task.detached(priority: .utility) {
+            AppUpdateInstaller.cleanupLeftovers(targetBundleURL: target)
+        }
+        guard let reason = AppUpdateInstaller.readAndClearFailureMarker(in: logDirectory) else { return false }
+        let logPath = logDirectory.appendingPathComponent(AppUpdateInstaller.updateLogName).path
+        state = .failed("前回のアップデートを適用できませんでした。\(reason)アプリは更新前のまま使えます。詳しい記録: \(logPath)")
+        showWindow()
+        return true
     }
 
     /// DMGをダウンロードフォルダへ保存する（手動適用または読み取り専用環境向けのフォールバック）。

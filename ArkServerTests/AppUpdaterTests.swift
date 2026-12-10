@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 @testable import ArkServer
@@ -344,11 +345,18 @@ struct AppUpdaterTests {
         sleeper.arguments = ["0.2"]
         try sleeper.run()
 
+        // 前回の失敗の目印が残っていても，成功したら消える
+        let logDirectory = tempRoot.appendingPathComponent("Logs", isDirectory: true)
+        try fm.createDirectory(at: logDirectory, withIntermediateDirectories: true)
+        let markerURL = logDirectory.appendingPathComponent(AppUpdateInstaller.failureMarkerName)
+        try Data("古い失敗".utf8).write(to: markerURL)
+
         try AppUpdateInstaller.launchReplacementScriptAndRelaunch(
             targetBundleURL: targetAppURL,
             stagedBundleURL: stagedAppURL,
             waitingForPID: sleeper.processIdentifier,
-            reopen: false
+            reopen: false,
+            logDirectory: logDirectory
         )
 
         var updatedVersion: String?
@@ -363,12 +371,397 @@ struct AppUpdaterTests {
             try await Task.sleep(for: .milliseconds(50))
         }
         #expect(updatedVersion == "2.1.0")
+        #expect(!fm.fileExists(atPath: markerURL.path), "成功したら，前回の失敗の目印を消す")
+        let log = try String(contentsOf: logDirectory.appendingPathComponent(AppUpdateInstaller.updateLogName), encoding: .utf8)
+        #expect(log.contains("入れ替えが完了しました"))
+    }
+
+    // MARK: - #75 署名の主体と SHA-256
+
+    @Test func signingRequirementPinsTheTeamAndBundleIdentifier() {
+        let requirement = AppUpdateInstaller.signingRequirement(teamIdentifier: "FDKP7YY7G8", bundleIdentifier: "hr.AllServerForMac")
+        #expect(requirement == #"identifier "hr.AllServerForMac" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "FDKP7YY7G8""#)
+        #expect(AppUpdateInstaller.signingRequirement(teamIdentifier: "FDKP7YY7G8", bundleIdentifier: nil)?.hasPrefix("anchor apple generic") == true)
+        // 引用符などを含む値で，要件を書き換えさせない
+        #expect(AppUpdateInstaller.signingRequirement(teamIdentifier: #"X" or anchor apple"#, bundleIdentifier: nil) == nil)
+        #expect(AppUpdateInstaller.signingRequirement(teamIdentifier: "FDKP7YY7G8", bundleIdentifier: #"a" or "b"#) == nil)
+        #expect(AppUpdateInstaller.signingRequirement(teamIdentifier: "", bundleIdentifier: nil) == nil)
+    }
+
+    /// 本物の配布版（この Mac に入っていて，このチームの Developer ID で署名されている場合だけ）に対して，
+    /// 組み立てた要件が受け入れられ，別のチームや別の識別子は拒否されることを確かめる．
+    /// 要件の書き方を誤ると，正規の更新がすべて失敗するため。
+    @Test(.enabled(if: Self.installedReleaseIsSignedByTheTrustedTeam()))
+    func signingRequirementAcceptsTheRealReleaseAndRejectsOthers() throws {
+        let app = Self.installedReleaseURL.path
+        func verify(team: String, bundleID: String) throws -> Int32 {
+            let requirement = try #require(AppUpdateInstaller.signingRequirement(teamIdentifier: team, bundleIdentifier: bundleID))
+            return try AppUpdateInstaller.runCommand("/usr/bin/codesign", ["--verify", "--deep", "--strict", "-R=\(requirement)", app]).status
+        }
+        #expect(try verify(team: AppUpdateInstaller.trustedTeamIdentifier, bundleID: "hr.AllServerForMac") == 0)
+        #expect(try verify(team: "AAAAAAAAAA", bundleID: "hr.AllServerForMac") != 0)
+        #expect(try verify(team: AppUpdateInstaller.trustedTeamIdentifier, bundleID: "com.example.evil") != 0)
+    }
+
+    private nonisolated static let installedReleaseURL = URL(fileURLWithPath: "/Applications/ArkServer.app")
+
+    private nonisolated static func installedReleaseIsSignedByTheTrustedTeam() -> Bool {
+        guard FileManager.default.fileExists(atPath: installedReleaseURL.path),
+              let output = try? AppUpdateInstaller.runCommand("/usr/bin/codesign", ["-dv", installedReleaseURL.path]) else { return false }
+        return output.stderr.contains("TeamIdentifier=\(AppUpdateInstaller.trustedTeamIdentifier)")
+    }
+
+    @Test func releaseDigestIsReadFromTheAssetAndValidated() throws {
+        let hex = String(repeating: "ab", count: 32)
+        func downloadDigest(_ digest: String?) throws -> String? {
+            try JSONDecoder().decode(AppRelease.self, from: releaseJSON(digest: digest)).downloadDigest
+        }
+        #expect(try downloadDigest("sha256:\(hex)") == hex)
+        #expect(try downloadDigest("SHA256:\(hex.uppercased())") == hex)
+        #expect(try downloadDigest(nil) == nil, "古いリリースには無い")
+        #expect(try downloadDigest("sha256:abc") == nil)
+        #expect(try downloadDigest("md5:\(hex)") == nil)
+        #expect(try downloadDigest("sha256:" + String(repeating: "zz", count: 32)) == nil)
+    }
+
+    @Test func sha256MatchesKnownVectorsAndStreamsLargeFiles() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("UpdaterDigest-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let small = dir.appendingPathComponent("abc.bin")
+        try Data("abc".utf8).write(to: small)
+        #expect(try AppUpdateInstaller.sha256Hex(of: small) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+
+        // 読み込みの塊（1MiB）をまたぐ大きさ
+        let large = dir.appendingPathComponent("large.bin")
+        let bytes = Data((0..<(3 * 1024 * 1024 + 17)).map { UInt8($0 % 251) })
+        try bytes.write(to: large)
+        let expected = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        #expect(try AppUpdateInstaller.sha256Hex(of: large) == expected)
+
+        try AppUpdateInstaller.verifyDigest(of: small, expected: nil)
+        try AppUpdateInstaller.verifyDigest(of: small, expected: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        #expect(throws: AppUpdateError.digestMismatch) {
+            try AppUpdateInstaller.verifyDigest(of: small, expected: String(repeating: "0", count: 64))
+        }
+    }
+
+    private struct InstallScenario {
+        let root: URL
+        let installDir: URL
+        let targetAppURL: URL
+        let dmgURL: URL
+        let dmgData: Data
+    }
+
+    private func makeInstallScenario(dmgBundleID: String = "hr.AllServerForMac") throws -> InstallScenario {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("UpdaterScenario-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let installDir = root.appendingPathComponent("Applications", isDirectory: true)
+        try fm.createDirectory(at: installDir, withIntermediateDirectories: true)
+        let targetAppURL = installDir.appendingPathComponent("ArkServer.app", isDirectory: true)
+        try makeSignedDummyApp(at: targetAppURL, bundleID: "hr.AllServerForMac", version: "1.0.0", build: "1")
+        let dmgURL = root.appendingPathComponent("ArkServer.dmg")
+        try makeDummyReleaseDMG(at: dmgURL, bundleID: dmgBundleID, version: "2.0.0", build: "2")
+        return InstallScenario(root: root, installDir: installDir, targetAppURL: targetAppURL, dmgURL: dmgURL, dmgData: try Data(contentsOf: dmgURL))
+    }
+
+    @Test func installRejectsADownloadThatDoesNotMatchThePublishedDigest() async throws {
+        let scenario = try makeInstallScenario()
+        defer { try? FileManager.default.removeItem(at: scenario.root) }
+        var relaunchCalled = false
+        let (updater, defaults, session, suite) = try fixture(
+            targetBundleURL: scenario.targetAppURL, expectedBundleIdentifier: "hr.AllServerForMac"
+        ) { _, _ in relaunchCalled = true }
+        defer { defaults.removePersistentDomain(forName: suite); session.invalidateAndCancel() }
+
+        // 公開された値は，別のファイルのもの（配布物がすり替えられた状況）
+        let wrong = SHA256.hash(data: Data("tampered".utf8)).map { String(format: "%02x", $0) }.joined()
+        let release = try JSONDecoder().decode(AppRelease.self, from: releaseJSON(digest: "sha256:\(wrong)"))
+        UpdateMockProtocol.response = (200, scenario.dmgData, nil)
+
+        updater.install(release)
+        await finish(updater)
+
+        #expect(!relaunchCalled)
+        guard case .failed(let message) = updater.state else {
+            Issue.record("SHA-256 が一致しないときは失敗になるはず")
+            return
+        }
+        #expect(message.contains("SHA-256"))
+        #expect(try readInfoPlist(of: scenario.targetAppURL)["CFBundleShortVersionString"] as? String == "1.0.0")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: scenario.installDir.path) == ["ArkServer.app"], "ステージの残骸を残さない")
+    }
+
+    @Test func installAcceptsADownloadThatMatchesThePublishedDigest() async throws {
+        let scenario = try makeInstallScenario()
+        defer { try? FileManager.default.removeItem(at: scenario.root) }
+        var relaunchedTarget: URL?
+        let (updater, defaults, session, suite) = try fixture(
+            targetBundleURL: scenario.targetAppURL, expectedBundleIdentifier: "hr.AllServerForMac"
+        ) { target, staged in
+            try AppUpdateInstaller.replaceAppBundle(targetBundleURL: target, withStagedBundleURL: staged)
+            relaunchedTarget = target
+        }
+        defer { defaults.removePersistentDomain(forName: suite); session.invalidateAndCancel() }
+
+        let digest = SHA256.hash(data: scenario.dmgData).map { String(format: "%02x", $0) }.joined()
+        let release = try JSONDecoder().decode(AppRelease.self, from: releaseJSON(digest: "sha256:\(digest)"))
+        UpdateMockProtocol.response = (200, scenario.dmgData, nil)
+
+        updater.install(release)
+        for _ in 0..<500 {
+            if relaunchedTarget != nil { break }
+            if case .failed = updater.state { break }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+
+        #expect(relaunchedTarget == scenario.targetAppURL)
+        #expect(try readInfoPlist(of: scenario.targetAppURL)["CFBundleShortVersionString"] as? String == "2.0.0")
+    }
+
+    private final class CommandLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var names: [String] = []
+        func append(_ name: String) { lock.withLock { names.append(name) } }
+        var all: [String] { lock.withLock { names } }
+    }
+
+    private func spyRunner(_ log: CommandLog) -> AppUpdateInstaller.CommandRunner {
+        { executable, arguments in
+            log.append(URL(fileURLWithPath: executable).lastPathComponent)
+            return try AppUpdateInstaller.runCommand(executable, arguments)
+        }
+    }
+
+    @Test func signatureIsVerifiedBeforeTheQuarantineAttributeIsRemoved() throws {
+        let scenario = try makeInstallScenario()
+        defer { try? FileManager.default.removeItem(at: scenario.root) }
+        let log = CommandLog()
+
+        let staged = try AppUpdateInstaller.stageUpdate(
+            fromDMG: scenario.dmgURL,
+            targetBundleURL: scenario.targetAppURL,
+            expectedBundleIdentifier: "hr.AllServerForMac",
+            trustedTeamIdentifier: nil,
+            runner: spyRunner(log)
+        )
+        defer { try? FileManager.default.removeItem(at: staged) }
+
+        let names = log.all
+        let codesign = try #require(names.firstIndex(of: "codesign"))
+        let xattr = try #require(names.firstIndex(of: "xattr"))
+        #expect(codesign < xattr, "署名の検証より前に，検疫属性を外さない: \(names)")
+    }
+
+    @Test func appNotSignedByTheTrustedTeamIsRejectedBeforeAnythingIsTrusted() throws {
+        let scenario = try makeInstallScenario()
+        defer { try? FileManager.default.removeItem(at: scenario.root) }
+        let log = CommandLog()
+
+        // ダミーのアプリはアドホック署名なので，信頼するチームの Developer ID ではない
+        var thrown: AppUpdateError?
+        do {
+            _ = try AppUpdateInstaller.stageUpdate(
+                fromDMG: scenario.dmgURL,
+                targetBundleURL: scenario.targetAppURL,
+                expectedBundleIdentifier: "hr.AllServerForMac",
+                trustedTeamIdentifier: AppUpdateInstaller.trustedTeamIdentifier,
+                runner: spyRunner(log)
+            )
+        } catch {
+            thrown = error as? AppUpdateError
+        }
+        guard case .signatureVerificationFailed? = thrown else {
+            Issue.record("署名者が違うときは signatureVerificationFailed になるはず: \(String(describing: thrown))")
+            return
+        }
+        #expect(!log.all.contains("xattr"), "検証に通らなかったアプリの検疫属性は外さない")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: scenario.installDir.path) == ["ArkServer.app"], "ステージしたコピーを残さない")
+    }
+
+    @Test func installRejectsAnAppFromAnotherSignerWhenTheTeamIsPinned() async throws {
+        let scenario = try makeInstallScenario()
+        defer { try? FileManager.default.removeItem(at: scenario.root) }
+        var relaunchCalled = false
+        let (updater, defaults, session, suite) = try fixture(
+            targetBundleURL: scenario.targetAppURL,
+            expectedBundleIdentifier: "hr.AllServerForMac",
+            trustedTeamIdentifier: AppUpdateInstaller.trustedTeamIdentifier
+        ) { _, _ in relaunchCalled = true }
+        defer { defaults.removePersistentDomain(forName: suite); session.invalidateAndCancel() }
+
+        let release = try JSONDecoder().decode(AppRelease.self, from: releaseJSON())
+        UpdateMockProtocol.response = (200, scenario.dmgData, nil)
+        updater.install(release)
+        await finish(updater)
+
+        #expect(!relaunchCalled)
+        guard case .failed(let message) = updater.state else {
+            Issue.record("別の署名者のアプリは失敗になるはず")
+            return
+        }
+        #expect(message.contains("署名"))
+        #expect(try readInfoPlist(of: scenario.targetAppURL)["CFBundleShortVersionString"] as? String == "1.0.0")
+    }
+
+    // MARK: - #85 終了・ログ・残骸
+
+    @Test func installRefusesWhileWorkIsRunningAndLeavesNoStagedApp() async throws {
+        let scenario = try makeInstallScenario()
+        defer { try? FileManager.default.removeItem(at: scenario.root) }
+        var relaunchCalled = false
+        let (updater, defaults, session, suite) = try fixture(
+            targetBundleURL: scenario.targetAppURL, expectedBundleIdentifier: "hr.AllServerForMac"
+        ) { _, _ in relaunchCalled = true }
+        defer { defaults.removePersistentDomain(forName: suite); session.invalidateAndCancel() }
+        updater.activeWorkProvider = { "シーン抽出の書き出し" }
+
+        let release = try JSONDecoder().decode(AppRelease.self, from: releaseJSON())
+        UpdateMockProtocol.response = (200, scenario.dmgData, nil)
+        updater.install(release)
+        await finish(updater)
+
+        #expect(!relaunchCalled, "書き出しの実行中は，アプリを終了させる更新を始めない")
+        guard case .failed(let message) = updater.state else {
+            Issue.record("作業中は失敗になるはず")
+            return
+        }
+        #expect(message.contains("シーン抽出の書き出し"))
+        #expect(try readInfoPlist(of: scenario.targetAppURL)["CFBundleShortVersionString"] as? String == "1.0.0")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: scenario.installDir.path) == ["ArkServer.app"])
+    }
+
+    @Test func replacementScriptRecordsAFailureWhenTheAppDoesNotQuit() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("UpdaterScriptTimeout-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let target = root.appendingPathComponent("ArkServer.app", isDirectory: true)
+        let staged = root.appendingPathComponent(".ArkServer-update-test.app", isDirectory: true)
+        try makeSignedDummyApp(at: target, bundleID: "hr.AllServerForMac", version: "1.0.0", build: "1")
+        try makeSignedDummyApp(at: staged, bundleID: "hr.AllServerForMac", version: "2.0.0", build: "2")
+        let logDirectory = root.appendingPathComponent("Logs", isDirectory: true)
+
+        // 終了しないプロセスを待たせ，待つ上限を 0.5 秒にする
+        let stubborn = Process()
+        stubborn.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        stubborn.arguments = ["30"]
+        try stubborn.run()
+        defer { stubborn.terminate() }
+
+        try AppUpdateInstaller.launchReplacementScriptAndRelaunch(
+            targetBundleURL: target, stagedBundleURL: staged, waitingForPID: stubborn.processIdentifier,
+            reopen: false, logDirectory: logDirectory, waitLimitTenths: 5
+        )
+
+        let markerURL = logDirectory.appendingPathComponent(AppUpdateInstaller.failureMarkerName)
+        for _ in 0..<200 where !fm.fileExists(atPath: markerURL.path) {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let reason = try #require(AppUpdateInstaller.readAndClearFailureMarker(in: logDirectory))
+        #expect(reason.contains("終了しなかった"))
+        let log = try String(contentsOf: logDirectory.appendingPathComponent(AppUpdateInstaller.updateLogName), encoding: .utf8)
+        #expect(log.contains("失敗"))
+        // 元のアプリはそのままで，ステージの残骸は消える
+        for _ in 0..<100 where fm.fileExists(atPath: staged.path) {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(!fm.fileExists(atPath: staged.path))
+        #expect(try readInfoPlist(of: target)["CFBundleShortVersionString"] as? String == "1.0.0")
+        #expect(AppUpdateInstaller.readAndClearFailureMarker(in: logDirectory) == nil, "目印は一度読んだら消える")
+    }
+
+    @Test func replacementScriptKeepsTheErrorOutputWhenTheSwapFails() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("UpdaterScriptSwapFail-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        // 入れ替える対象のアプリが無い（移動された，など）
+        let target = root.appendingPathComponent("ArkServer.app", isDirectory: true)
+        let staged = root.appendingPathComponent(".ArkServer-update-test.app", isDirectory: true)
+        try makeSignedDummyApp(at: staged, bundleID: "hr.AllServerForMac", version: "2.0.0", build: "2")
+        let logDirectory = root.appendingPathComponent("Logs", isDirectory: true)
+
+        let quick = Process()
+        quick.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        try quick.run()
+        quick.waitUntilExit()
+
+        try AppUpdateInstaller.launchReplacementScriptAndRelaunch(
+            targetBundleURL: target, stagedBundleURL: staged, waitingForPID: quick.processIdentifier,
+            reopen: false, logDirectory: logDirectory
+        )
+        let markerURL = logDirectory.appendingPathComponent(AppUpdateInstaller.failureMarkerName)
+        for _ in 0..<200 where !fm.fileExists(atPath: markerURL.path) {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let reason = try #require(AppUpdateInstaller.readAndClearFailureMarker(in: logDirectory))
+        #expect(reason.contains("入れ替えに失敗"))
+        let log = try String(contentsOf: logDirectory.appendingPathComponent(AppUpdateInstaller.updateLogName), encoding: .utf8)
+        #expect(log.contains("No such file"), "mv のエラー出力がログに残る: \(log)")
+        for _ in 0..<100 where fm.fileExists(atPath: staged.path) {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(!fm.fileExists(atPath: staged.path), "失敗したら，ステージを掃除する")
+    }
+
+    @Test func cleanupRemovesOnlyLeftoversOfTheUpdater() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("UpdaterCleanup-\(UUID().uuidString)", isDirectory: true)
+        let installDir = root.appendingPathComponent("Applications", isDirectory: true)
+        let tempDir = root.appendingPathComponent("tmp", isDirectory: true)
+        try fm.createDirectory(at: installDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let target = installDir.appendingPathComponent("ArkServer.app", isDirectory: true)
+        let remove = [".ArkServer-update-AAA.app", ".ArkServer-backup-BBB.app"].map { installDir.appendingPathComponent($0) }
+            + ["ArkServerUpdateStage-1", "ArkServerDownload-2"].map { tempDir.appendingPathComponent($0) }
+        let keep = ["ArkServer.app", ".OtherApp-update-X.app", ".ArkServer-update-notes.txt", "Keep"].map { installDir.appendingPathComponent($0) }
+            + [tempDir.appendingPathComponent("Unrelated")]
+        for url in remove + keep { try fm.createDirectory(at: url, withIntermediateDirectories: true) }
+
+        // 新しいもの（更新が進行中かもしれない）は消さない
+        #expect(AppUpdateInstaller.cleanupLeftovers(targetBundleURL: target, temporaryDirectory: tempDir, minimumAge: 3600) == 0)
+        for url in remove + keep { #expect(fm.fileExists(atPath: url.path)) }
+
+        #expect(AppUpdateInstaller.cleanupLeftovers(targetBundleURL: target, temporaryDirectory: tempDir, minimumAge: 0) == 4)
+        for url in remove { #expect(!fm.fileExists(atPath: url.path), "\(url.lastPathComponent) は消える") }
+        for url in keep { #expect(fm.fileExists(atPath: url.path), "\(url.lastPathComponent) は残る") }
+    }
+
+    @Test func startupMaintenanceReportsAPreviousFailureOnce() throws {
+        let fm = FileManager.default
+        let logDirectory = fm.temporaryDirectory.appendingPathComponent("UpdaterStartup-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: logDirectory, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: logDirectory) }
+        let (updater, defaults, session, suite) = try fixture(logDirectory: logDirectory)
+        defer { defaults.removePersistentDomain(forName: suite); session.invalidateAndCancel() }
+
+        #expect(updater.performStartupMaintenance() == false, "失敗の記録が無ければ，何も知らせない")
+        #expect(updater.state == .idle)
+
+        try Data("アプリの入れ替えに失敗しました．\n".utf8)
+            .write(to: logDirectory.appendingPathComponent(AppUpdateInstaller.failureMarkerName))
+        #expect(updater.performStartupMaintenance() == true)
+        guard case .failed(let message) = updater.state else {
+            Issue.record("前回の失敗を .failed で知らせるはず")
+            return
+        }
+        #expect(message.contains("アプリの入れ替えに失敗しました"))
+        #expect(message.contains(AppUpdateInstaller.updateLogName), "ログの場所を示す")
+        #expect(updater.performStartupMaintenance() == false, "一度知らせたら，目印は消える")
     }
 
     private func fixture(
         targetBundleURL: URL = Bundle.main.bundleURL,
         expectedBundleIdentifier: String? = Bundle.main.bundleIdentifier,
         downloadsDirectory: URL? = nil,
+        trustedTeamIdentifier: String? = nil,
+        logDirectory: URL? = nil,
         relaunchHandler: AppUpdater.RelaunchHandler? = nil
     ) throws -> (AppUpdater, UserDefaults, URLSession, String) {
         let suite = "UpdaterTests-\(UUID().uuidString)"
@@ -385,7 +778,10 @@ struct AppUpdaterTests {
             targetBundleURL: targetBundleURL,
             expectedBundleIdentifier: expectedBundleIdentifier,
             relaunchHandler: relaunchHandler,
-            downloadsDirectory: downloadsDirectory
+            downloadsDirectory: downloadsDirectory,
+            trustedTeamIdentifier: trustedTeamIdentifier,
+            logDirectory: logDirectory ?? FileManager.default.temporaryDirectory
+                .appendingPathComponent("UpdaterLogs-\(UUID().uuidString)", isDirectory: true)
         )
         return (updater, defaults, session, suite)
     }
@@ -460,11 +856,12 @@ struct AppUpdaterTests {
         return try #require(plist as? [String: Any])
     }
 
-    private func releaseJSON(tag: String = "v2.0.0") -> Data {
-        Data("""
+    private func releaseJSON(tag: String = "v2.0.0", digest: String? = nil) -> Data {
+        let digestField = digest.map { #","digest":"\#($0)""# } ?? ""
+        return Data("""
         {"tag_name":"\(tag)","html_url":"https://github.com/HR0101/ArkServer/releases/tag/\(tag)",
          "body":"Release notes","draft":false,"prerelease":false,
-         "assets":[{"name":"ArkServer.dmg","browser_download_url":"https://github.com/HR0101/ArkServer/releases/download/\(tag)/ArkServer.dmg"}]}
+         "assets":[{"name":"ArkServer.dmg","browser_download_url":"https://github.com/HR0101/ArkServer/releases/download/\(tag)/ArkServer.dmg"\(digestField)}]}
         """.utf8)
     }
 }
