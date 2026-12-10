@@ -7,9 +7,13 @@ extension ServerViewModel {
     // MARK: - API Routes
     func setupRoutes() {
 
+        // 全ルートより先に Host / Origin を検証し，ログイン用ルートを登録する（WebServerSecurity.swift）
+        installRequestGuard()
+        setupAuthRoutes()
+
         server["/"] = { [weak self] request -> HttpResponse in
             self?.logAccess(request, authorized: true)
-            return .ok(.html(WebClientHTML.page))
+            return ServerSecurityHeaders.secured(.ok(.html(WebClientHTML.page)))
         }
 
         server["/manifest.webmanifest"] = { [weak self] request -> HttpResponse in
@@ -18,9 +22,9 @@ extension ServerViewModel {
                 "Content-Type": "application/manifest+json; charset=utf-8",
                 "Cache-Control": "no-cache"
             ]
-            return .raw(200, "OK", headers, { writer in
+            return ServerSecurityHeaders.secured(.raw(200, "OK", headers, { writer in
                 try? writer.write(Data(WebClientHTML.manifest.utf8))
-            })
+            }))
         }
 
         server["/pwa-icon.png"] = { [weak self] request -> HttpResponse in
@@ -30,9 +34,9 @@ extension ServerViewModel {
                 "Content-Type": "image/png",
                 "Cache-Control": "public, max-age=86400"
             ]
-            return .raw(200, "OK", headers, { writer in
+            return ServerSecurityHeaders.secured(.raw(200, "OK", headers, { writer in
                 try? writer.write(self.pwaIconData)
-            })
+            }))
         }
 
         server["/albums"] = protected { [weak self] _ -> HttpResponse in
@@ -387,7 +391,7 @@ extension ServerViewModel {
             } catch { return .badRequest(.text("Invalid request body")) }
         }
 
-        server.post["/deleteVideos"] = protected { [weak self] request -> HttpResponse in
+        server.post["/deleteVideos"] = protectedDestructive { [weak self] request -> HttpResponse in
             guard let self = self, let dataManager = self.dataManager else { return .internalServerError }
             struct DelRequest: Codable { let videoIds: [String]; let albumId: String }
             do {
@@ -606,7 +610,7 @@ extension ServerViewModel {
             return .internalServerError
         }
 
-        server.delete["/video/:id/proxy"] = protected { [weak self] request -> HttpResponse in
+        server.delete["/video/:id/proxy"] = protectedDestructive { [weak self] request -> HttpResponse in
             guard let self = self, let dataManager = self.dataManager else { return .internalServerError }
             DispatchQueue.main.sync { dataManager.deleteAllProxies() }
             return .ok(.text("Deleted"))
@@ -619,13 +623,27 @@ extension ServerViewModel {
 
             let isOriginal = request.queryParams.contains(where: { $0.0 == "original" && $0.1 == "true" })
             let timeString = request.queryParams.first(where: { $0.0 == "time" })?.1
-            let timeParam = timeString.flatMap { Double($0) }
             let maxPixelSize = self.thumbnailMaxPixelSize(from: request.queryParams, isOriginal: isOriginal)
+
+            // time= は NaN・無限大・負数でクラッシュや無制限のファイル生成を招くため，
+            // 有限・非負の値だけを受け付け，1 秒単位に丸めて動画の長さに収める．
+            var timeParam: Double?
+            if let timeString {
+                let libraryItem = dataManager.snapshotLibrary.value.videos.first(where: { $0.id == videoID })
+                switch ThumbnailRequest.parseTime(timeString, duration: libraryItem?.duration ?? 0) {
+                case .invalid:
+                    return .badRequest(.text("Invalid time"))
+                case .seconds(let seconds):
+                    // 写真に時刻は無意味．ファイルを増やさないよう，通常のサムネイルとして扱う．
+                    timeParam = libraryItem?.mediaType == .photo ? nil : seconds
+                case .none:
+                    break
+                }
+            }
 
             let fileName: String
             if let t = timeParam {
-                let timeMilliseconds = Int((t * 1_000).rounded())
-                fileName = "\(videoID.uuidString)_t\(timeMilliseconds).jpg"
+                fileName = "\(videoID.uuidString)_t\(ThumbnailRequest.milliseconds(of: t)).jpg"
             } else if isOriginal, let maxPixelSize {
                 fileName = "\(videoID.uuidString)_fit\(maxPixelSize).jpg"
             } else {
@@ -655,12 +673,27 @@ extension ServerViewModel {
                     downloadStorageURL: dataManager.downloadStorageURL
                   ) else { return .notFound }
 
+            // 生成待ちでワーカースレッドを最大 5 秒ブロックするため，同時に待たせる数を制限する。
+            // 上限を超えたら待たずに仮画像を返す（クライアントはあとで取り直す）。
+            let placeholderHeaders = ["Content-Type": "image/jpeg", "Cache-Control": "no-store"]
+            guard self.thumbnailRequestLimiter.tryEnter() else {
+                return .raw(202, "Accepted", placeholderHeaders, { writer in
+                    try? writer.write(self.placeholderData)
+                })
+            }
+            defer { self.thumbnailRequestLimiter.leave() }
+
             let semaphore = DispatchSemaphore(value: 0)
             var generatedData: Data? = nil
 
+            // 生成は同じ画像を要求する他のリクエストと共有される（重複排除）ため，タイムアウトしても
+            // 中断しない。書き込みは続行し，次の取得でキャッシュから返す。
             Task {
                 if let data = await self.generateThumbnailData(for: fileUrl, type: item.mediaType, quality: .high, isOriginal: isOriginal, requestedTime: timeParam, maxPixelSize: maxPixelSize) {
                     try? data.write(to: thumbnailURL, options: .atomic)
+                    if timeParam != nil {
+                        self.thumbnailCacheTrimmer.noteTimedThumbnailWritten(in: dataManager.thumbnailStorageURL)
+                    }
                     generatedData = data
                 }
                 semaphore.signal()
@@ -674,8 +707,7 @@ extension ServerViewModel {
                 })
             } else {
                 // 仮画像がキャッシュされると本物のサムネイルに置き換わらなくなるため no-store
-                let headers = ["Content-Type": "image/jpeg", "Cache-Control": "no-store"]
-                return .raw(202, "Accepted", headers, { writer in
+                return .raw(202, "Accepted", placeholderHeaders, { writer in
                     try? writer.write(self.placeholderData)
                 })
             }
