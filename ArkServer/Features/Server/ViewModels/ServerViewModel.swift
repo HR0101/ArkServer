@@ -181,6 +181,17 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
         UserDefaults.standard.set(pin, forKey: "authPIN")
 
         super.init()
+
+        // 保存を遅らせてまとめているので，終了時に残りを確実に書き込む．
+        // 書き込みの成否は画面の警告へつなぐ．
+        let syncStore = self.syncStore
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
+            syncStore.flushPendingSave()
+        }
+        NotificationCenter.default.addObserver(forName: WebSyncStore.saveStatusDidChangeNotification, object: syncStore, queue: .main) { [weak self] notification in
+            let message = notification.userInfo?[WebSyncStore.saveStatusMessageKey] as? String
+            MainActor.assumeIsolated { self?.syncSaveFailureMessage = message }
+        }
         print("✅ [LIFECYCLE] ServerViewModel initialized.")
         setupRoutes()
 
@@ -324,6 +335,13 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
             }
             return ServerSecurityHeaders.secured(handler(request))
         }
+    }
+
+    /// 閲覧状態（再生位置・履歴・お気に入り）の保存に失敗しているときの理由．画面の警告バナーに出す．
+    @Published var syncSaveFailureMessage: String?
+
+    func retrySyncSave() {
+        syncStore.retrySave()
     }
 
     // MARK: - Server Control
