@@ -1,4 +1,5 @@
 import AVFoundation
+import OSLog
 import AVKit
 import Combine
 import Foundation
@@ -78,6 +79,6 @@ extension PictureInPictureCoordinator: AVPictureInPictureControllerDelegate {
         failedToStartPictureInPictureWithError error: Error
     ) {
         Task { @MainActor [weak self] in self?.isActive = false }
-        print("⚠️ [PIP] 開始に失敗しました: \(error.localizedDescription)")
+        AppLog.playback.error("ピクチャインピクチャの開始に失敗しました: \(error.localizedDescription)")
     }
 }

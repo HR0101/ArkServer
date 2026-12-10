@@ -1,4 +1,5 @@
 import AppKit
+import OSLog
 import Foundation
 import MediaServerKit
 import Swifter
@@ -575,7 +576,7 @@ extension ServerViewModel {
 
         setupSyncRoutes()
 
-        print("✅ [SETUP] API routes configured.")
+        AppLog.server.info("API のルートを設定しました")
     }
 
 }

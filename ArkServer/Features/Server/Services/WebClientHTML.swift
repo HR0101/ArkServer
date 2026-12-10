@@ -59,7 +59,7 @@ enum WebClientResources {
     static let stylesheetTag = #"<link rel="stylesheet" href="styles.css">"#
     static let scriptTag = #"<script src="client.js"></script>"#
 
-    static let logger = Logger(subsystem: "hr.AllServerForMac", category: "WebClient")
+    static let logger = AppLog.webClient
 
     private final class BundleToken {}
     private static var bundle: Bundle { Bundle(for: BundleToken.self) }

@@ -1,4 +1,5 @@
 import AppKit
+import OSLog
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -854,7 +855,7 @@ struct AlbumDetailView: View {
     }
 
     private func handleDrop(providers: [NSItemProvider]) -> Bool {
-        print("📥 [DROP] アルバムへのドロップを受け取りました: providers=\(providers.count)")
+        AppLog.drop.info("アルバムへのドロップを受け取りました: providers=\(providers.count)")
         loadDroppedFileURLs(from: providers) { urls in
             var folderURLs: [URL] = []
             var fileURLs: [URL] = []
@@ -902,7 +903,7 @@ struct AlbumDetailView: View {
         func loadNextProvider(at index: Int) {
             guard index < providers.count else {
                 if loadedURLs.count != providers.count {
-                    print("⚠️ [DROP] \(providers.count)件中\(loadedURLs.count)件のURLを取得しました．")
+                    AppLog.drop.warning("\(providers.count) 件中 \(loadedURLs.count) 件の URL を取得しました")
                 }
                 completion(loadedURLs)
                 return

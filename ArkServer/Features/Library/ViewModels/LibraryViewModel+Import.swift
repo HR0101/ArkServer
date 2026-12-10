@@ -1,4 +1,5 @@
 import AppKit
+import OSLog
 import AVFoundation
 import Combine
 import CryptoKit
@@ -221,7 +222,7 @@ extension LibraryViewModel {
         saveData()
 
         if failedCount > 0 {
-            print("⚠️ [IMPORT] \(failedCount)件のメディアをインポートできませんでした．")
+            AppLog.importer.error("\(failedCount) 件のメディアをインポートできませんでした")
         }
     }
 
@@ -314,7 +315,7 @@ extension LibraryViewModel {
                 VideoItem(id: newID, originalFilename: customFilename ?? originalName, internalFilename: internalFilename, duration: duration, importDate: Date(), creationDate: creationDate, fileHash: "", mediaType: mediaType, externalFilePath: externalPath)
             }
         } catch {
-            print("⚠️ [IMPORT] \(sourceURL.lastPathComponent) のインポートに失敗しました: \(error)")
+            AppLog.importer.error("\(sourceURL.lastPathComponent) のインポートに失敗しました: \(error.localizedDescription)")
             return nil
         }
     }

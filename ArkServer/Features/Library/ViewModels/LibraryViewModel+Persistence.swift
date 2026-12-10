@@ -11,7 +11,7 @@ import UniformTypeIdentifiers
 import Vision
 
 extension LibraryViewModel {
-    nonisolated static let persistenceLog = Logger(subsystem: "hr.AllServerForMac", category: "library-persistence")
+    nonisolated static let persistenceLog = AppLog.persistence
 
     func saveData() {
         // 二重起動側のインスタンスは一切書き込まない（後勝ちによるサイレント消失防止）
