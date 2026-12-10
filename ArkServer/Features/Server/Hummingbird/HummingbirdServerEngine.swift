@@ -28,17 +28,19 @@ nonisolated struct HBServerDependencies: Sendable {
     let extraAllowedHosts: Set<String>
     let status: @Sendable () -> HBServerStatus
     let library: HBLibraryServices
+    let media: HBMediaServices
     let onAccess: @Sendable (HBAccessRecord) -> Void
 }
 
 // MARK: - ルーター
 
 nonisolated enum HBRouterFactory {
-    /// Swifter 版と同じ振る舞いのルーターを作る（段階 2 まで：土台，軽い API．動画配信・アップロード・削除系は段階 3）．
+    /// Swifter 版と同じ振る舞いのルーターを作る（土台，軽い API，削除系，動画配信・サムネイル・アップロード）．
     ///
     /// 外側から順に，セキュリティヘッダ → Host/Origin 検証 → （ルートごとに）PIN 認証 を通る．
     static func makeRouter(_ dependencies: HBServerDependencies) -> Router<ArkRequestContext> {
-        let router = Router(context: ArkRequestContext.self)
+        // HEAD は GET と同じ経路で（本文なしで）答える．Swifter 版はメソッドを区別しなかったため，互換のため．
+        let router = Router(context: ArkRequestContext.self, options: [.autoGenerateHeadEndpoints])
         router.add(middleware: HBSecurityHeadersMiddleware(scriptHash: WebClientResources.scriptHash(ofPage: dependencies.content.page)))
         router.add(middleware: HBRequestGuardMiddleware(
             extraAllowedHosts: dependencies.extraAllowedHosts,
@@ -106,6 +108,16 @@ nonisolated enum HBRouterFactory {
         }
 
         addLibraryRoutes(to: standard, services: dependencies.library)
+        addMediaRoutes(to: standard, library: dependencies.library, media: dependencies.media)
+
+        // 削除系は，PIN 認証をオフにしていても「削除時のみ PIN」がオンなら PIN を求める．
+        let destructive = router.group().add(middleware: HBPINAuthMiddleware(
+            level: .destructive,
+            settings: dependencies.authSettings,
+            lockout: dependencies.lockout,
+            onAccess: dependencies.onAccess
+        ))
+        addDestructiveRoutes(to: destructive, library: dependencies.library, media: dependencies.media)
 
         return router
     }

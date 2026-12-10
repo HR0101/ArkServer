@@ -418,8 +418,72 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
                 return HBServerStatus(uptime: uptime, maxUploadBytes: uploadLimit.value)
             },
             library: makeHummingbirdLibraryServices(dataManager: dataManager),
+            media: makeHummingbirdMediaServices(dataManager: dataManager),
             onAccess: { [weak self] record in
                 self?.recordAccess(ip: record.ip, method: record.method, path: record.path, authorized: record.authorized)
+            }
+        )
+    }
+
+    /// Hummingbird 版のルートが使う，動画配信・サムネイル・アップロード・プロキシ・終了への入口．
+    private func makeHummingbirdMediaServices(dataManager: LibraryViewModel) -> HBMediaServices {
+        HBMediaServices(
+            storage: {
+                MediaStorageURLs(
+                    video: dataManager.videoStorageURL,
+                    download: dataManager.downloadStorageURL,
+                    proxy: dataManager.proxyStorageURL,
+                    thumbnail: dataManager.thumbnailStorageURL
+                )
+            },
+            maxUploadBytes: { [maxUploadBytesBox] in maxUploadBytesBox.value },
+            thumbnailLimiter: thumbnailRequestLimiter,
+            generateThumbnail: { [weak self] url, type, isOriginal, time, maxPixelSize in
+                await self?.generateThumbnailData(
+                    for: url, type: type, quality: .high,
+                    isOriginal: isOriginal, requestedTime: time, maxPixelSize: maxPixelSize
+                )
+            },
+            noteTimedThumbnailWritten: { [thumbnailCacheTrimmer] directory in
+                thumbnailCacheTrimmer.noteTimedThumbnailWritten(in: directory)
+            },
+            placeholderThumbnail: { [weak self] in self?.placeholderData ?? Data() },
+            prepareProxy: { videoID, quality, retry in
+                await MainActor.run {
+                    let id = videoID.uuidString
+                    if dataManager.isProxyReady(videoID: id, quality: quality) {
+                        return ProxyPrepareStatus(state: "ready", progress: 0, message: nil)
+                    }
+                    if let progress = dataManager.proxyGenerationProgress(videoID: id, quality: quality) {
+                        return ProxyPrepareStatus(state: "generating", progress: progress, message: nil)
+                    }
+                    if let failure = dataManager.proxyGenerationFailure(videoID: id, quality: quality), !retry {
+                        return ProxyPrepareStatus(state: "failed", progress: 0, message: failure)
+                    }
+                    if retry {
+                        dataManager.retryOnDemandProxy(videoID: id, quality: quality)
+                    } else {
+                        dataManager.startOnDemandProxy(videoID: id, quality: quality)
+                    }
+                    return ProxyPrepareStatus(state: "generating", progress: 0, message: nil)
+                }
+            },
+            deleteAllProxies: {
+                await MainActor.run { dataManager.deleteAllProxies() }
+            },
+            importUpload: { tempURL, albumID, filename in
+                Task { @MainActor in
+                    await dataManager.importMedia(from: tempURL, to: albumID, customFilename: filename)
+                    try? FileManager.default.removeItem(at: tempURL)
+                }
+            },
+            shutdown: { [weak self] in
+                Task { @MainActor in
+                    // 応答を返し終えてから止める
+                    try? await Task.sleep(for: .milliseconds(300))
+                    self?.stopServerInternal()
+                    NSApplication.shared.terminate(nil)
+                }
             }
         )
     }
@@ -455,6 +519,31 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
             },
             restoreFromTrash: { videoIDs in
                 await MainActor.run { dataManager.restoreFromTrash(videoIDs: videoIDs) }
+            },
+            deleteAlbum: { albumID in
+                await MainActor.run { dataManager.deleteAlbum(albumID: albumID) }
+            },
+            deleteAlbums: { albumIDs, disposal in
+                let mapped: LibraryViewModel.AlbumContentDisposal
+                switch disposal {
+                case .keep: mapped = .keep
+                case .trash: mapped = .trash
+                case .delete: mapped = .delete
+                case .systemTrash: mapped = .systemTrash
+                }
+                await MainActor.run { dataManager.deleteAlbums(albumIDs: albumIDs, contentDisposal: mapped) }
+            },
+            moveMediaFilesToSystemTrash: { videoIDs in
+                await MainActor.run { dataManager.moveMediaFilesToSystemTrash(videoIDs: videoIDs) }
+            },
+            removeVideosFromAlbum: { videoIDs, albumID in
+                await MainActor.run { dataManager.removeVideosFromAlbum(videoIDs: videoIDs, albumID: albumID) }
+            },
+            deleteVideos: { videoIDs in
+                await MainActor.run { dataManager.deleteVideos(videoIDs: videoIDs) }
+            },
+            emptyTrash: {
+                await MainActor.run { dataManager.emptyTrash() }
             },
             syncStore: syncStore,
             remoteSnapshot: { remote.snapshot.value },
