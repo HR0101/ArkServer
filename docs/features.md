@@ -163,21 +163,28 @@ Mac・ブラウザ・iPhone のどこで再生しても同じ1本の履歴に積
 あちらは専用のキー処理を持つ別画面です（`E`・`R`・`T`・`I` も以前から同じように重なっています）。
 `M` も同時再生では音声ミキサーの開閉に割り当てられていますが、同じく別画面です。
 
-### お気に入りの保管場所を1つに束ねた
+### お気に入りの置き場は `websync.json` ひとつ
 
-以前は **Mac 本体が `library.json` の `VideoItem.isFavorite`、クライアントが `websync.json` の `favorites`** と、
-別々の場所に持っていました。そのため iPhone で付けたお気に入りが Mac に出ず、逆も出ませんでした。
-いまは `AppViewModel.bridgeFavorites()` が双方向に橋渡しします。
+お気に入りの置き場（Single Source of Truth）は、クライアントと共有している **`websync.json` の `favorites`**
+（`WatchStateStore`）だけです。以前は Mac 本体が `library.json` の `VideoItem.isFavorite` にも持ち、
+`AppViewModel.bridgeFavorites()` が双方向に同期していましたが、2 か所に同じ情報があること自体が
+不整合や循環更新の元だったので、置き場をひとつにして同期をなくしました（#100）。
 
 | きっかけ | 動き |
 |---|---|
-| Mac で付け外し | `library.json` を更新し、`favoriteChangeHandler` 経由で `websync.json` にも書く |
-| ゴミ箱へ入れた | お気に入りを外したことも共有する（しないと他の端末から復活する） |
-| 他の端末が `/sync` を書いた | 通知で読み直し、`applyFavoriteMarks` で `library.json` へ取り込む |
-| 起動時（ライブラリ読み込み後に1回） | 保管庫がまだ知らない Mac のお気に入りを送り、知っている分は保管庫を正として取り込む |
+| Mac で付け外し | `LibraryViewModel.toggleFavorite` が `WatchStateStore.setFavorite` へ書く（書き込み先はここだけ） |
+| ゴミ箱へ入れた | 「外した」記録を置き場に残す（残さないと他の端末から復活する） |
+| 他の端末が `/sync` を書いた | 置き場が変わった時点で一覧・サイドバー・再生画面が描き直される（同期処理は無い） |
+| 起動時（ライブラリ読み込み後に1回） | 旧版が `library.json` に残したお気に入りを、置き場へ **1 回だけ**移す |
 
-取り込みは **保管庫が知っている項目にしか触りません**。全体を「正」として上書きすると、
-`websync.json` を失った時に Mac のお気に入りまで巻き添えで消えるためです。
+- 一覧・サイドバー・再生・ミュージックビデオ・探索ツアーは、すべて置き場へ問い合わせます
+  （`WatchStateStore.isFavorite` / `favoriteIDs`、ライブラリ側の窓口は `LibraryViewModel.isFavorite` / `favoriteIDs`）。
+- 旧データの移行は **置き場がすでに知っている項目には触りません**（置き場は変更時刻を持ち、他の端末で外した記録も入っているため）。
+  ゴミ箱の中身は移しません。移したあと、`library.json` からは `isFavorite` を書かなくなります（読み込みだけ残してあります）。
+- **注意**: `library.json` にはお気に入りを書かないので、古い版（v1.0.4 以前）へ戻すと、新しい版で付けた
+  お気に入りは古い版からは見えません。`websync.json` は残るので、新しい版に戻せば元に戻ります。
+- `websync.json` を失うと、Mac のお気に入りも一緒に失われます（以前は `library.json` に別に残っていました）。
+  お気に入りは最大 5,000 件、外した記録は 90 日で整理されます（`WebSyncStore`）。
 
 ### 字幕・音声トラック
 

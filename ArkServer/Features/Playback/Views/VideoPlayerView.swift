@@ -1611,7 +1611,8 @@ private struct LibraryTourSelectionPanel: View {
       guard moods.indices.contains(index) else { return }
       start {
         try PlaybackTourSession.mix(videos: videos, mood: moods[index],
-          seenIDs: Set(watchState.historyOrder).union(watchState.progress.keys))
+          seenIDs: Set(watchState.historyOrder).union(watchState.progress.keys),
+          favoriteIDs: watchState.favoriteIDs)
       }
     case .duration:
       guard Self.durationChoices.indices.contains(index) else { return }

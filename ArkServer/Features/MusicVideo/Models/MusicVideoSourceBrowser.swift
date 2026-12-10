@@ -59,11 +59,12 @@ nonisolated enum MusicVideoSourceBrowser {
     order: MusicVideoVideoOrder,
     minimumLength: Double,
     favoritesOnly: Bool,
+    favoriteIDs: Set<UUID> = [],
     onlyIDs: Set<UUID>?,
     query: String
   ) -> [VideoItem] {
     var result = items.filter { $0.duration >= minimumLength }
-    if favoritesOnly { result = result.filter(\.isFavorite) }
+    if favoritesOnly { result = result.filter { favoriteIDs.contains($0.id) } }
     if let onlyIDs { result = result.filter { onlyIDs.contains($0.id) } }
     let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
     if !trimmed.isEmpty { result = result.filter { $0.originalFilename.localizedCaseInsensitiveContains(trimmed) } }

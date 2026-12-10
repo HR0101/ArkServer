@@ -264,6 +264,7 @@ struct MusicVideoSourcePickerView: View {
       order: videoOrder,
       minimumLength: minimumLength,
       favoritesOnly: favoritesOnly,
+      favoriteIDs: dataManager.favoriteIDs,
       onlyIDs: onlySelected ? viewModel.selectedVideoIDs.union(albumVideoIDs) : nil,
       query: videoSearch
     )
@@ -399,7 +400,7 @@ struct MusicVideoSourcePickerView: View {
               .padding(8)
           }
           .overlay(alignment: .topTrailing) {
-            if video.isFavorite {
+            if dataManager.isFavorite(video.id) {
               Image(systemName: "heart.fill")
                 .font(.appMicro)
                 .foregroundStyle(.white)

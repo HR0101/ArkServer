@@ -36,6 +36,9 @@ struct MediaGridItem: View {
 
     @EnvironmentObject private var watchState: WatchStateStore
 
+    /// お気に入りか。置き場(`WatchStateStore`)へ問い合わせる。
+    private var isFavorite: Bool { watchState.isFavorite(video.id) }
+
     /// サムネイルの角丸。フォルダ／アルバムの表紙（FolderEntryTile）と同じ値にそろえる。
     static let thumbnailRadius: CGFloat = 10
 
@@ -132,15 +135,15 @@ struct MediaGridItem: View {
                     // メニューを開かなくてもワンクリックでトグルできるボタンにする。
                     if isHovering && !isTrashView {
                         Button(action: onToggleFavorite) {
-                            Image(systemName: video.isFavorite ? "heart.fill" : "heart")
+                            Image(systemName: isFavorite ? "heart.fill" : "heart")
                                 .font(.appBody)
                                 .foregroundStyle(.red)
                                 .padding(7)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .help(video.isFavorite ? "お気に入りから外す" : "お気に入りに追加")
-                    } else if video.isFavorite {
+                        .help(isFavorite ? "お気に入りから外す" : "お気に入りに追加")
+                    } else if isFavorite {
                         Image(systemName: "heart.fill")
                             .font(.appBody)
                             .foregroundStyle(.red)
@@ -192,7 +195,7 @@ struct MediaGridItem: View {
                 Button("元に戻す") { onRestore() }
                 Button("完全に削除…", role: .destructive) { showDeleteConfirmation = true }
             } else {
-                Button(video.isFavorite ? "お気に入りから外す" : "お気に入りに追加") { onToggleFavorite() }
+                Button(isFavorite ? "お気に入りから外す" : "お気に入りに追加") { onToggleFavorite() }
                 AppChoiceMenu("アルバムに移動") {
                     ForEach(moveTargetAlbums) { album in
                         Button(album.name) { onMoveToAlbum(album.id) }

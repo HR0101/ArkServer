@@ -17,6 +17,7 @@ nonisolated enum MusicVideoSourceSelection {
     selectedAlbumIDs: Set<UUID>,
     selectedVideoIDs: Set<UUID>,
     includeFavorites: Bool,
+    favoriteIDs: Set<UUID> = [],
     minimumDuration: Double = defaultMinimumDuration
   ) -> [UUID] {
     guard !selectedAlbumIDs.isEmpty || !selectedVideoIDs.isEmpty || includeFavorites else { return [] }
@@ -27,7 +28,7 @@ nonisolated enum MusicVideoSourceSelection {
     }
     return videos.compactMap { item in
       guard item.mediaType == .video, !item.isInTrash, item.duration >= minimumDuration else { return nil }
-      guard chosen.contains(item.id) || (includeFavorites && item.isFavorite) else { return nil }
+      guard chosen.contains(item.id) || (includeFavorites && favoriteIDs.contains(item.id)) else { return nil }
       return item.id
     }
   }

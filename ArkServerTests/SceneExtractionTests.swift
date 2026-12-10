@@ -12,14 +12,13 @@ struct SceneExtractionTests {
   func discoveryMixUsesMoodAndSeenFilters() throws {
     let short = tourVideo(duration: 90)
     let long = tourVideo(duration: 600)
-    var favorite = tourVideo(duration: 200)
-    favorite.isFavorite = true
+    let favorite = tourVideo(duration: 200)
     let all = [short, long, favorite]
     let shortMix = try PlaybackTourSession.mix(videos: all, mood: .short, seenIDs: [])
     #expect(shortMix.entries.map(\.video.id) == [short.id])
     let unseen = try PlaybackTourSession.mix(videos: all, mood: .unseen, seenIDs: [short.id, favorite.id])
     #expect(unseen.entries.map(\.video.id) == [long.id])
-    let favorites = try PlaybackTourSession.mix(videos: all, mood: .favorites, seenIDs: [])
+    let favorites = try PlaybackTourSession.mix(videos: all, mood: .favorites, seenIDs: [], favoriteIDs: [favorite.id])
     #expect(favorites.entries.map(\.video.id) == [favorite.id])
     #expect(throws: PlaybackTourError.self) {
       try PlaybackTourSession.mix(videos: all, mood: .unseen, seenIDs: Set(all.map(\.id)))

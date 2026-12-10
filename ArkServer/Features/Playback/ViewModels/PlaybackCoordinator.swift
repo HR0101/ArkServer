@@ -319,13 +319,15 @@ struct PlaybackTourSession: Identifiable, Equatable {
     return PlaybackTourSession(kind: .channels, entries: entries, channels: channels)
   }
 
-  static func mix(videos: [VideoItem], mood: Mood, seenIDs: Set<UUID>) throws -> PlaybackTourSession {
+  static func mix(
+    videos: [VideoItem], mood: Mood, seenIDs: Set<UUID>, favoriteIDs: Set<UUID> = []
+  ) throws -> PlaybackTourSession {
     let available = eligibleVideos(videos)
     let items: [VideoItem]
     switch mood {
     case .short: items = available.filter { $0.duration <= 180 }
     case .unseen: items = available.filter { !seenIDs.contains($0.id) }
-    case .favorites: items = available.filter(\.isFavorite)
+    case .favorites: items = available.filter { favoriteIDs.contains($0.id) }
     }
     guard !items.isEmpty else { throw PlaybackTourError.noMoodMatches }
     let preview = try preview(videos: items, seconds: mood == .short ? 30 : 60)
