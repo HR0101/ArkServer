@@ -67,6 +67,40 @@ final class WebSyncStore: @unchecked Sendable {
         }
     }
 
+    struct TagEntry: Codable, Equatable {
+        var tags: [String]
+        var at: Double
+
+        init(tags: [String], at: Double) {
+            self.tags = SmartAlbumEvaluator.normalizeTags(tags)
+            self.at = at
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            let rawTags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
+            tags = SmartAlbumEvaluator.normalizeTags(rawTags)
+            at = try c.decodeIfPresent(Double.self, forKey: .at) ?? 0
+        }
+    }
+
+    struct RatingEntry: Codable, Equatable {
+        var rating: Int
+        var at: Double
+
+        init(rating: Int, at: Double) {
+            self.rating = SmartAlbumEvaluator.clampRating(rating)
+            self.at = at
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            let rawRating = try c.decodeIfPresent(Int.self, forKey: .rating) ?? 0
+            rating = SmartAlbumEvaluator.clampRating(rawRating)
+            at = try c.decodeIfPresent(Double.self, forKey: .at) ?? 0
+        }
+    }
+
     /// 全フィールドが省略可。部分的な送信や古いクライアントを 400 で弾かず、欠損は空として扱う。
     struct SyncDoc: Codable {
         var schemaVersion: Int = 1
@@ -78,6 +112,12 @@ final class WebSyncStore: @unchecked Sendable {
         /// 履歴から個別削除した時刻。古い端末の履歴で削除済み項目が復活するのを防ぐ。
         var historyRemoved: [String: Double] = [:]
         var shortsFavs: [String: ShortMarkEntry] = [:]
+        /// 動画ごとのタグ配列（#121）。
+        var tags: [String: TagEntry] = [:]
+        /// 動画ごとの 0〜5 星評価（#121）。
+        var ratings: [String: RatingEntry] = [:]
+        /// スマートアルバム定義（#121、キーは rule.id.uuidString）。
+        var smartAlbums: [String: SmartAlbumRule] = [:]
 
         init() {}
 
@@ -90,6 +130,9 @@ final class WebSyncStore: @unchecked Sendable {
             history = try c.decodeIfPresent([HistoryEntry].self, forKey: .history) ?? []
             historyRemoved = try c.decodeIfPresent([String: Double].self, forKey: .historyRemoved) ?? [:]
             shortsFavs = try c.decodeIfPresent([String: ShortMarkEntry].self, forKey: .shortsFavs) ?? [:]
+            tags = try c.decodeIfPresent([String: TagEntry].self, forKey: .tags) ?? [:]
+            ratings = try c.decodeIfPresent([String: RatingEntry].self, forKey: .ratings) ?? [:]
+            smartAlbums = try c.decodeIfPresent([String: SmartAlbumRule].self, forKey: .smartAlbums) ?? [:]
         }
     }
 
@@ -100,6 +143,9 @@ final class WebSyncStore: @unchecked Sendable {
     private static let maxHistory = 200
     private static let maxFavorites = 5000
     private static let maxShortsFavs = 2000
+    private static let maxTags = 5000
+    private static let maxRatings = 5000
+    private static let maxSmartAlbums = 200
     /// お気に入りの「外した記録」を捨ててよくなるまでの猶予（90日）。
     /// これより新しい on:false は残さないと、他端末の古い配列で解除が巻き戻る。
     private static let tombstoneTTLms: Double = 90 * 24 * 60 * 60 * 1000
@@ -180,6 +226,9 @@ final class WebSyncStore: @unchecked Sendable {
             mergeFavorites(into: &merged, incoming: incoming, now: now)
             mergeShortsFavs(into: &merged, incoming: incoming, now: now)
             mergeHistory(into: &merged, incoming: incoming, now: now)
+            mergeTags(into: &merged, incoming: incoming, now: now)
+            mergeRatings(into: &merged, incoming: incoming, now: now)
+            mergeSmartAlbums(into: &merged, incoming: incoming, now: now)
             applyLimits(&merged, now: now)
             merged.schemaVersion = 1
             merged.updatedAt = now
@@ -283,6 +332,32 @@ final class WebSyncStore: @unchecked Sendable {
             .sorted { $0.at > $1.at }
     }
 
+    private func mergeTags(into merged: inout SyncDoc, incoming: SyncDoc, now: Double) {
+        for (id, entry) in incoming.tags {
+            let at = clamp(entry.at, now: now)
+            if let stored = merged.tags[id], stored.at > at { continue }
+            merged.tags[id] = TagEntry(tags: entry.tags, at: at)
+        }
+    }
+
+    private func mergeRatings(into merged: inout SyncDoc, incoming: SyncDoc, now: Double) {
+        for (id, entry) in incoming.ratings {
+            let at = clamp(entry.at, now: now)
+            if let stored = merged.ratings[id], stored.at > at { continue }
+            merged.ratings[id] = RatingEntry(rating: entry.rating, at: at)
+        }
+    }
+
+    private func mergeSmartAlbums(into merged: inout SyncDoc, incoming: SyncDoc, now: Double) {
+        for (id, rule) in incoming.smartAlbums {
+            let at = clamp(rule.updatedAt, now: now)
+            if let stored = merged.smartAlbums[id], stored.updatedAt > at { continue }
+            var clampedRule = rule
+            clampedRule.updatedAt = at
+            merged.smartAlbums[id] = clampedRule
+        }
+    }
+
     private func applyLimits(_ merged: inout SyncDoc, now: Double) {
         if merged.history.count > Self.maxHistory {
             merged.history = Array(merged.history.prefix(Self.maxHistory))
@@ -320,6 +395,31 @@ final class WebSyncStore: @unchecked Sendable {
             var trimmed: [String: ShortMarkEntry] = [:]
             for kv in keep { trimmed[kv.key] = kv.value }
             merged.shortsFavs = trimmed
+        }
+
+        if merged.tags.count > Self.maxTags {
+            let keep = merged.tags.sorted { $0.value.at > $1.value.at }.prefix(Self.maxTags)
+            var trimmed: [String: TagEntry] = [:]
+            for kv in keep { trimmed[kv.key] = kv.value }
+            merged.tags = trimmed
+        }
+
+        if merged.ratings.count > Self.maxRatings {
+            let keep = merged.ratings.sorted { $0.value.at > $1.value.at }.prefix(Self.maxRatings)
+            var trimmed: [String: RatingEntry] = [:]
+            for kv in keep { trimmed[kv.key] = kv.value }
+            merged.ratings = trimmed
+        }
+
+        merged.smartAlbums = merged.smartAlbums.filter { !$0.value.isDeleted || now - $0.value.updatedAt < Self.tombstoneTTLms }
+        if merged.smartAlbums.count > Self.maxSmartAlbums {
+            let keep = merged.smartAlbums.sorted { a, b in
+                if a.value.isDeleted != b.value.isDeleted { return !a.value.isDeleted }
+                return a.value.updatedAt > b.value.updatedAt
+            }.prefix(Self.maxSmartAlbums)
+            var trimmed: [String: SmartAlbumRule] = [:]
+            for kv in keep { trimmed[kv.key] = kv.value }
+            merged.smartAlbums = trimmed
         }
     }
 
