@@ -9,6 +9,7 @@ struct MainSidebarView: View {
     @EnvironmentObject var appSettings: AppSettings
     @EnvironmentObject private var watchState: WatchStateStore
     @Binding var selection: NavigationSelection?
+    var columnWidth: CGFloat = SidebarLayoutMetrics.defaultWidth
 
     @State private var albumSearchText = ""
     @State private var albumFilter = "すべて"
@@ -60,15 +61,15 @@ struct MainSidebarView: View {
     private let sidebarRowLeadingPadding: CGFloat = 16
     private let sidebarRowTrailingPadding: CGFloat = 10
 
-    // サイドバー行の横幅。`.frame(maxWidth: .infinity)` や HStack 内の `Spacer`、
-    // `.overlay(alignment:)`、GeometryReader での実測、DisclosureGroup など、
-    // 「利用可能な幅いっぱいに広げる」系のAPIを使うと、このビルド環境ではなぜか
-    // 行の中身（アイコン・文字）が描画位置ごと画面外に飛んでしまう現象があった。
-    // そのため、ContentView 側で決めているサイドバー列の幅（288pt）に
-    // 合わせた固定値を `.frame(width:)` に渡すことで回避している。
-    // 行の幅は、列の幅から左右の余白（10）とスクロールバーの分（15）を引いた値にしてある。
-    private let sidebarColumnWidth: CGFloat = 288
-    private let sidebarRowWidth: CGFloat = 253
+    // サイドバー列幅（ContentView 側でリサイズ可能）に応じて行幅を連動させる。
+    private var sidebarColumnWidth: CGFloat {
+        SidebarLayoutMetrics.clampedWidth(columnWidth)
+    }
+    private var sidebarRowWidth: CGFloat {
+        SidebarLayoutMetrics.rowWidth(forColumnWidth: sidebarColumnWidth)
+    }
+
+    @State private var collapsedSections: Set<SidebarAlbumSection> = []
 
     /// 展開中のフォルダ（動画/画像ツリーで独立させるため dropKey と同じキーを使う）。
     /// DisclosureGroup 標準の「＞」は当たり判定が小さいため、タイトルをクリックしても
@@ -322,15 +323,19 @@ struct MainSidebarView: View {
                       }
                     } else {
                       if albumFilter != "画像" {
-                        sidebarSectionTitle("動画アルバム")
-                        ForEach(viewModel.videoAlbumNodes) { node in
-                          sidebarAlbumNodeRow(node, isPhotoTree: false)
+                        collapsibleSectionHeader(.videos, count: viewModel.videoAlbumNodes.count)
+                        if !collapsedSections.contains(.videos) {
+                          ForEach(viewModel.videoAlbumNodes) { node in
+                            sidebarAlbumNodeRow(node, isPhotoTree: false)
+                          }
                         }
                       }
                       if albumFilter != "動画" {
-                        sidebarSectionTitle("画像アルバム")
-                        ForEach(viewModel.photoAlbumNodes) { node in
-                          sidebarAlbumNodeRow(node, isPhotoTree: true)
+                        collapsibleSectionHeader(.photos, count: viewModel.photoAlbumNodes.count)
+                        if !collapsedSections.contains(.photos) {
+                          ForEach(viewModel.photoAlbumNodes) { node in
+                            sidebarAlbumNodeRow(node, isPhotoTree: true)
+                          }
                         }
                       }
                     }
@@ -512,6 +517,44 @@ struct MainSidebarView: View {
         Label(title, systemImage: systemImage)
             .font(.appCaptionStrong)
             .foregroundStyle(NeomorphicTheme.ink)
+    }
+
+    private func collapsibleSectionHeader(_ section: SidebarAlbumSection, count: Int) -> some View {
+        let isCollapsed = collapsedSections.contains(section)
+        return Button {
+            withAnimation(.easeOut(duration: 0.14)) {
+                if isCollapsed {
+                    collapsedSections.remove(section)
+                } else {
+                    collapsedSections.insert(section)
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(NeomorphicTheme.muted)
+                    .frame(width: 10)
+                Image(systemName: section.symbolName)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(NeomorphicTheme.muted)
+                Text(section.displayTitle)
+                    .font(.appCaptionStrong)
+                    .foregroundStyle(NeomorphicTheme.muted)
+                Spacer(minLength: 0)
+                Text("\(count)")
+                    .font(.appMicro.monospacedDigit())
+                    .foregroundStyle(NeomorphicTheme.muted)
+            }
+            .padding(.leading, sidebarRowLeadingPadding - 2)
+            .padding(.trailing, sidebarRowTrailingPadding)
+            .padding(.vertical, 3)
+            .frame(width: sidebarRowWidth, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(section.displayTitle)（\(count)件）")
+        .accessibilityValue(isCollapsed ? "折りたたみ" : "展開中")
     }
 
     private func sidebarSectionTitle(_ title: String) -> some View {
