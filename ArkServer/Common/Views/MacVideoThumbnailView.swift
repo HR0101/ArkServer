@@ -307,12 +307,17 @@ struct MacVideoThumbnailView: View {
         customThumbnailTime: TimeInterval
     ) async -> Data? {
         let asset = AVURLAsset(url: fileURL)
-        let generator = AVAssetImageGenerator(asset: asset)
-        generator.appliesPreferredTrackTransform = true
-        generator.requestedTimeToleranceBefore = .zero
-        generator.requestedTimeToleranceAfter = .zero
-
         let duration = (try? await asset.load(.duration).seconds) ?? 0
+        let purpose: VideoThumbnailPurpose = thumbnailOption == .custom ? .timedPreview : .listThumbnail
+
+        let generator = AVAssetImageGenerator(asset: asset)
+        VideoThumbnailExtractionPolicy.configure(
+            generator,
+            purpose: purpose,
+            duration: duration,
+            targetSize: CGSize(width: 400, height: 400),
+            isOriginal: false
+        )
 
         // 設定で選ばれた抽出位置を先頭に、黒フレーム時のフォールバックを後ろに並べる
         let preferred = thumbnailOption.seconds(
