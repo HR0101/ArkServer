@@ -453,6 +453,19 @@ extension ServerViewModel {
             return self.serveFile(at: url, request: request)
         }
 
+        server["/video/:id/subtitle"] = protected { [weak self] request -> HttpResponse in
+            guard let self = self, let dataManager = self.dataManager,
+                  let videoIDString = request.params[":id"],
+                  let videoID = UUID(uuidString: videoIDString) else { return .notFound }
+            // スナップショットから解決する（メインスレッドを経由しない）。
+            let item = dataManager.snapshotLibrary.value.videos.first(where: { $0.id == videoID })
+            return MediaAPI.subtitleResponse(
+                item: item,
+                listDirectory: { try? FileManager.default.contentsOfDirectory(atPath: $0.path) },
+                readFile: MediaAPI.readSubtitleFile(at:)
+            ).swifterResponse
+        }
+
         server["/video/:id/prepare"] = protected { [weak self] request -> HttpResponse in
             guard let self = self, let dataManager = self.dataManager,
                   let rawIDStr = request.params[":id"], let parsedID = UUID(uuidString: rawIDStr) else { return .notFound }

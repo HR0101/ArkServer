@@ -53,6 +53,42 @@ nonisolated enum MediaAPI {
         return nil
     }
 
+    /// `GET /video/:id/subtitle` の応答。動画の隣にある字幕ファイル（`.srt` / `.vtt`）を WebVTT にして返す。
+    ///
+    /// - 元のファイルを動かさずに取り込んだ動画（`externalFilePath` あり）だけが対象。
+    ///   ライブラリへコピーした動画は，元のフォルダが分からないので 404。
+    /// - 候補は「動画と同じフォルダの中身」から `SubtitleLocator` が選ぶ（優先は言語なし → 日本語 → 英語 → その他）。
+    ///   クライアントからは字幕のパスや名前を受け取らないので，別のファイルを読ませることはできない。
+    /// - 読めない・大きすぎる・字幕が 1 件も無いときは 404。
+    /// ディスクへ触れる部分は引数で受け取る（テストで差し替えるため）。
+    static func subtitleResponse(
+        item: VideoItem?,
+        listDirectory: (URL) -> [String]?,
+        readFile: (URL) -> Data?
+    ) -> APIResponse {
+        guard let item, item.mediaType == .video,
+              let path = item.externalFilePath else { return .notFound }
+        let videoURL = URL(fileURLWithPath: path)
+        let directory = videoURL.deletingLastPathComponent()
+        guard let names = listDirectory(directory) else { return .notFound }
+
+        for name in SubtitleLocator.candidates(forVideoFileName: videoURL.lastPathComponent, in: names) {
+            // 先頭が読めなければ，次の候補へ（壊れた字幕のせいで，使える字幕まで返せなくならないように）。
+            guard let data = readFile(directory.appendingPathComponent(name)),
+                  let text = SubtitleParser.decode(data) else { continue }
+            let cues = SubtitleParser.parse(text)
+            if !cues.isEmpty { return .webVTT(SubtitleParser.webVTT(from: cues)) }
+        }
+        return .notFound
+    }
+
+    /// 字幕ファイルを読む（実ファイル用）。大きすぎるものは読まずに nil。
+    static func readSubtitleFile(at url: URL) -> Data? {
+        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize
+        if let size, size > SubtitleParser.maxByteCount { return nil }
+        return try? Data(contentsOf: url, options: .mappedIfSafe)
+    }
+
     /// サムネイルのキャッシュファイル名．
     static func thumbnailFileName(videoID: UUID, time: Double?, isOriginal: Bool, maxPixelSize: Int?) -> String {
         let id = videoID.uuidString

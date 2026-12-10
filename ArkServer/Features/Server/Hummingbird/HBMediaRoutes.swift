@@ -90,6 +90,18 @@ extension HBRouterFactory {
             return try await serveFile(at: url, request: request, context: context)
         }
 
+        group.get("video/:id/subtitle") { _, context in
+            guard let videoID = context.parameters.get("id").flatMap(UUID.init(uuidString:)) else {
+                return APIResponse.notFound.hbResponse
+            }
+            let item = library.snapshot().videos.first(where: { $0.id == videoID })
+            return MediaAPI.subtitleResponse(
+                item: item,
+                listDirectory: { try? FileManager.default.contentsOfDirectory(atPath: $0.path) },
+                readFile: MediaAPI.readSubtitleFile(at:)
+            ).hbResponse
+        }
+
         group.get("video/:id/prepare") { request, context in
             guard let videoID = context.parameters.get("id").flatMap(UUID.init(uuidString:)) else {
                 return APIResponse.notFound.hbResponse
