@@ -393,10 +393,11 @@ struct IconTile: View {
 struct StatusDot: View {
     let active: Bool
     @State private var pulse = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack {
-            if active {
+            if active && !reduceMotion {
                 Circle()
                     .fill(Color(red: 0.30, green: 0.78, blue: 0.45).opacity(0.35))
                     .frame(width: 16, height: 16)
@@ -409,8 +410,9 @@ struct StatusDot: View {
                 .frame(width: 9, height: 9)
         }
         .frame(width: 18, height: 18)
-        .onAppear { pulse = active }
-        .onChange(of: active) { _, newValue in pulse = newValue }
+        .accessibilityHidden(true)
+        .onAppear { pulse = active && !reduceMotion }
+        .onChange(of: active) { _, newValue in pulse = newValue && !reduceMotion }
     }
 }
 
