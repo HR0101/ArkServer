@@ -188,36 +188,40 @@ struct SettingsPageView: View {
   // MARK: - サーバー保護
 
   private var protection: some View {
-    SettingsSection(title: "サーバーの保護") {
-      SettingsGroup {
-        SettingsRow(
-          title: "認証オフでも削除操作にはPINを要求",
-          detail: "PIN認証をオフにしていても，完全削除・アルバム削除・サーバー停止のAPIにはPINを要求します．"
-        ) {
-          SettingsSwitch(title: "認証オフでも削除操作にはPINを要求", isOn: $webServerManager.requirePINForDeletion)
-        }
-        SettingsRow(
-          title: "サーバー表示名",
-          detail: "iOSアプリやブラウザに表示される名前です．空欄ならコンピュータ名を使います．変更はサーバーの再起動後に反映されます．"
-        ) {
-          TextField("コンピュータ名", text: $webServerManager.serverDisplayName)
-            .labelsHidden()
-            .textFieldStyle(.roundedBorder)
-            .frame(width: 200)
-        }
-        SettingsRow(
-          title: "アップロード上限",
-          detail: "受信中のファイルは丸ごとメモリに読み込まれるため，搭載メモリ（\(Self.physicalMemoryGB) GB）の半分までしか選べません．"
-        ) {
-          AppChoicePicker("アップロード上限", selection: $webServerManager.maxUploadGB) {
-            ForEach(ServerViewModel.uploadLimitOptionsGB, id: \.self) { gb in
-              Text("\(gb) GB").tag(gb)
-            }
+    VStack(alignment: .leading, spacing: 28) {
+      SettingsSection(title: "サーバーの保護") {
+        SettingsGroup {
+          SettingsRow(
+            title: "認証オフでも削除操作にはPINを要求",
+            detail: "PIN認証をオフにしていても，完全削除・アルバム削除・サーバー停止のAPIにはPINを要求します．"
+          ) {
+            SettingsSwitch(title: "認証オフでも削除操作にはPINを要求", isOn: $webServerManager.requirePINForDeletion)
           }
-          .labelsHidden()
-          .fixedSize()
+          SettingsRow(
+            title: "サーバー表示名",
+            detail: "iOSアプリやブラウザに表示される名前です．空欄ならコンピュータ名を使います．変更はサーバーの再起動後に反映されます．"
+          ) {
+            TextField("コンピュータ名", text: $webServerManager.serverDisplayName)
+              .labelsHidden()
+              .textFieldStyle(.roundedBorder)
+              .frame(width: 200)
+          }
+          SettingsRow(
+            title: "アップロード上限",
+            detail: "受信中のファイルは丸ごとメモリに読み込まれるため，搭載メモリ（\(Self.physicalMemoryGB) GB）の半分までしか選べません．"
+          ) {
+            AppChoicePicker("アップロード上限", selection: $webServerManager.maxUploadGB) {
+              ForEach(ServerViewModel.uploadLimitOptionsGB, id: \.self) { gb in
+                Text("\(gb) GB").tag(gb)
+              }
+            }
+            .labelsHidden()
+            .fixedSize()
+          }
         }
       }
+
+      RemoteAccessSettingsSection()
     }
   }
 
