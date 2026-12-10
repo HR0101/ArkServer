@@ -42,6 +42,12 @@ extension APIResponse {
             return Response(status: .ok, headers: headers, body: .init(byteBuffer: ByteBuffer(bytes: data)))
         case .text(let message):
             return Self.plain(.ok, message)
+        case .webVTT(let vtt):
+            return Response(
+                status: .ok,
+                headers: [.contentType: "text/vtt; charset=utf-8"],
+                body: .init(byteBuffer: ByteBuffer(string: vtt))
+            )
         case .badRequest(let message):
             return Self.plain(.badRequest, message)
         case .notFound:

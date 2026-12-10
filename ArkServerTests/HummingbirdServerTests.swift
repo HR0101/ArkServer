@@ -955,6 +955,40 @@ final class HummingbirdServerTests: XCTestCase {
     }
   }
 
+  /// 動画の隣の字幕（.srt）を WebVTT にして返す（#123）。参照で取り込んだ動画だけが対象。
+  func testSubtitleServesSiblingFileAsWebVTT() async throws {
+    try await withServer { server in
+      let directory = FileManager.default.temporaryDirectory.appendingPathComponent("hb-sub-\(UUID().uuidString)")
+      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+      defer { try? FileManager.default.removeItem(at: directory) }
+      try "x".write(to: directory.appendingPathComponent("movie.mp4"), atomically: true, encoding: .utf8)
+      try "1\n00:00:01,000 --> 00:00:03,000\n字幕です\n".write(
+        to: directory.appendingPathComponent("movie.srt"), atomically: true, encoding: .utf8)
+      let item = VideoItem(
+        id: UUID(), originalFilename: "movie.mp4", internalFilename: "", duration: 60, importDate: Date(),
+        creationDate: nil, fileHash: "h", externalFilePath: directory.appendingPathComponent("movie.mp4").path
+      )
+      server.library.snapshot.value = LibrarySnapshotData(videos: [item], albums: [])
+
+      let reply = try await send(server, path: "/video/\(item.id.uuidString)/subtitle", headers: Self.pinHeader)
+      XCTAssertEqual(reply.status, 200)
+      XCTAssertEqual(reply.headers["content-type"], "text/vtt; charset=utf-8")
+      XCTAssertTrue(reply.body.hasPrefix("WEBVTT"))
+      XCTAssertTrue(reply.body.contains("00:00:01.000 --> 00:00:03.000"))
+      XCTAssertTrue(reply.body.contains("字幕です"))
+
+      // PIN なしでは見せない（動画本体と同じ扱い）。字幕の無い動画・不正な ID は 404
+      let anonymous = try await send(server, path: "/video/\(item.id.uuidString)/subtitle")
+      XCTAssertEqual(anonymous.status, 401)
+      let unknown = try await send(server, path: "/video/\(UUID().uuidString)/subtitle", headers: Self.pinHeader)
+      XCTAssertEqual(unknown.status, 404)
+      let invalid = try await send(server, path: "/video/not-a-uuid/subtitle", headers: Self.pinHeader)
+      XCTAssertEqual(invalid.status, 404)
+      let traversal = try await send(server, path: "/video/..%2F..%2Fx/subtitle", headers: Self.pinHeader)
+      XCTAssertEqual(traversal.status, 404)
+    }
+  }
+
   func testVideoServesPartialContent() async throws {
     try await withServer { server in
       let item = try seedVideoFile(server)

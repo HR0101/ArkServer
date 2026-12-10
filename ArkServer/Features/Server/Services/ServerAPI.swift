@@ -11,6 +11,8 @@ nonisolated enum APIResponse: Sendable {
     case json(Data, noStore: Bool = false)
     /// 200 とプレーンテキスト．
     case text(String)
+    /// 200 と WebVTT（`text/vtt`）．ブラウザの `<track>` へ渡す字幕．
+    case webVTT(String)
     case badRequest(String)
     case notFound
     case conflict(String)

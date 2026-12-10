@@ -791,8 +791,13 @@ struct AppUpdaterTests {
         return (updater, defaults, session, suite)
     }
 
+    /// 更新の完了を待つ上限（10 ミリ秒 × 3,000 回 = 30 秒）。
+    private let updateFinishTimeoutTicks = 3_000
+
     private func finish(_ updater: AppUpdater) async {
-        for _ in 0..<500 {
+        // 終わったらすぐ返るので，上限は長めでよい。5 秒だと，DMG を開く hdiutil が，
+        // 全体のテストを動かしている最中の負荷で間に合わず，まれに「タイムアウト」で落ちていた。
+        for _ in 0..<updateFinishTimeoutTicks {
             if !updater.isBusy { return }
             try? await Task.sleep(for: .milliseconds(10))
         }
