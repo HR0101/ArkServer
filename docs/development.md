@@ -11,6 +11,7 @@
 - [テストの実行](#テストの実行)
 - [データの保存場所](#データの保存場所)
 - [ログ](#ログ)
+- [HTTP サーバーの実装（Hummingbird と Swifter）](#http-サーバーの実装hummingbird-と-swifter)
 - [ソース構成](#ソース構成)
 
 ## 動作環境
@@ -97,6 +98,21 @@ HTTP サーバー（Swifter 版・Hummingbird 版のどちらも）は，1 リ�
 
 - **診断バンドル**: メニュー「サーバー」→「診断バンドルを書き出す…」で ZIP を作ります．不具合の報告に添付するためのものです．中身は `report.txt`（アプリ・環境・ライブラリの件数・ストレージの使用量），`access.log`（直近 2,000 行），`update.log`（直近 500 行）だけです．IP の最後の 1 つ（IPv6 は全体），ホームのパス，`pin=` の値は伏せます．動画やアルバムの名前，PIN，接続先の URL は含めません．実装は `Features/Diagnostics/` と `MediaServerKit` の `Diagnostics.swift` です．
 - **`GET /healthz`**: 監視ツール向けです．PIN なしでは `{"status":"ok"}`（`ok` / `degraded` / `error`）だけを返し，有効な PIN（認証オフなら無条件）があれば，稼働時間・ライブラリの状態・ディスクの空きも返します．ライブラリを使えない（`error`）ときだけ 503 です．
+
+## HTTP サーバーの実装（Hummingbird と Swifter）
+
+ブラウザ UI と iPhone アプリ向けの HTTP サーバーは，**既定では Hummingbird 2 版**で動きます（#119）．従来の Swifter 版は，問題が出たときに戻れるよう残してあります．
+
+- **Swifter 版へ戻す**: 次のどちらかを設定して，サーバーを起動し直します．
+
+  ```bash
+  defaults write hr.AllServerForMac serverEngine swifter
+  ```
+
+  アプリの起動引数 `-serverEngine swifter` でも指定できます．既定に戻すときは，`defaults delete hr.AllServerForMac serverEngine` を実行します．
+- **値の読み方**: `swifter`（大文字小文字・前後の空白は問いません）のときだけ Swifter 版で，未設定・`hummingbird`・書き間違いなど，それ以外はすべて Hummingbird 版です．書き間違いで，意図せず古い版へ戻ることを避けるためです．
+- **今どちらで動いているか**: 診断バンドルの `serverEngine` に `hummingbird` か `swifter` が入ります．アクセスログと API の応答は，どちらの版でも同じ形式です（応答の `Server` ヘッダーだけ，Swifter 版は `Swifter 1.0`，Hummingbird 版は `ArkServer` です）．
+- **API の仕様は共通です**: ルートの一覧は [api.md](api.md) にあり，`APIDocsDriftTests` が Swifter 版の登録と突き合わせて，書き漏れを検出します．
 
 ## ソース構成
 
