@@ -21,6 +21,8 @@ struct RailCountsTests {
     library.videos = items
     library.albums = [Album(id: UUID(), name: LibraryViewModel.allVideosAlbumName, videoIDs: items.map(\.id), type: .video)]
     let watchState = WatchStateStore(store: WebSyncStore(rootURL: root, persistenceEnabled: false))
+    // アプリでは AppViewModel が起動時に繋ぐ。お気に入りの置き場は watchState ひとつ。
+    library.attachFavoriteStore(watchState)
     let model = RailCountsModel(dataManager: library, watchState: watchState)
 
     #expect(model.counts.videos == 3)

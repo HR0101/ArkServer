@@ -8,6 +8,7 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 import Vision
+import OSLog
 
 struct SystemTrashFailure: Codable, Equatable, Sendable {
     let videoID: UUID
@@ -248,28 +249,79 @@ extension LibraryViewModel {
 
     // MARK: - Favorites & Trash
 
-    /// ゴミ箱を除いたお気に入り
-    var favoriteVideos: [VideoItem] { videos.filter { $0.isFavorite && !$0.isInTrash } }
+    /// お気に入りの ID。置き場は `WatchStateStore`（`websync.json`）ひとつだけで，ここは問い合わせの窓口。
+    /// 置き場を繋ぐ前は空(メモリ上に別の持ち場を作らない。置き場が 2 つになるのを防ぐため)。
+    var favoriteIDs: Set<UUID> {
+        favoriteStore?.favoriteIDs ?? []
+    }
 
-    /// クライアント共有の保管庫（websync.json）側のお気に入りを取り込む。
+    func isFavorite(_ id: UUID) -> Bool {
+        favoriteStore?.isFavorite(id) ?? false
+    }
+
+    /// ゴミ箱を除いたお気に入り
+    var favoriteVideos: [VideoItem] {
+        let ids = favoriteIDs
+        return videos.filter { ids.contains($0.id) && !$0.isInTrash }
+    }
+
+    /// お気に入りの置き場を繋ぐ。
     ///
-    /// **保管庫が知っている項目にしか触らない**。全体を「正」として上書きすると、
-    /// websync.json を失った・消した時に Mac のお気に入りまで巻き添えで消える。
-    func applyFavoriteMarks(_ marks: [UUID: Bool]) {
-        guard !marks.isEmpty else { return }
-        var didChange = false
-        let updated = videos.map { item -> VideoItem in
-            // ゴミ箱の中身はお気に入りを持たない決まりなので、取り込みでも復活させない。
-            guard !item.isInTrash, let mark = marks[item.id], item.isFavorite != mark else { return item }
-            didChange = true
+    /// 以前は Mac 本体の `library.json`（`VideoItem.isFavorite`）と，ブラウザ・iOS の `websync.json` の 2 か所に
+    /// 持ち，双方向に同期していた。置き場を `websync.json` のひとつにしたので，同期は無い。
+    /// - 置き場が変わると，この画面側(`objectWillChange`)へ知らせ，一覧が描き直される。
+    /// - 旧版が `library.json` に残したお気に入りは，ライブラリを読み終えた時点で 1 回だけ置き場へ移す。
+    func attachFavoriteStore(_ store: WatchStateStore) {
+        favoriteStore = store
+        favoriteObservers.removeAll()
+
+        store.$favorites
+            .dropFirst()
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &favoriteObservers)
+
+        $videos
+            .filter { !$0.isEmpty }
+            .first()
+            .sink { [weak self] _ in
+                // videos の通知を受けている最中に videos を書き換えると入れ子の送信になる。次のループへ送る。
+                Task { @MainActor [weak self] in self?.migrateLegacyFavorites() }
+            }
+            .store(in: &favoriteObservers)
+    }
+
+    /// 旧版の `library.json` に残るお気に入りを，置き場へ移す(1 回だけ)。
+    ///
+    /// **置き場がすでに知っている項目には触らない**(置き場は変更時刻を持ち，他の端末の付け外しも入っているため)。
+    /// 移したあとは旧データ欄を空にして保存し，次回以降は読まない。
+    /// ゴミ箱の中身はお気に入りを持たない決まりなので，移さない。
+    func migrateLegacyFavorites() {
+        guard let favoriteStore, videos.contains(where: \.legacyIsFavorite) else { return }
+        let unknown = videos
+            .filter { $0.legacyIsFavorite && !$0.isInTrash && favoriteStore.favorites[$0.id] == nil }
+            .map(\.id)
+        if !unknown.isEmpty {
+            favoriteStore.setFavorite(videoIDs: unknown, isFavorite: true)
+        }
+        videos = videos.map { item in
+            guard item.legacyIsFavorite else { return item }
             var next = item
-            next.isFavorite = mark
+            next.legacyIsFavorite = false
             return next
         }
-        guard didChange else { return }
-        videos = updated
         saveData()
     }
+
+    /// お気に入りを付け外しする。書き込み先は置き場ひとつだけ。
+    /// 置き場を繋ぐ前は何もしない(アプリでは `AppViewModel` が起動時に繋ぐので，起こらない)。
+    private func setFavorite(videoIDs: [UUID], isFavorite: Bool) {
+        guard let favoriteStore else {
+            AppLog.sync.warning("お気に入りの置き場が未接続のため，付け外しを無視しました")
+            return
+        }
+        favoriteStore.setFavorite(videoIDs: videoIDs, isFavorite: isFavorite)
+    }
+
     /// ゴミ箱内のアイテム
     var trashedVideos: [VideoItem] { videos.filter { $0.isInTrash } }
 
@@ -280,15 +332,9 @@ extension LibraryViewModel {
     /// 指定アイテムのお気に入りを切り替える（1つでも未登録があれば全て登録、なければ全て解除）
     func toggleFavorite(videoIDs: [UUID]) {
         let ids = Set(videoIDs)
-        let shouldFavorite = videos.contains { ids.contains($0.id) && !$0.isFavorite }
-        videos = videos.map { item in
-            guard ids.contains(item.id) else { return item }
-            var updated = item
-            updated.isFavorite = shouldFavorite
-            return updated
-        }
-        saveData()
-        favoriteChangeHandler?(Array(ids), shouldFavorite)
+        let current = favoriteIDs
+        let shouldFavorite = videos.contains { ids.contains($0.id) && !current.contains($0.id) }
+        setFavorite(videoIDs: Array(ids), isFavorite: shouldFavorite)
     }
 
     func moveToTrash(videoIDs: [UUID]) {
@@ -297,13 +343,12 @@ extension LibraryViewModel {
             guard ids.contains(item.id) else { return item }
             var updated = item
             updated.isInTrash = true
-            updated.isFavorite = false
             updated.trashedDate = Date()
             return updated
         }
         saveData()
-        // ゴミ箱行きでお気に入りを外したことを共有しないと、他の端末から復活してしまう。
-        favoriteChangeHandler?(Array(ids), false)
+        // ゴミ箱の中身はお気に入りを持たない決まり。外したことも置き場に残さないと、他の端末から復活してしまう。
+        setFavorite(videoIDs: Array(ids), isFavorite: false)
     }
 
     func restoreFromTrash(videoIDs: [UUID]) {

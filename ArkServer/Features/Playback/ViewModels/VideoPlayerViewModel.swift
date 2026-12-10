@@ -764,17 +764,16 @@ final class VideoPlayerViewModel: ObservableObject {
 
     // MARK: - お気に入り
 
-    /// 観ている最中に付け外しする。一覧側と同じ `LibraryViewModel.toggleFavorite` を通すので、
-    /// iPhone・ブラウザへの橋渡し（`AppViewModel.bridgeFavorites()`）もそのまま働く。
+    /// 観ている最中に付け外しする。一覧側と同じ `LibraryViewModel.toggleFavorite` を通し、
+    /// 書き込み先は置き場(`WatchStateStore`、iPhone・ブラウザと共有)ひとつだけ。
     func toggleCurrentVideoFavorite() {
         dataManager.toggleFavorite(videoIDs: [currentVideo.id])
         refreshFavoriteState()
     }
 
-    /// `dataManager.videos` を正として読み直す。
+    /// 置き場(`WatchStateStore`)を正として読み直す。
     private func refreshFavoriteState() {
-        let id = currentVideo.id
-        isCurrentVideoFavorite = dataManager.videos.first(where: { $0.id == id })?.isFavorite ?? false
+        isCurrentVideoFavorite = watchState.isFavorite(currentVideo.id)
     }
 
     // MARK: - 再生速度
