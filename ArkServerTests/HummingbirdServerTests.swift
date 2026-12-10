@@ -100,7 +100,7 @@ final class HummingbirdServerTests: XCTestCase {
           record("prepare \(quality) retry=\(retry)")
           return proxyStatus.value
         },
-        deleteAllProxies: { [self] in record("deleteAllProxies") },
+        deleteProxies: { [self] videoID in record("deleteProxies \(videoID)") },
         importUpload: { [self] tempURL, albumID, filename in
           let text = (try? String(contentsOf: tempURL, encoding: .utf8)) ?? "<unreadable>"
           importedContents.value.append(text)
@@ -262,6 +262,11 @@ final class HummingbirdServerTests: XCTestCase {
       XCTAssertEqual(reply.headers["x-content-type-options"], "nosniff")
       XCTAssertEqual(reply.headers["referrer-policy"], "no-referrer")
       XCTAssertTrue(reply.headers["content-security-policy"]?.contains("frame-ancestors 'none'") == true)
+      // スクリプトは，ページのハッシュで指定したものだけ。'unsafe-inline' は許さない（Swifter 版と同じ CSP）。
+      // このテストのページにはスクリプトが無いので，ハッシュは付かず，'self' だけになる。
+      let scriptDirective = reply.headers["content-security-policy"]?
+        .split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }.first { $0.hasPrefix("script-src") }
+      XCTAssertEqual(scriptDirective, "script-src 'self'")
     }
   }
 
@@ -821,12 +826,19 @@ final class HummingbirdServerTests: XCTestCase {
 
   func testProxyDeletionAndShutdown() async throws {
     try await withServer { server in
-      let proxy = try await send(server, method: "DELETE", path: "/video/\(UUID().uuidString)/proxy", headers: Self.pinHeader)
+      let videoID = UUID()
+      let proxy = try await send(server, method: "DELETE", path: "/video/\(videoID.uuidString.lowercased())/proxy", headers: Self.pinHeader)
       XCTAssertEqual(proxy.status, 200)
+      // UUID として読めない ID（パスをたどる値を含む）は，何も消さずに 400
+      let invalid = try await send(server, method: "DELETE", path: "/video/not-a-uuid/proxy", headers: Self.pinHeader)
+      XCTAssertEqual(invalid.status, 400)
+      let traversal = try await send(server, method: "DELETE", path: "/video/..%2F..%2Fx/proxy", headers: Self.pinHeader)
+      XCTAssertEqual(traversal.status, 400)
       let shutdown = try await send(server, method: "POST", path: "/server/shutdown", headers: Self.pinHeader)
       XCTAssertEqual(shutdown.status, 200)
       XCTAssertEqual(shutdown.body, "Shutdown initiated")
-      XCTAssertEqual(server.media.calls.value, ["deleteAllProxies", "shutdown"])
+      // 指定した動画の分だけを，大文字の正規形で消す。不正な ID では呼ばれない
+      XCTAssertEqual(server.media.calls.value, ["deleteProxies \(videoID.uuidString)", "shutdown"])
     }
   }
 

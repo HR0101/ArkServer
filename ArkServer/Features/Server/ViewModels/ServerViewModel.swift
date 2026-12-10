@@ -468,8 +468,8 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
                     return ProxyPrepareStatus(state: "generating", progress: 0, message: nil)
                 }
             },
-            deleteAllProxies: {
-                await MainActor.run { dataManager.deleteAllProxies() }
+            deleteProxies: { videoID in
+                await MainActor.run { _ = dataManager.deleteProxies(videoID: videoID) }
             },
             importUpload: { tempURL, albumID, filename in
                 Task { @MainActor in

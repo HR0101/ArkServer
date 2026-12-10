@@ -18,7 +18,8 @@ nonisolated struct HBMediaServices: Sendable {
     var noteTimedThumbnailWritten: @Sendable (_ directory: URL) -> Void
     var placeholderThumbnail: @Sendable () -> Data
     var prepareProxy: @Sendable (_ videoID: UUID, _ quality: String, _ retry: Bool) async -> ProxyPrepareStatus
-    var deleteAllProxies: @Sendable () async -> Void
+    /// 指定した動画のプロキシだけを消す（#86）．以前は ID を見ずに全動画のプロキシを消していた．
+    var deleteProxies: @Sendable (_ videoID: String) async -> Void
     /// 受け取ったファイルの取り込みを予約する（取り込みの完了は待たない）．取り込み後に一時ファイルを消す．
     var importUpload: @Sendable (_ tempURL: URL, _ albumID: UUID, _ filename: String) -> Void
     /// アプリを終了する（応答を返したあとに行う）．
@@ -180,8 +181,12 @@ extension HBRouterFactory {
             return APIResponse.text("Trash emptied").hbResponse
         }
 
-        group.delete("video/:id/proxy") { _, _ in
-            await media.deleteAllProxies()
+        group.delete("video/:id/proxy") { _, context in
+            // ID はファイル名の一部になるので，UUID として正しいものだけを受け付ける（Swifter 版と同じ）．
+            guard let idString = context.parameters.get("id"), let videoID = UUID(uuidString: idString) else {
+                return APIResponse.badRequest("Invalid video ID").hbResponse
+            }
+            await media.deleteProxies(videoID.uuidString)
             return APIResponse.text("Deleted").hbResponse
         }
 
