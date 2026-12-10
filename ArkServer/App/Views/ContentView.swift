@@ -48,7 +48,15 @@ struct ContentView: View {
             }
 
             if let error = dataManager.storageInitializationError {
-                LibraryStorageInitializationErrorView(error: error)
+                LibraryStorageInitializationErrorView(
+                    error: error,
+                    onRetry: { dataManager.retryStorageInitialization() }
+                )
+            } else if let failure = dataManager.libraryLoadFailure {
+                LibraryLoadFailureView(
+                    failure: failure,
+                    onRetry: { dataManager.retryLoadingLibrary() }
+                )
             } else {
                 // 再生中はライブラリ画面を本当に破棄する。opacity 0 で残すと、
                 // ホームの1秒ごとのシステム監視・アルバム一覧のサムネイル・影付きカードが
@@ -56,6 +64,8 @@ struct ContentView: View {
                 // 独立した兄弟Viewなので、こちらを外しても探索位置は保持される。
                 if shouldShowLibraryView {
                     libraryView
+                    StorageStatusBanners(library: dataManager, server: viewModel.webServerManager)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 }
 
                 if let albumID = playbackCoordinator.variantFinderAlbumID {
@@ -497,8 +507,147 @@ struct ContentView: View {
     }
 }
 
+/// 保存先・保存結果の警告バナー．保存に失敗したときと，読み取り専用で開いているときに，画面の上部へ出す．
+private struct StorageStatusBanners: View {
+    @ObservedObject var library: LibraryViewModel
+    @ObservedObject var server: ServerViewModel
+
+    var body: some View {
+        VStack(spacing: 8) {
+            if let version = library.libraryReadOnlySchemaVersion {
+                banner(
+                    icon: "lock.fill",
+                    message: "このライブラリは新しい形式（v\(version)）で保存されているため，読み取り専用で開いています．変更は保存されません．アプリを最新版に更新してください．",
+                    actions: [
+                        .init(title: "Finder で確認", systemImage: "folder") { revealInFinder(library.dataFileURL.path) },
+                    ]
+                )
+            }
+            if let failure = library.librarySaveFailure {
+                banner(
+                    icon: "exclamationmark.triangle.fill",
+                    message: "ライブラリを保存できませんでした．\(failure.reason)　ディスクの空き容量と書き込み権限を確認してください．",
+                    actions: [
+                        .init(title: "再試行", systemImage: "arrow.clockwise") { library.retrySavingLibrary() },
+                        .init(title: "Finder で確認", systemImage: "folder") { revealInFinder(failure.filePath) },
+                    ]
+                )
+            }
+            if let message = server.syncSaveFailureMessage {
+                banner(
+                    icon: "exclamationmark.triangle.fill",
+                    message: "再生位置・履歴・お気に入りを保存できませんでした．\(message)",
+                    actions: [
+                        .init(title: "再試行", systemImage: "arrow.clockwise") { server.retrySyncSave() },
+                    ]
+                )
+            }
+        }
+        .padding(.top, 8)
+        .padding(.horizontal, 16)
+    }
+
+    private struct BannerAction: Identifiable {
+        let title: String
+        let systemImage: String
+        let run: () -> Void
+        var id: String { title }
+    }
+
+    private func banner(icon: String, message: String, actions: [BannerAction]) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: icon)
+                .foregroundStyle(.orange)
+            Text(message)
+                .font(.appCaptionStrong)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            ForEach(actions) { action in
+                Button(action: action.run) {
+                    Label(action.title, systemImage: action.systemImage)
+                }
+                .controlSize(.small)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: 760)
+        .background(NeomorphicTheme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.orange.opacity(0.6), lineWidth: 1))
+    }
+}
+
+/// Finder で，指定のパス（無ければ存在する一番近い親フォルダ）を見せる．
+private func revealInFinder(_ path: String) {
+    NSWorkspace.shared.activateFileViewerSelecting([LibraryViewModel.nearestExistingURL(forPath: path)])
+}
+
+/// ライブラリの読み込みに失敗したときの画面．空のライブラリで初期化・上書きしないために，ここで止める．
+private struct LibraryLoadFailureView: View {
+    let failure: LibraryLoadFailure
+    let onRetry: () -> Void
+
+    var body: some View {
+        VStack(spacing: 24) {
+            Image(systemName: "externaldrive.badge.exclamationmark")
+                .font(.system(size: 52, weight: .semibold))
+                .foregroundStyle(.red)
+
+            VStack(spacing: 8) {
+                Text(failure.title)
+                    .font(.appTitle)
+                Text("データを保護するため，空のライブラリでの初期化と上書き保存を止めています．")
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+
+            VStack(alignment: .leading, spacing: 14) {
+                row(title: "ファイル", value: failure.filePath)
+                row(title: "原因", value: failure.reason)
+                row(title: "対処", value: failure.recoverySuggestion)
+            }
+            .padding(20)
+            .frame(maxWidth: 680, alignment: .leading)
+            .background(NeomorphicTheme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+            HStack(spacing: 12) {
+                Button(action: onRetry) {
+                    Label("再試行", systemImage: "arrow.clockwise")
+                }
+                .keyboardShortcut(.defaultAction)
+
+                Button {
+                    revealInFinder(failure.filePath)
+                } label: {
+                    Label("Finder で確認", systemImage: "folder")
+                }
+
+                Button("終了") {
+                    NSApplication.shared.terminate(nil)
+                }
+                .keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(40)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func row(title: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.appCaptionStrong)
+                .foregroundStyle(.secondary)
+            Text(value)
+                .textSelection(.enabled)
+        }
+    }
+}
+
 private struct LibraryStorageInitializationErrorView: View {
     let error: LibraryStorageInitializationError
+    let onRetry: () -> Void
+
+    /// ディレクトリを作れなかった場合だけ，その場で再試行できる．保存先の URL が取れない場合は再起動が必要．
+    private var canRetry: Bool { error.stage == .directoryCreation }
 
     var body: some View {
         VStack(spacing: 24) {
@@ -525,6 +674,19 @@ private struct LibraryStorageInitializationErrorView: View {
             .background(NeomorphicTheme.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
 
             HStack(spacing: 12) {
+                if canRetry {
+                    Button(action: onRetry) {
+                        Label("再試行", systemImage: "arrow.clockwise")
+                    }
+                    .keyboardShortcut(.defaultAction)
+                }
+
+                Button {
+                    revealInFinder(error.targetPath)
+                } label: {
+                    Label("Finder で確認", systemImage: "folder")
+                }
+
                 Button {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(

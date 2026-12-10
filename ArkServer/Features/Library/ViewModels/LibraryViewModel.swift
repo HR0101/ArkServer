@@ -78,7 +78,12 @@ struct LibraryStorageInitializationError: Equatable {
   let reason: String
 
   var recoverySuggestion: String {
-    "フォルダの読み書き権限，ディスクの空き容量，保存先ボリュームの接続状態を確認し，アプリを再起動してください．"
+    switch stage {
+    case .directoryCreation:
+      return "フォルダの読み書き権限，ディスクの空き容量，保存先ボリュームの接続状態を確認し，「再試行」を押してください．"
+    case .moviesDirectoryLookup, .downloadsDirectoryLookup:
+      return "macOS が保存先のフォルダを返しませんでした．フォルダの権限を確認し，アプリを再起動してください．"
+    }
   }
 
   static func directoryLookup(
@@ -233,8 +238,21 @@ class LibraryViewModel: ObservableObject {
     let proxyStorageURL: URL
     let dataFileURL: URL
     let storageEnvironment: LibraryStorageEnvironment
+    /// 保存先の準備（ディレクトリ作成）をやり直すために覚えておく．
+    private var storageDirectoriesToPrepare: [URL] = []
 
     @Published private(set) var storageInitializationError: LibraryStorageInitializationError?
+
+    /// ライブラリの読み込みに失敗した理由．nil でなければ，空で初期化せず画面で復旧を促す．
+    @Published var libraryLoadFailure: LibraryLoadFailure?
+
+    /// 直近の保存に失敗していれば，その内容．画面の警告バナーに出す．
+    @Published var librarySaveFailure: LibrarySaveFailure?
+
+    /// このビルドより新しい形式のライブラリを開いたとき，その形式の版．nil でなければ読み取り専用．
+    @Published var libraryReadOnlySchemaVersion: Int?
+
+    var isLibraryReadOnly: Bool { libraryReadOnlySchemaVersion != nil }
 
     var isStorageReady: Bool {
         storageInitializationError == nil
@@ -351,11 +369,27 @@ class LibraryViewModel: ObservableObject {
         self.dataFileURL = paths.dataFileURL
         self.storageInitializationError = initializationError
 
+        self.storageDirectoriesToPrepare = paths.directoriesToPrepare
+
         guard initializationError == nil else { return }
         guard prepareStorageDirectories(paths.directoriesToPrepare) else {
             return
         }
 
+        finishStartup()
+    }
+
+    /// 保存先の準備に失敗していた場合の再試行．ディレクトリの作成だけをやり直し，成功したら通常の起動処理へ進む．
+    /// 保存先の URL そのものが取得できなかった場合は，この場で直せないので何もしない（アプリの再起動が必要）．
+    func retryStorageInitialization() {
+        guard let error = storageInitializationError, error.stage == .directoryCreation else { return }
+        guard prepareStorageDirectories(storageDirectoriesToPrepare) else { return }
+        storageInitializationError = nil
+        finishStartup()
+    }
+
+    /// 保存先の準備ができたあとの起動処理（二重起動の検出，読み込みの開始，終了時の保存の登録）．
+    private func finishStartup() {
         // 二重起動の検出。Xcodeからの実行と/Applications版は別アプリとして同時起動でき、
         // 両方が同じ library.json をデバウンス保存すると後勝ちでサイレントにデータが失われる。
         // flock はプロセス終了（クラッシュ含む）で自動解放されるため、確実に片方だけが書ける。
