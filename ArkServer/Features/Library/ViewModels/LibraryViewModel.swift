@@ -180,6 +180,13 @@ class LibraryViewModel: ObservableObject {
     /// HTTPルート（ワーカースレッド）用の読み取り専用スナップショット。
     /// videos/albums の didSet で常に同期される（配列の代入は CoW なので軽い）。
     nonisolated let snapshotLibrary = LockedBox<LibrarySnapshotData>(LibrarySnapshotData(videos: [], albums: []))
+
+    /// HTTP ワーカースレッド（`/video/:id/prepare`）が Main スレッドをブロックせずに参照できるプロキシ進捗/失敗のスナップショット。
+    nonisolated struct ProxyStatusSnapshot: Sendable {
+        var progressMap: [String: Double] = [:]
+        var failureMap: [String: String] = [:]
+    }
+    nonisolated let snapshotProxyState = LockedBox<ProxyStatusSnapshot>(ProxyStatusSnapshot())
     @Published var duplicateCheckStates: [UUID: DuplicateCheckState] = [:]
     @Published var isDuplicateCheckRunning = false
     @Published var linkedFolderConflicts: [LinkedFolderConflict] = []
@@ -238,8 +245,8 @@ class LibraryViewModel: ObservableObject {
     nonisolated let appRootURL: URL
     nonisolated let videoStorageURL: URL
     nonisolated let downloadStorageURL: URL
-    let thumbnailStorageURL: URL
-    let proxyStorageURL: URL
+    nonisolated let thumbnailStorageURL: URL
+    nonisolated let proxyStorageURL: URL
     let dataFileURL: URL
     let storageEnvironment: LibraryStorageEnvironment
     /// 保存先の準備（ディレクトリ作成）をやり直すために覚えておく．
@@ -309,9 +316,20 @@ class LibraryViewModel: ObservableObject {
     let linkedFolderScanStatus = LinkedFolderScanStatus()
 
     // key: "<videoID>_<quality>", 値: 0...1 の進捗、nil = 生成していない
-    var proxyProgressMap: [String: Double] = [:]
+    var proxyProgressMap: [String: Double] = [:] {
+        didSet { refreshProxySnapshot() }
+    }
     /// オンデマンド変換の直近の失敗理由です。明示的に再試行するまで保持します。
-    var proxyFailureMap: [String: String] = [:]
+    var proxyFailureMap: [String: String] = [:] {
+        didSet { refreshProxySnapshot() }
+    }
+
+    private func refreshProxySnapshot() {
+        snapshotProxyState.value = ProxyStatusSnapshot(
+            progressMap: proxyProgressMap,
+            failureMap: proxyFailureMap
+        )
+    }
 
     var pendingSaveTask: Task<Void, Never>?
     var libraryLoadTask: Task<Void, Never>?

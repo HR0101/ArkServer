@@ -5,6 +5,35 @@ import MediaServerKit
 import Swifter
 
 extension ServerViewModel {
+    private nonisolated enum MainBridgeOutcome<Value> {
+        case value(Value)
+        case unavailable(HttpResponse)
+    }
+
+    private nonisolated func runOnMainValue<T: Sendable>(
+        _ work: @escaping @Sendable @MainActor () -> T
+    ) -> MainBridgeOutcome<T> {
+        switch mainThreadBridge.run(work) {
+        case .completed(let value):
+            return .value(value)
+        case .shuttingDown, .timedOut:
+            let body = Array(#"{"error":"server_busy_or_stopping"}"#.utf8)
+            return .unavailable(.raw(503, "Service Unavailable", ["Content-Type": "application/json"], { try? $0.write(body) }))
+        }
+    }
+
+    private nonisolated func runOnMainOrUnavailable(
+        _ work: @escaping @Sendable @MainActor () -> Void
+    ) -> HttpResponse? {
+        switch mainThreadBridge.run(work) {
+        case .completed:
+            return nil
+        case .shuttingDown, .timedOut:
+            let body = Array(#"{"error":"server_busy_or_stopping"}"#.utf8)
+            return .raw(503, "Service Unavailable", ["Content-Type": "application/json"], { try? $0.write(body) })
+        }
+    }
+
     // MARK: - API Routes
     func setupRoutes() {
         // 起動時のライブラリの状態を，/healthz が読むスナップショットへ反映する
@@ -132,8 +161,10 @@ extension ServerViewModel {
             case .respond(let response):
                 return response.swifterResponse
             case .run(let open):
-                DispatchQueue.main.sync {
+                if let unavailable = self.runOnMainOrUnavailable({
                     self.remotePlaybackSession.open(playlist: open.playlist, current: open.current)
+                }) {
+                    return unavailable
                 }
                 return APIResponse.text("Opened").swifterResponse
             }
@@ -145,8 +176,14 @@ extension ServerViewModel {
             case .respond(let response):
                 return response.swifterResponse
             case .run(let command):
-                let handled = DispatchQueue.main.sync {
+                let handled: Bool
+                switch self.runOnMainValue({
                     self.remotePlaybackSession.perform(command)
+                }) {
+                case .value(let value):
+                    handled = value
+                case .unavailable(let errorResponse):
+                    return errorResponse
                 }
                 return RemotePlaybackAPI.commandResult(
                     handled: handled,
@@ -170,8 +207,12 @@ extension ServerViewModel {
                 return response.swifterResponse
             case .run(let create):
                 // 予約(async)だけして即OKを返すと、直後の一覧取得に反映前の状態が返る。
-                // 変更系は低頻度なので、メインスレッドでの反映完了を待ってから応答する。
-                _ = DispatchQueue.main.sync { dataManager.createAlbum(name: create.name, type: create.type) }
+                // 変更系は低頻度なので、ブリッジ経由でメインスレッドでの反映完了を待ってから応答する。
+                if let unavailable = self.runOnMainOrUnavailable({
+                    _ = dataManager.createAlbum(name: create.name, type: create.type)
+                }) {
+                    return unavailable
+                }
                 return APIResponse.text("Created").swifterResponse
             }
         }
@@ -185,7 +226,9 @@ extension ServerViewModel {
                   album.name != LibraryViewModel.allPhotosAlbumName else {
                 return .badRequest(.text("System albums cannot be deleted"))
             }
-            DispatchQueue.main.sync { dataManager.deleteAlbum(albumID: id) }
+            if let unavailable = self.runOnMainOrUnavailable({ dataManager.deleteAlbum(albumID: id) }) {
+                return unavailable
+            }
             return .ok(.text("Deleted"))
         }
 
@@ -229,27 +272,34 @@ extension ServerViewModel {
                         .filter { targetIDs.contains($0.id) }
                         .flatMap(\.videoIDs)
                 ))
-                let trashResult = DispatchQueue.main.sync {
-                    dataManager.moveMediaFilesToSystemTrash(videoIDs: mediaIDs)
-                }
-                if trashResult.failures.isEmpty {
-                    DispatchQueue.main.sync {
+                let trashResult: SystemTrashResult
+                switch self.runOnMainValue({
+                    let result = dataManager.moveMediaFilesToSystemTrash(videoIDs: mediaIDs)
+                    if result.failures.isEmpty {
                         dataManager.deleteAlbums(
                             albumIDs: albumIDs,
                             contentDisposal: .keep
                         )
                     }
+                    return result
+                }) {
+                case .value(let result):
+                    trashResult = result
+                case .unavailable(let errorResponse):
+                    return errorResponse
                 }
                 response = DeleteAlbumsResponse(
                     deletedAlbumIDs: trashResult.failures.isEmpty ? albumIDs : [],
                     systemTrashResult: trashResult
                 )
             } else {
-                DispatchQueue.main.sync {
+                if let unavailable = self.runOnMainOrUnavailable({
                     dataManager.deleteAlbums(
                         albumIDs: albumIDs,
                         contentDisposal: contentDisposal
                     )
+                }) {
+                    return unavailable
                 }
                 response = DeleteAlbumsResponse(
                     deletedAlbumIDs: albumIDs,
@@ -272,7 +322,9 @@ extension ServerViewModel {
             case .respond(let response):
                 return response.swifterResponse
             case .run(let rename):
-                DispatchQueue.main.sync { dataManager.renameAlbums([rename.albumID: rename.name]) }
+                if let unavailable = self.runOnMainOrUnavailable({ dataManager.renameAlbums([rename.albumID: rename.name]) }) {
+                    return unavailable
+                }
                 return APIResponse.text("Renamed").swifterResponse
             }
         }
@@ -283,8 +335,10 @@ extension ServerViewModel {
             case .respond(let response):
                 return response.swifterResponse
             case .run(let move):
-                DispatchQueue.main.sync {
+                if let unavailable = self.runOnMainOrUnavailable({
                     dataManager.moveVideos(videoIDs: move.videoIDs, from: move.sourceAlbumID, to: move.targetAlbumID)
+                }) {
+                    return unavailable
                 }
                 return APIResponse.text("Moved successfully").swifterResponse
             }
@@ -297,7 +351,9 @@ extension ServerViewModel {
                 let req = try JSONDecoder().decode(DelRequest.self, from: Data(request.body))
                 let videoUUIDs = req.videoIds.compactMap { UUID(uuidString: $0) }
                 guard let albumUUID = UUID(uuidString: req.albumId) else { return .badRequest(.text("Invalid Album ID")) }
-                DispatchQueue.main.sync { dataManager.removeVideosFromAlbum(videoIDs: videoUUIDs, albumID: albumUUID) }
+                if let unavailable = self.runOnMainOrUnavailable({ dataManager.removeVideosFromAlbum(videoIDs: videoUUIDs, albumID: albumUUID) }) {
+                    return unavailable
+                }
                 return .ok(.text("Deleted successfully"))
             } catch { return .badRequest(.text("Invalid request body")) }
         }
@@ -308,7 +364,9 @@ extension ServerViewModel {
             do {
                 let req = try JSONDecoder().decode(DelRequest.self, from: Data(request.body))
                 let videoUUIDs = req.videoIds.compactMap { UUID(uuidString: $0) }
-                DispatchQueue.main.sync { dataManager.deleteVideos(videoIDs: videoUUIDs) }
+                if let unavailable = self.runOnMainOrUnavailable({ dataManager.deleteVideos(videoIDs: videoUUIDs) }) {
+                    return unavailable
+                }
                 return .ok(.text("Deleted completely successfully"))
             } catch { return .badRequest(.text("Invalid request body")) }
         }
@@ -330,8 +388,14 @@ extension ServerViewModel {
             guard !videoIDs.isEmpty else {
                 return .badRequest(.text("No valid video IDs"))
             }
-            let result = DispatchQueue.main.sync {
+            let result: SystemTrashResult
+            switch self.runOnMainValue({
                 dataManager.moveMediaFilesToSystemTrash(videoIDs: videoIDs)
+            }) {
+            case .value(let value):
+                result = value
+            case .unavailable(let errorResponse):
+                return errorResponse
             }
             guard let responseData = try? JSONEncoder().encode(result) else {
                 return .internalServerError
@@ -353,14 +417,18 @@ extension ServerViewModel {
             case .respond(let response):
                 return response.swifterResponse
             case .run(let videoIDs):
-                DispatchQueue.main.sync { dataManager.restoreFromTrash(videoIDs: videoIDs) }
+                if let unavailable = self.runOnMainOrUnavailable({ dataManager.restoreFromTrash(videoIDs: videoIDs) }) {
+                    return unavailable
+                }
                 return APIResponse.text("Restored").swifterResponse
             }
         }
 
         server.delete["/trash"] = protectedDestructive { [weak self] _ -> HttpResponse in
             guard let self, let dataManager = self.dataManager else { return .internalServerError }
-            DispatchQueue.main.sync { dataManager.emptyTrash() }
+            if let unavailable = self.runOnMainOrUnavailable({ dataManager.emptyTrash() }) {
+                return unavailable
+            }
             return .ok(.text("Trash emptied"))
         }
 
@@ -459,23 +527,28 @@ extension ServerViewModel {
             let idStr = parsedID.uuidString
             let quality = request.queryParams.first(where: { $0.0 == "q" })?.1 ?? "1080p"
             let shouldRetry = request.queryParams.contains(where: { $0.0 == "retry" && $0.1 == "true" })
+            let key = "\(idStr)_\(quality)"
+            let proxyFileURL = dataManager.proxyStorageURL.appendingPathComponent("\(key).mp4")
+            let proxyState = dataManager.snapshotProxyState.value
+
             var state = "generating"
             var progress = 0.0
             var message: String?
-            DispatchQueue.main.sync {
-                if dataManager.isProxyReady(videoID: idStr, quality: quality) {
-                    state = "ready"
-                } else if let p = dataManager.proxyGenerationProgress(videoID: idStr, quality: quality) {
-                    state = "generating"; progress = p
-                } else if let failure = dataManager.proxyGenerationFailure(videoID: idStr, quality: quality), !shouldRetry {
-                    state = "failed"; message = failure
-                } else {
+
+            if FileManager.default.fileExists(atPath: proxyFileURL.path) {
+                state = "ready"
+            } else if let p = proxyState.progressMap[key] {
+                state = "generating"; progress = p
+            } else if let failure = proxyState.failureMap[key], !shouldRetry {
+                state = "failed"; message = failure
+            } else {
+                state = "generating"; progress = 0
+                DispatchQueue.main.async {
                     if shouldRetry {
                         dataManager.retryOnDemandProxy(videoID: idStr, quality: quality)
                     } else {
                         dataManager.startOnDemandProxy(videoID: idStr, quality: quality)
                     }
-                    state = "generating"; progress = 0
                 }
             }
             struct PrepareResp: Codable { let state: String; let progress: Double; let message: String? }
@@ -492,7 +565,9 @@ extension ServerViewModel {
             guard let idString = request.params[":id"], let videoID = UUID(uuidString: idString) else {
                 return .badRequest(.text("Invalid video ID"))
             }
-            DispatchQueue.main.sync { _ = dataManager.deleteProxies(videoID: videoID.uuidString) }
+            if let unavailable = self.runOnMainOrUnavailable({ _ = dataManager.deleteProxies(videoID: videoID.uuidString) }) {
+                return unavailable
+            }
             return .ok(.text("Deleted"))
         }
 
