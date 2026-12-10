@@ -33,6 +33,30 @@ actor ServerThumbnailGenerationCoordinator {
     }
 }
 
+/// 時刻指定サムネイル（`<id>_t<ミリ秒>.jpg`）のキャッシュ上限を守る。
+/// 一定数書き込むたびに，古いものから消して上限に収める（毎回ディレクトリを走査しないため）。
+final class ThumbnailCacheTrimmer: @unchecked Sendable {
+    /// 残しておく時刻指定サムネイルの最大数。
+    static let maxTimedThumbnails = 5_000
+    /// 何枚書き込むごとに掃除するか。
+    static let trimInterval = 50
+
+    private let lock = NSLock()
+    private var writesSinceTrim = 0
+
+    func noteTimedThumbnailWritten(in directory: URL) {
+        lock.lock()
+        writesSinceTrim += 1
+        let shouldTrim = writesSinceTrim >= Self.trimInterval
+        if shouldTrim { writesSinceTrim = 0 }
+        lock.unlock()
+        guard shouldTrim else { return }
+        DispatchQueue.global(qos: .utility).async {
+            ThumbnailCachePruner.pruneTimedThumbnails(in: directory, maxCount: Self.maxTimedThumbnails)
+        }
+    }
+}
+
 extension ServerViewModel {
     func thumbnailMaxPixelSize(from queryParams: [(String, String)], isOriginal: Bool) -> Int? {
         guard isOriginal,

@@ -113,4 +113,50 @@ final class PINLockoutTrackerTests: XCTestCase {
         XCTAssertFalse(tracker.isLockedOut("10.0.0.2"))
         XCTAssertTrue(tracker.verify(pin: "123456", expected: "123456", ip: "10.0.0.2"))
     }
+
+    // MARK: - メモリ上限と期限切れの掃除
+
+    func testTrackedEntriesNeverExceedTheLimit() {
+        let clock = Clock()
+        let tracker = PINLockoutTracker(maxAttempts: 5, maxEntries: 10, entryTTL: 3_600, now: { clock.date })
+        for index in 0..<500 {
+            _ = tracker.verify(pin: "000000", expected: "123456", ip: "10.0.\(index / 250).\(index % 250)")
+            clock.advance(1)
+        }
+        XCTAssertLessThanOrEqual(tracker.trackedCount, 10)
+    }
+
+    func testExpiredEntriesAreForgottenFirst() {
+        let clock = Clock()
+        let tracker = PINLockoutTracker(maxAttempts: 5, maxEntries: 3, entryTTL: 100, now: { clock.date })
+        for index in 0..<3 { _ = tracker.verify(pin: "0", expected: "1", ip: "old-\(index)") }
+        clock.advance(200)
+        // 4 件目で上限を超えた時点で，期限切れ（TTL 超過）の 3 件がまとめて消え，新しい 1 件だけが残る．
+        for index in 0..<2 { _ = tracker.verify(pin: "0", expected: "1", ip: "new-\(index)") }
+        XCTAssertEqual(tracker.trackedCount, 2)
+        _ = tracker.verify(pin: "0", expected: "1", ip: "new-2")
+        XCTAssertEqual(tracker.trackedCount, 3)
+    }
+
+    func testLockedEntriesSurviveEvictionOfUnlockedOnes() {
+        let clock = Clock()
+        let tracker = PINLockoutTracker(maxAttempts: 5, maxEntries: 3, entryTTL: 3_600, now: { clock.date })
+        failFiveTimes(tracker, ip: "locked")
+        for index in 0..<10 {
+            clock.advance(1)
+            _ = tracker.verify(pin: "0", expected: "1", ip: "other-\(index)")
+        }
+        XCTAssertLessThanOrEqual(tracker.trackedCount, 3)
+        XCTAssertTrue(tracker.isLockedOut("locked"))
+    }
+
+    func testFailureCountRestartsAfterTTL() {
+        let clock = Clock()
+        let tracker = PINLockoutTracker(maxAttempts: 5, maxEntries: 100, entryTTL: 100, now: { clock.date })
+        for _ in 0..<4 { _ = tracker.verify(pin: "0", expected: "1", ip: "10.0.0.1") }
+        clock.advance(101)
+        // 4 回の失敗は TTL で忘れられているので，あと 1 回失敗してもロックされない．
+        _ = tracker.verify(pin: "0", expected: "1", ip: "10.0.0.1")
+        XCTAssertFalse(tracker.isLockedOut("10.0.0.1"))
+    }
 }

@@ -1474,18 +1474,30 @@ enum WebClientHTML {
         });
     }
 
+    // PIN を入力したことがあるか。入力前に出す案内に「PINが正しくありません」を出さないために使う。
+    var pinSubmitted = false;
     function showLogin(wrongPin) {
         el('login-modal').classList.add('open');
-        el('login-error').textContent = (wrongPin && document.cookie.indexOf('pin=') >= 0) ? 'PINが正しくありません。' : '';
+        el('login-error').textContent = (wrongPin && pinSubmitted) ? 'PINが正しくありません。' : '';
         setTimeout(function () { el('pin-input').focus(); }, 120);
     }
     function submitPIN() {
         var val = el('pin-input').value.trim();
         if (!val) return;
-        // Cookie に入れておくと <img> / <video> のリクエストにも自動で付く
-        document.cookie = 'pin=' + encodeURIComponent(val) + ';path=/;max-age=31536000;samesite=lax';
-        el('login-modal').classList.remove('open');
-        boot(true);
+        pinSubmitted = true;
+        // サーバーが HttpOnly の Cookie を発行する。Cookie があれば <img> / <video> のリクエストにも自動で付く。
+        // JavaScript から Cookie を作ると HttpOnly にできず，XSS で PIN を読み取られうるため，サーバーに任せる。
+        fetch('/login', { method: 'POST', headers: { 'X-Auth-PIN': val } }).then(function (res) {
+            if (res.ok) {
+                el('login-modal').classList.remove('open');
+                el('pin-input').value = '';
+                boot(true);
+            } else {
+                showLogin(true);
+            }
+        }).catch(function () {
+            el('login-error').textContent = 'サーバーに接続できませんでした。';
+        });
     }
 
     function loadAlbums(force) {

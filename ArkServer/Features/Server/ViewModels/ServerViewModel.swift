@@ -214,11 +214,14 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
 
     private func extractPIN(from request: HttpRequest) -> String? {
         if let header = request.headers["x-auth-pin"], !header.isEmpty { return header }
-        if let q = request.queryParams.first(where: { $0.0 == "pin" })?.1, !q.isEmpty { return q }
+        // ?pin= は履歴・プロキシ・ログに残りうるため，ヘッダーを付けられないメディア取得
+        // （GET /thumbnail/:id と GET /video/:id）でだけ受け付ける．
+        if RequestGuard.allowsPINInQuery(method: request.method, path: request.path),
+           let q = request.queryParams.first(where: { $0.0 == "pin" })?.1, !q.isEmpty { return q }
         if let cookie = request.headers["cookie"] {
             for part in cookie.split(separator: ";") {
                 let kv = part.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
-                if kv.count == 2, kv[0] == "pin", !kv[1].isEmpty { return kv[1] }
+                if kv.count == 2, kv[0] == "pin", !kv[1].isEmpty { return kv[1].removingPercentEncoding ?? kv[1] }
             }
         }
         return nil
@@ -231,8 +234,20 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
     // 通常の認証と削除時のみPINの両方が、必ずこの tracker を通ること。
     private let pinLockout = PINLockoutTracker()
 
+    // MARK: - サムネイル配信の負荷対策
+    /// サムネイル生成の完了を待つリクエストの同時数の上限（HTTP ワーカースレッドの枯渇対策）。
+    let thumbnailRequestLimiter = InFlightLimiter(limit: 16)
+    /// 時刻指定サムネイルのキャッシュ上限を守る掃除係。
+    let thumbnailCacheTrimmer = ThumbnailCacheTrimmer()
+
     /// PIN の一致とロックアウトを検証する。
     /// PIN が無いリクエスト（ログイン前の初回アクセス等）は失敗としてカウントしない。
+    /// 渡された PIN をロックアウト込みで検証する（ログイン用）．空の PIN は失敗として数えない．
+    func verifyPIN(_ pin: String, for request: HttpRequest) -> Bool {
+        guard !pin.isEmpty else { return false }
+        return pinLockout.verify(pin: pin, expected: authPINCache, ip: request.address ?? "unknown")
+    }
+
     private func checkPIN(_ request: HttpRequest) -> Bool {
         guard let pin = extractPIN(from: request) else { return false }
         return pinLockout.verify(pin: pin, expected: authPINCache, ip: request.address ?? "unknown")
@@ -244,7 +259,7 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
     }
 
     /// アクセスログに残すパスから認証情報を取り除く。
-    /// AsyncImage / AVPlayer はヘッダーを付けられないため、クライアントは PIN を
+    /// AsyncImage / AVPlayer はヘッダーを付けられないため、クライアントはメディア取得で PIN を
     /// URLクエリで送ってくる。request.path をそのまま記録すると PIN が平文で
     /// アクセスログ画面に並んでしまう（画面共有・スクリーンショットで漏れる）。
     nonisolated private static func sanitizedLogPath(_ path: String) -> String {
@@ -278,11 +293,11 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
             self.logAccess(request, authorized: ok)
             if !ok {
                 let body = Array(#"{"error":"auth_required"}"#.utf8)
-                return .raw(401, "Unauthorized",
+                return ServerSecurityHeaders.secured(.raw(401, "Unauthorized",
                             ["Content-Type": "application/json", "WWW-Authenticate": "PIN"],
-                            { try? $0.write(body) })
+                            { try? $0.write(body) }))
             }
-            return handler(request)
+            return ServerSecurityHeaders.secured(handler(request))
         }
     }
 
@@ -303,11 +318,11 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
             self.logAccess(request, authorized: ok)
             if !ok {
                 let body = Array(#"{"error":"auth_required"}"#.utf8)
-                return .raw(401, "Unauthorized",
+                return ServerSecurityHeaders.secured(.raw(401, "Unauthorized",
                             ["Content-Type": "application/json", "WWW-Authenticate": "PIN"],
-                            { try? $0.write(body) })
+                            { try? $0.write(body) }))
             }
-            return handler(request)
+            return ServerSecurityHeaders.secured(handler(request))
         }
     }
 
