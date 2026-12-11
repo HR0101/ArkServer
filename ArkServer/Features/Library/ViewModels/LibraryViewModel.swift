@@ -345,6 +345,8 @@ class LibraryViewModel: ObservableObject {
     /// このライブラリが最後に書き込んだ世代の記録。ViewModel ごとに持つ
     /// （アプリ全体で 1 つの番号を共有すると，別の ViewModel が進めた番号より小さい世代の保存が，黙って捨てられる）。
     nonisolated let writtenGeneration = WrittenSaveGeneration()
+    /// ライブラリの読み込みと保存の窓口（#120）。ふだんは library.json を読み書きする `JSONLibraryStore`。
+    nonisolated let libraryStore: any LibraryStore
 
     @Published var isLibraryLoaded = false
 
@@ -375,7 +377,9 @@ class LibraryViewModel: ObservableObject {
         self.init(storageEnvironment: .live)
     }
 
-    init(storageEnvironment: LibraryStorageEnvironment) {
+    /// - Parameter libraryStore: 読み込みと保存の窓口。nil なら `library.json` を使う（ふだんの動作）。
+    ///   テストでは，ディスクに触れない実装を渡せる。
+    init(storageEnvironment: LibraryStorageEnvironment, libraryStore: (any LibraryStore)? = nil) {
         self.storageEnvironment = storageEnvironment
         self.isAutoDuplicateCheckEnabled = UserDefaults.standard.object(forKey: "autoDuplicateCheckEnabled") as? Bool ?? true
         self.importCopiesFiles = UserDefaults.standard.object(forKey: "importCopiesFiles") as? Bool ?? false
@@ -418,6 +422,7 @@ class LibraryViewModel: ObservableObject {
         self.thumbnailStorageURL = paths.thumbnailStorageURL
         self.proxyStorageURL = paths.proxyStorageURL
         self.dataFileURL = paths.dataFileURL
+        self.libraryStore = libraryStore ?? JSONLibraryStore(dataFileURL: paths.dataFileURL, appRootURL: paths.appRootURL)
         self.storageInitializationError = initializationError
 
         self.storageDirectoriesToPrepare = paths.directoriesToPrepare
