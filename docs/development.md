@@ -67,7 +67,8 @@ npm run typecheck
 - `client.js` 本体（約 4,100 行）: JavaScript のまま `checkJs` と `strict`（`tsconfig.client.json`）．型は JSDoc のコメントと，`el` の別名（`elInput` / `elSelect` / `elButton`）で付けています．画面の状態（`state`）と，サーバーが返す動画・アルバム（`MediaItem` / `AlbumInfo`）も，JSDoc の `@typedef` で型を付けています．どれも実行時の動作は同じです．
 
 `el('x')` は `null` ではなく要素を返す型にしています．`el` に書いた id が `index.html` にあることは，`WebClientElementIDTests` が確かめます．
-形が決まらない値（エラー，サーバーの JSON など）は，`@ts-ignore` で隠さず，明示的な `any`（JSDoc の `{*}` / `{any[]}`）にしてあります．
+形が決まらない値は，`@ts-ignore` で隠さず，`unknown` にして，使う側で型を確かめてから使います（`client.js` に明示的な `any` は残っていません）．
+サーバーから来る JSON（`/sync` と `/remote/playback`）は，`SyncDocWire` と `RemoteSnapshotWire` の `@typedef` で，形を主張します．これは検証済みではなく，使う側の `|| 0` などの防御は残してあります．
 `client.js` を `.ts` へ移す作業は，次の段階です．
 
 ## データの保存場所
