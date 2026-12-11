@@ -185,7 +185,7 @@ function elButton(id) { return /** @type {HTMLButtonElement} */ (document.getEle
  */
 function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
-        return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+        return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] || c;
     });
 }
 
@@ -492,7 +492,7 @@ function flushSyncBeacon() {
  */
 function readJSON(key, fallback) {
     try {
-        var v = JSON.parse(localStorage.getItem(key));
+        var v = JSON.parse(/** @type {string} */ (localStorage.getItem(key)));
         return (v === null || v === undefined) ? fallback : v;
     } catch (e) { return fallback; }
 }
@@ -697,7 +697,7 @@ function findVideoByID(id) {
 function refreshCardOverlays() {
     var nodes = document.querySelectorAll('[data-watch-id]');
     for (var i = 0; i < nodes.length; i++) {
-        var id = nodes[i].getAttribute('data-watch-id');
+        var id = /** @type {string} */ (nodes[i].getAttribute('data-watch-id'));
 
         var heart = nodes[i].querySelector('.fav-badge');
         if (isFavorite(id) && !heart) nodes[i].insertAdjacentHTML('beforeend', FAV_ICON);
@@ -964,7 +964,7 @@ function remoteSeekSeconds(scaleValue, duration) {
 /// 値は，音量なら 0〜1 に，絶対位置なら 0 以上に丸める。
 /**
  * @param {string} action
- * @param {*} value
+ * @param {*} [value]
  */
 function remoteCommandBody(action, value) {
     if (REMOTE_ACTIONS.indexOf(action) < 0) return null;
@@ -1037,7 +1037,7 @@ function remotePoll() {
 
 /**
  * @param {string} action
- * @param {*} value
+ * @param {*} [value]
  */
 function remoteSend(action, value) {
     var body = remoteCommandBody(action, value);
@@ -1056,7 +1056,7 @@ function remoteSend(action, value) {
 }
 
 /**
- * @param {KeyboardEvent} [e]
+ * @param {KeyboardEvent} e
  */
 function remoteKeydown(e) {
     if (e.key === 'Escape') remoteCloseModal();
@@ -1065,7 +1065,7 @@ function remoteKeydown(e) {
 function remoteOpenModal() {
     el('remote-modal').classList.add('open');
     remoteSetStatus('Mac の状態を確認しています…', false);
-    clearInterval(remote.timer);
+    clearInterval(remote.timer || undefined);
     remote.timer = setInterval(remotePoll, REMOTE_POLL_MS);
     document.addEventListener('keydown', remoteKeydown);
     remote.inflight = false;
@@ -1075,7 +1075,7 @@ function remoteOpenModal() {
 
 function remoteCloseModal() {
     el('remote-modal').classList.remove('open');
-    clearInterval(remote.timer);
+    clearInterval(remote.timer || undefined);
     remote.timer = null;
     remote.dragging = null;
     document.removeEventListener('keydown', remoteKeydown);
@@ -1196,14 +1196,14 @@ function scheduleProbe() {
 /// （存在しないパスだと，応答のたびにコンソールへ 404 が出てしまう）。
 function probeServer() {
     var controller = typeof AbortController === 'function' ? new AbortController() : null;
-    var timer = controller ? setTimeout(function () { controller.abort(); }, PROBE_TIMEOUT_MS) : null;
+    var timer = controller ? setTimeout(function () { /** @type {AbortController} */ (controller).abort(); }, PROBE_TIMEOUT_MS) : null;
     function done() { if (timer) clearTimeout(timer); }
     return fetch('/manifest.webmanifest', { cache: 'no-store', signal: controller ? controller.signal : undefined })
         .then(done, function (e) { done(); throw e; });
 }
 
 function probeNow() {
-    clearTimeout(conn.timer);
+    clearTimeout(conn.timer || undefined);
     conn.timer = null;
     if (conn.probing) return;
     conn.probing = true;
@@ -1224,8 +1224,8 @@ function verifyConnection() {
 }
 
 function recovered() {
-    clearTimeout(conn.timer); conn.timer = null;
-    clearInterval(conn.tick); conn.tick = null;
+    clearTimeout(conn.timer || undefined); conn.timer = null;
+    clearInterval(conn.tick || undefined); conn.tick = null;
     conn.probing = false;
     conn.attempt = 0;
     if (conn.online) return;
@@ -1280,8 +1280,8 @@ function showLoadFailure(target, e, asGridChild) {
 
 /// 操作の失敗を知らせる。原因が分かるときは，その一言を添える。
 /**
- * @param {*} [e]
- * @param {string} [message]
+ * @param {*} e
+ * @param {string} message
  */
 function failToast(e, message) {
     var info = failureInfo(e);
@@ -1734,7 +1734,7 @@ var feedObserver = new IntersectionObserver(function (entries) {
 /** @type {{ timer: ReturnType<typeof setTimeout> | null, node: HTMLVideoElement | null }} */
 var preview = { timer: null, node: null };
 function clearPreview() {
-    clearTimeout(preview.timer);
+    clearTimeout(preview.timer || undefined);
     if (preview.node) {
         preview.node.pause();
         preview.node.removeAttribute('src');
@@ -1753,7 +1753,7 @@ function attachPreview(thumb) {
         if (!document.body.contains(thumb)) return;
         var v = document.createElement('video');
         v.muted = true; v.playsInline = true; v.preload = 'auto'; v.loop = true;
-        v.src = mediaURL(thumb.dataset.id);
+        v.src = mediaURL(/** @type {string} */ (thumb.dataset.id));
         v.addEventListener('loadedmetadata', function () {
             if (v.duration && isFinite(v.duration) && v.duration > 20) v.currentTime = v.duration * 0.1;
         });
@@ -1923,7 +1923,7 @@ function reloadAlbumList() {
 }
 
 // ======================= アルバムの選択シート =======================
-/** @type {function(AlbumInfo): void | null} */
+/** @type {(function(AlbumInfo): void) | null} */
 var pickerChoice = null;
 
 /// 移動先などを選ばせる。onPick には選ばれたアルバムを渡す。
@@ -1962,7 +1962,7 @@ function isSystemAlbum(album) {
 }
 
 function renameCurrentAlbum() {
-    var album = state.currentAlbum;
+    var album = /** @type {AlbumInfo} */ (state.currentAlbum);
     if (!album || isVirtualAlbumID(album.id) || isSystemAlbum(album)) return;
     var value = prompt('新しいアルバム名を入力してください。', album.name);
     if (value === null) return;
@@ -1976,7 +1976,7 @@ function renameCurrentAlbum() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: value })
     }).then(function () {
-        album.name = value;
+        album.name = /** @type {string} */ (value);
         el('detail-title').textContent = value;
         toast('アルバム名を変更しました');
         return reloadAlbumList();
@@ -1986,7 +1986,7 @@ function renameCurrentAlbum() {
 }
 
 function deleteCurrentAlbum() {
-    var album = state.currentAlbum;
+    var album = /** @type {AlbumInfo} */ (state.currentAlbum);
     if (!album || isVirtualAlbumID(album.id) || isSystemAlbum(album)) return;
     var choice = prompt(
         '「' + album.name + '」の削除方法を番号で選んでください。\n' +
@@ -2027,7 +2027,7 @@ function filterAlbums() {
     var q = elInput('global-search').value.trim().toLowerCase();
     var cards = /** @type {NodeListOf<HTMLElement>} */ (el('albums-list').querySelectorAll('.album-card'));
     for (var i = 0; i < cards.length; i++) {
-        cards[i].classList.toggle('hidden', !!q && cards[i].dataset.name.indexOf(q) < 0);
+        cards[i].classList.toggle('hidden', !!q && /** @type {string} */ (cards[i].dataset.name).indexOf(q) < 0);
     }
 }
 
@@ -2099,9 +2099,9 @@ var FAV_ICON = '<div class="fav-badge"><svg viewBox="0 0 24 24"><path d="M12 21S
 var CHECK_ICON = '<div class="sel-check"><svg viewBox="0 0 24 24"><path d="M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z"/></svg></div>';
 
 /**
- * @param {string} iso
+ * @param {string | null | undefined} iso
  */
-function timeValue(iso) { var t = new Date(iso).getTime(); return isFinite(t) ? t : 0; }
+function timeValue(iso) { var t = new Date(/** @type {string} */ (iso)).getTime(); return isFinite(t) ? t : 0; }
 
 function renderAlbumGrid() {
     var q = elInput('global-search').value.trim().toLowerCase();
@@ -2216,7 +2216,7 @@ function bulkRemove(mode) {
     } else {
         // 一括操作はアルバム詳細でしか出せないので、外す先は常に「いま開いているアルバム」。
         // それが ALL VIDEOS / ALL PHOTOS ならサーバー側でゴミ箱行きになる。
-        var a = state.currentAlbum;
+        var a = /** @type {AlbumInfo} */ (state.currentAlbum);
         if (!a) { toast('アルバムが選ばれていません'); return; }
         var custom = a.name !== 'ALL VIDEOS' && a.name !== 'ALL PHOTOS';
         affectsLibrary = !custom;
@@ -2323,7 +2323,7 @@ function emptyTrashToSystemTrash() {
 /// サーバー側は「ALL VIDEOS / ALL PHOTOS が移動元なら所属を外さない」ので、そこからは実質「追加」になる。
 function bulkMove() {
     if (!state.selected.length) return;
-    var a = state.currentAlbum;
+    var a = /** @type {AlbumInfo} */ (state.currentAlbum);
     if (!a) return;
     var ids = state.selected.slice();
     var fromLibrary = a.name === 'ALL VIDEOS' || a.name === 'ALL PHOTOS';
@@ -2371,10 +2371,10 @@ function ensureUploadLimit() {
 /**
  * @param {File} file
  * @param {string} albumId
- * @param {function(number): void} [onProgress]
+ * @param {function(number): void} onProgress
  */
 function uploadOne(file, albumId, onProgress) {
-    return new Promise(function (resolve, reject) {
+    return new Promise(function (/** @type {(value?: any) => void} */ resolve, reject) {
         var xhr = new XMLHttpRequest();
         uploadXHR = xhr;
         xhr.open('POST', '/upload');
@@ -2401,7 +2401,7 @@ function uploadOne(file, albumId, onProgress) {
  * @param {FileList} fileList
  */
 function startUpload(fileList) {
-    var album = state.currentAlbum;
+    var album = /** @type {AlbumInfo} */ (state.currentAlbum);
     if (!album || isVirtualAlbumID(album.id)) { toast('アップロード先のアルバムを開いてください'); return; }
 
     var files = Array.prototype.slice.call(fileList);
@@ -2512,7 +2512,7 @@ function hidePlaybackError() {
 /// 再生ステージの旧メディア要素を破棄する。先に DOM から外すので、src を消した際に発火する error は
 /// リスナー側の isConnected 判定で確実に捨てられる（同期・非同期のどちらで発火しても）。
 /**
- * @param {HTMLMediaElement | null} node
+ * @param {HTMLMediaElement} node
  */
 function disposeMediaElement(node) {
     node.remove();
@@ -3070,7 +3070,7 @@ function updateMangaButton() {
 }
 
 /**
- * @param {string} [q]
+ * @param {string} q
  */
 function changeQuality(q) {
     state.quality = q;
@@ -3096,7 +3096,7 @@ function updateFavButton() {
 }
 
 /**
- * @param {number} n
+ * @param {number | null | undefined} n
  */
 function formatBytes(n) {
     if (!n || n <= 0) return '—';
@@ -3105,7 +3105,7 @@ function formatBytes(n) {
     return (i === 0 ? v : v.toFixed(1)) + ' ' + units[i];
 }
 /**
- * @param {string} iso
+ * @param {string | null | undefined} iso
  */
 function formatDateTime(iso) {
     if (!iso) return '—';
@@ -3163,7 +3163,7 @@ function libraryAlbumIDFor(media) {
  * @param {MediaItem} media
  */
 function removalContext(media) {
-    var a = state.currentAlbum;
+    var a = /** @type {AlbumInfo} */ (state.currentAlbum);
     if (state.playerOrigin === 'album' && a && a.id === 'TRASH') {
         return { albumId: null, label: 'ゴミ箱にあります', done: '', confirm: null };
     }
@@ -3184,7 +3184,7 @@ function updateRemovalButtons() {
     var ctx = removalContext(media);
     var btn = el('trash-btn');
     btn.textContent = ctx.label;
-    var inTrash = state.playerOrigin === 'album' && state.currentAlbum && state.currentAlbum.id === 'TRASH';
+    var inTrash = !!(state.playerOrigin === 'album' && state.currentAlbum && state.currentAlbum.id === 'TRASH');
     // ALL VIDEOS / ALL PHOTOS が見つからないときは押しても意味がないので隠す
     btn.classList.toggle('hidden', !ctx.albumId || inTrash);
     el('restore-btn').classList.toggle('hidden', !inTrash);
@@ -3311,7 +3311,7 @@ function ensureShorts() {
 }
 
 /**
- * @param {string} videoId
+ * @param {string | null} videoId
  * @param {MediaItem[]} pool
  * @param {string} sourceName
  */
@@ -3736,7 +3736,7 @@ function bindGlobal() {
                 var tab = btn.dataset.tab;
                 // 同じタブの再タップは無視。ただしアルバム詳細を開いていれば一覧に戻す。
                 if (tab === state.tab && !(tab === 'albums' && state.currentAlbum)) return;
-                showTab(tab);
+                showTab(/** @type {string} */ (tab));
             });
         })(items[i]);
     }
@@ -3750,7 +3750,7 @@ function bindGlobal() {
     /** @type {ReturnType<typeof setTimeout> | null} */
     var searchTimer = null;
     elInput('global-search').addEventListener('input', function () {
-        clearTimeout(searchTimer);
+        clearTimeout(searchTimer || undefined);
         searchTimer = setTimeout(function () {
             if (state.tab === 'home') applyHomeFilter();
             else if (state.tab === 'continue') renderContinue();
@@ -3801,21 +3801,22 @@ function bindGlobal() {
     document.addEventListener('click', function (e) {
         var target = /** @type {Element} */ (e.target).closest ? /** @type {HTMLElement | null} */ (/** @type {Element} */ (e.target).closest('[data-action], [data-rail]')) : null;
         if (!target) return;
+        var data = /** @type {Object<string, string>} */ (target.dataset);
         if (target.dataset.rail) { onRailAction(target.dataset.rail); return; }
         var action = target.dataset.action;
         // 選択モード中のカードは再生せずチェックの付け外しにする
         if (state.selectMode && action === 'play-album') {
-            toggleSelected(target.dataset.id, target);
+            toggleSelected(data.id, target);
             return;
         }
-        if (action === 'play-home') openMedia('home', parseInt(target.dataset.index, 10), true);
-        else if (action === 'play-album') openMedia('album', parseInt(target.dataset.index, 10), true);
-        else if (action === 'play-index') { openMedia(state.playerOrigin, parseInt(target.dataset.index, 10), false); }
-        else if (action === 'play-queue') { openMedia('queue', parseInt(target.dataset.index, 10), true); }
-        else if (action === 'seek') seekTo(parseFloat(target.dataset.time));
-        else if (action === 'play-continue') openMedia('continue', parseInt(target.dataset.index, 10), true);
-        else if (action === 'open-album') openAlbum(target.dataset.id, true);
-        else if (action === 'play-short') startShortsWith(target.dataset.id, state.homeAll, 'おすすめショート');
+        if (action === 'play-home') openMedia('home', parseInt(data.index, 10), true);
+        else if (action === 'play-album') openMedia('album', parseInt(data.index, 10), true);
+        else if (action === 'play-index') { openMedia(state.playerOrigin, parseInt(data.index, 10), false); }
+        else if (action === 'play-queue') { openMedia('queue', parseInt(data.index, 10), true); }
+        else if (action === 'seek') seekTo(parseFloat(data.time));
+        else if (action === 'play-continue') openMedia('continue', parseInt(data.index, 10), true);
+        else if (action === 'open-album') openAlbum(data.id, true);
+        else if (action === 'play-short') startShortsWith(data.id, state.homeAll, 'おすすめショート');
     });
 
     // Mac のホバープレビュー
@@ -3911,7 +3912,7 @@ function bindGlobal() {
     // --- アップロード ---
     el('upload-btn').addEventListener('click', function () { el('file-input').click(); });
     el('file-input').addEventListener('change', function () {
-        startUpload(/** @type {HTMLInputElement} */ (this).files);
+        startUpload(/** @type {FileList} */ (/** @type {HTMLInputElement} */ (this).files));
         /** @type {HTMLInputElement} */ (this).value = '';   // 同じファイルを続けて選べるように空にしておく
     });
     el('upload-cancel').addEventListener('click', function () {
@@ -3929,7 +3930,7 @@ function bindGlobal() {
     });
     dz.addEventListener('dragover', function (e) {
         if (!state.currentAlbum || isVirtualAlbumID(state.currentAlbum.id)) return;
-        e.preventDefault(); e.dataTransfer.dropEffect = 'copy';
+        e.preventDefault(); /** @type {DataTransfer} */ (e.dataTransfer).dropEffect = 'copy';
     });
     dz.addEventListener('dragleave', function () {
         dragDepth = Math.max(0, dragDepth - 1);
