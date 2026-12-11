@@ -291,6 +291,8 @@ struct SplitVideoPlayerView: View {
                 viewModel.commonSliderEditingChanged(isEditing: isEditing)
             }
             .tint(.white.opacity(0.92))
+            .accessibilityLabel("再生位置")
+            .accessibilityValue("\(formatTime(viewModel.commonCurrentTime))、全体 \(formatTime(viewModel.commonDuration))")
             Text(formatTime(viewModel.commonDuration))
                 .font(.system(size: 12, weight: .medium).monospacedDigit())
                 .foregroundStyle(PlayerChrome.iconMuted)

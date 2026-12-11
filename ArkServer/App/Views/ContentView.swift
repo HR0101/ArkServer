@@ -99,7 +99,6 @@ struct ContentView: View {
         .environmentObject(playbackCoordinator)
         .environmentObject(viewModel.remotePlaybackSession)
         .environmentObject(appSettings)
-        .environmentObject(viewModel.variantFinder)
         .environmentObject(viewModel.watchState)
         .focusedSceneValue(
             \.appMenuContext,
@@ -189,6 +188,7 @@ struct ContentView: View {
                     : .normal,
                 onClose: playbackCoordinator.closeVariantFinder
             )
+            .environmentObject(viewModel.variantFinder)
             .appSheet()
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(
@@ -697,6 +697,13 @@ private struct LibraryStorageInitializationErrorView: View {
                     revealInFinder(error.targetPath)
                 } label: {
                     Label("Finder で確認", systemImage: "folder")
+                }
+
+                // 外付けディスクが使えないときなどに，別の場所を選び直せる（次回の起動から使う）．
+                Button {
+                    LibraryStorageLocationPicker.chooseAndApply()
+                } label: {
+                    Label("保存先を選び直す…", systemImage: "externaldrive.badge.plus")
                 }
 
                 Button {

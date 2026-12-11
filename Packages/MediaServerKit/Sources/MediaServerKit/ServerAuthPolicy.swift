@@ -49,18 +49,21 @@ public enum ServerAuthPolicy {
         return lockout.verify(pin: presentedPIN, expected: settings.pin, ip: ip)
     }
 
-    /// リクエストから PIN を取り出す．優先順位は ヘッダー → `?pin=`（メディア取得のみ）→ Cookie．
+    /// リクエストから PIN を取り出す．優先順位は `X-Auth-PIN` ヘッダ → `Authorization: Bearer <PIN>` → `HttpOnly` Cookie．
+    /// クエリパラメータ `?pin=` は #95 により全ルートで廃止済み（後方互換のため引数 `queryValue` は無視する）．
     public static func extractPIN(
         headerValue: String?,
+        authorizationHeader: String? = nil,
         cookieHeader: String?,
-        queryValue: String?,
+        queryValue: String? = nil,
         method: String,
         path: String
     ) -> String? {
         if let headerValue, !headerValue.isEmpty { return headerValue }
-        if RequestGuard.allowsPINInQuery(method: method, path: path), let queryValue, !queryValue.isEmpty {
-            return queryValue
+        if let bearerPIN = extractBearerToken(from: authorizationHeader) {
+            return bearerPIN
         }
+        _ = (queryValue, method, path)
         if let cookieHeader {
             for part in cookieHeader.split(separator: ";") {
                 let pair = part.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
@@ -70,6 +73,16 @@ public enum ServerAuthPolicy {
             }
         }
         return nil
+    }
+
+    private static func extractBearerToken(from authorizationHeader: String?) -> String? {
+        guard let raw = authorizationHeader?.trimmingCharacters(in: .whitespaces), !raw.isEmpty else {
+            return nil
+        }
+        let prefix = "bearer "
+        guard raw.lowercased().hasPrefix(prefix) else { return nil }
+        let token = String(raw.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+        return token.isEmpty ? nil : token
     }
 
     /// 認証 Cookie の値．属性は `HttpOnly; SameSite=Strict`（1 年間有効）．

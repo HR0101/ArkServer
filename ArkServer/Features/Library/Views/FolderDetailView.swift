@@ -474,6 +474,11 @@ struct FolderEntryTile: View {
         .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .onHover { isHovering = $0 }
         .onTapGesture { onOpen() }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(entry.isFolder ? "フォルダ \(entry.title)" : "アルバム \(entry.title)")
+        .accessibilityValue(entry.summary.detailText(isFolder: entry.isFolder))
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction(named: "開く") { onOpen() }
         .help(
             (entry.isFolder ? "フォルダ「\(entry.title)」を開く" : "アルバム「\(entry.title)」を開く")
                 + "\n" + entry.summary.detailText(isFolder: entry.isFolder)

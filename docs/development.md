@@ -61,6 +61,21 @@ swift test --package-path Packages/VoiceSeparationKit
 | 視聴位置・履歴・お気に入り（クライアント共有） | `~/Movies/MacVideoServerData/websync.json`（1世代前は `websync.backup.json`） |
 | ダウンロード取込先 | `~/Downloads/VideoServerForMac_Media/` |
 
+### 保存先を変える（#174）
+
+ライブラリの保存先（上表の `~/Movies` の部分）は，設定画面の「データ」→「ライブラリの保存先」から変えられます．
+選んだ「親フォルダ」の下に `MacVideoServerData` を作って使います（外付けディスクなどに置けます）．
+起動時に保存先を準備できないときのエラー画面にも，「保存先を選び直す…」があります．
+
+- **次回の起動から**新しい場所を使います．選んだ場所は `UserDefaults` の `library.storageParentPath` に保存します．
+- **既存のライブラリは，移動も削除もしません．** 元の場所のデータは，そのまま残ります．
+  選んだ場所に既存の `MacVideoServerData/library.json` があれば，それを開きます．無ければ，空のライブラリで始まります．
+  これまでのライブラリを新しい場所へ移すときは，Finder で `MacVideoServerData` フォルダごとコピーしてから，保存先を変えてください．
+- 優先順位は，テスト用の環境変数 `ARKSERVER_DATA_PARENT`（常に最優先）→ 利用者が選んだ保存先 → 標準の `~/Movies` です．
+- 選んだ場所が使えない（外付けディスクが未接続など）ときは，空のライブラリで続けず，エラー画面で止まります（上の保護がそのまま働きます）．
+- **ダウンロード取込先**（`~/Downloads/VideoServerForMac_Media/`）は，この設定では変わりません．
+- 標準に戻すには，設定画面の「標準に戻す」を押します（`defaults delete <バンドル ID> library.storageParentPath` でも戻せます）．
+
 起動時に上記の保存先を準備できない場合は，空のライブラリで処理を続けず，ライブラリ読み込みとHTTPサーバーを停止します．画面に表示される対象パスとエラー理由を確認し，フォルダの読み書き権限，ディスクの空き容量，保存先ボリュームの接続状態を解決してからアプリを再起動してください．
 
 ## ログ

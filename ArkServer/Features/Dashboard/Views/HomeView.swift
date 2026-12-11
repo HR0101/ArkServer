@@ -6,8 +6,9 @@ import SwiftUI
 struct HomeView: View {
     @ObservedObject var dataManager: LibraryViewModel
     @ObservedObject var webServerManager: ServerViewModel
-    @ObservedObject private var duplicateCheckStatus: DuplicateCheckStatus
-    @ObservedObject private var linkedFolderScanStatus: LinkedFolderScanStatus
+    // @Observable の状態は，body の中で読んだ項目だけが追跡されるので，ラッパーは付けない（#109）。
+    private let duplicateCheckStatus: DuplicateCheckStatus
+    private let linkedFolderScanStatus: LinkedFolderScanStatus
     @StateObject private var systemMonitor = DashboardViewModel()
     @EnvironmentObject private var appSettings: AppSettings
 
