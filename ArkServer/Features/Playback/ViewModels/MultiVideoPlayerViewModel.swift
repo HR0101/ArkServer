@@ -8,12 +8,17 @@ final class MultiVideoPlayerViewModel: ObservableObject {
     @Published var commonCurrentTime: Double = 0
     @Published var commonDuration: Double = 1.0
     @Published private(set) var playbackRate: Double = 1.0
+    @Published private(set) var isAligningAudio = false
+    @Published private(set) var audioAlignmentOffsets: [Double]?
+    @Published private(set) var audioAlignmentNotice: String?
 
     let holdBoost: HoldBoostController
 
     /// 再生位置合わせ・一斉スタートの面倒はここが見る（差分切り替え再生と共通）。
     private let group: SynchronizedPlayerGroup
+    private let sourceURLs: [URL]
     private var isSliderEditing = false
+    private var audioAlignmentTask: Task<Void, Never>?
 
     /// タイル1枚ぶんの音声設定。並びは `players` と同じ＝画面の配置と同じ。
     struct TileAudio: Identifiable {
@@ -36,7 +41,8 @@ final class MultiVideoPlayerViewModel: ObservableObject {
             return (item, url)
         }
 
-        self.group = SynchronizedPlayerGroup(urls: playable.map(\.1))
+        self.sourceURLs = playable.map(\.1)
+        self.group = SynchronizedPlayerGroup(urls: self.sourceURLs)
         self.players = group.players
 
         let defaultPans = MultiPlayerLayout.defaultPans(for: players.count)
@@ -110,6 +116,14 @@ final class MultiVideoPlayerViewModel: ObservableObject {
         }
     }
 
+    func toggleMuteAllTiles() {
+        let shouldMute = tileAudio.contains(where: { !$0.isMuted })
+        for i in tileAudio.indices {
+            tileAudio[i].isMuted = shouldMute
+            applyTileAudio(at: i)
+        }
+    }
+
     func commonSliderEditingChanged(isEditing: Bool) {
         self.isSliderEditing = isEditing
         if !isEditing {
@@ -151,7 +165,46 @@ final class MultiVideoPlayerViewModel: ObservableObject {
     /// 全動画を同じ秒数（最短動画の範囲内）へランダムシークする
     func seekAllToRandomTime() { group.seekAllToRandomTime() }
 
+    /// GCC-PHAT 音声相互相関により複数動画の開始オフセットを自動推定し，同期位置を揃える．
+    func autoAlignByAudio() {
+        guard sourceURLs.count >= 2, !isAligningAudio else { return }
+        audioAlignmentTask?.cancel()
+        isAligningAudio = true
+        audioAlignmentNotice = nil
+        let urls = sourceURLs
+        audioAlignmentTask = Task { [weak self] in
+            let result = await AudioGCCPHATAligner.alignFiles(urls: urls)
+            guard let self, !Task.isCancelled else { return }
+            self.isAligningAudio = false
+            self.audioAlignmentTask = nil
+            guard let result,
+                  let bestConfidence = result.confidences.dropFirst().max(),
+                  bestConfidence >= 0.15 else {
+                self.audioAlignmentNotice = "共通する音声パターンが見つかりませんでした"
+                return
+            }
+            self.group.applyTimelineAlignment(
+                mappings: result.timelineMappings.map(Optional.some),
+                commonTimelineDuration: result.commonDuration,
+                seekTo: 0
+            )
+            self.audioAlignmentOffsets = result.normalizedOffsets
+            self.audioAlignmentNotice = "音声波形から開始位置を自動同期しました"
+        }
+    }
+
+    func resetAudioAlignment() {
+        audioAlignmentTask?.cancel()
+        audioAlignmentTask = nil
+        isAligningAudio = false
+        audioAlignmentOffsets = nil
+        audioAlignmentNotice = nil
+        group.resetTimelineAlignment(seekTo: 0)
+    }
+
     func cleanup() {
+        audioAlignmentTask?.cancel()
+        audioAlignmentTask = nil
         holdBoost.reset()
         group.cleanup()
         players.removeAll()

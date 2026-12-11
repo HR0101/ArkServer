@@ -246,8 +246,9 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
     private func extractPIN(from request: HttpRequest) -> String? {
         ServerAuthPolicy.extractPIN(
             headerValue: request.headers["x-auth-pin"],
+            authorizationHeader: request.headers["authorization"],
             cookieHeader: request.headers["cookie"],
-            queryValue: request.queryParams.first(where: { $0.0 == "pin" })?.1,
+            queryValue: nil,
             method: request.method,
             path: request.path
         )
@@ -265,6 +266,8 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
     let thumbnailRequestLimiter = InFlightLimiter(limit: 16)
     /// 時刻指定サムネイルのキャッシュ上限を守る掃除係。
     let thumbnailCacheTrimmer = ThumbnailCacheTrimmer()
+    /// HTTP ワーカースレッドから Main スレッド処理を安全に呼び出すデッドロック防止ブリッジ。
+    let mainThreadBridge = MainThreadBridge()
 
     /// PIN の一致とロックアウトを検証する。
     /// PIN が無いリクエスト（ログイン前の初回アクセス等）は失敗としてカウントしない。
@@ -367,6 +370,7 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
         }
 
         let portToUse = in_port_t(targetPort)
+        mainThreadBridge.reset()
 
         if Self.configuredServerEngine == .hummingbird {
             startHummingbirdServer(port: Int(portToUse))
@@ -629,6 +633,7 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
     @objc func stopServer() { stopServerInternal() }
 
     func stopServerInternal() {
+        mainThreadBridge.beginShutdown()
         netService?.stop(); netService = nil
         server.stop()
         let engine = hummingbirdEngine
@@ -865,6 +870,7 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
 
     func netService(_ sender: NetService, didNotResolve errorDict: [String : NSNumber]) {
         self.statusMessage = "❌ Bonjour publish failed."
+        self.mainThreadBridge.beginShutdown()
         self.server.stop()
         let engine = hummingbirdEngine
         Task { await engine.stop() }

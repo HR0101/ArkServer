@@ -360,6 +360,9 @@ struct VideoPlayerView: View {
     @State private var isVideoStripVisible = false
     @State private var showShortcutHelp = false
     @State private var areCornerControlsVisible = false
+    /// VoiceOver などが使われている間は、操作バーを隠さない（読み上げ対象から外れて操作できなくなるため。#26）。
+    @State private var isAssistiveTechnologyActive = AssistiveTechnology.isActive
+    private var showsCornerControls: Bool { areCornerControlsVisible || isAssistiveTechnologyActive }
     @State private var cornerControlsActivityID = UUID()
     @State private var isUpNextPanelVisible = false
     @State private var isMiniControlsVisible = false
@@ -533,9 +536,9 @@ struct VideoPlayerView: View {
                 .padding(.top, PlayerCornerControls.titlebarClearance)
                 .padding(.trailing, 300)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .opacity(areCornerControlsVisible || showShortcutHelp ? 1 : 0)
+                .opacity(showsCornerControls || showShortcutHelp ? 1 : 0)
                 .allowsHitTesting(false)
-                .accessibilityHidden(!(areCornerControlsVisible || showShortcutHelp))
+                .accessibilityHidden(!(showsCornerControls || showShortcutHelp))
 
             // シークバーと同じく，カーソル操作中だけ右上の補助操作を表示する。
             // パネルの開閉に関わらず常にウィンドウ右上端に留める。
@@ -548,7 +551,7 @@ struct VideoPlayerView: View {
             ) {
                 coordinator.close()
             }
-            .opacity(areCornerControlsVisible || showShortcutHelp ? 1 : 0)
+            .opacity(showsCornerControls || showShortcutHelp ? 1 : 0)
 
             if let notice = viewModel.resumeNotice
                 ?? (viewModel.isAnalyzingLoopEdges ? viewModel.loopAnalysisNotice : nil) {
@@ -596,6 +599,9 @@ struct VideoPlayerView: View {
             }
         }
         .onKeyPress(phases: .down, action: handleKeyPress)
+        .onReceive(AssistiveTechnology.didChange) {
+            isAssistiveTechnologyActive = AssistiveTechnology.isActive
+        }
     }
 
     /// Iキーで切り替える、右下に小さく表示するミニプレイヤー。
@@ -658,7 +664,13 @@ struct VideoPlayerView: View {
         )
         .shadow(color: .black.opacity(0.4), radius: 16, x: 0, y: 8)
         .onHover { hovering in
-            withAnimation(.easeInOut(duration: 0.15)) { isMiniControlsVisible = hovering }
+            withAnimation(.easeInOut(duration: 0.15)) {
+                isMiniControlsVisible = hovering || isAssistiveTechnologyActive
+            }
+        }
+        .onAppear { if isAssistiveTechnologyActive { isMiniControlsVisible = true } }
+        .onReceive(AssistiveTechnology.didChange) {
+            isMiniControlsVisible = AssistiveTechnology.isActive
         }
         .onTapGesture {
             withAnimation(.easeInOut(duration: 0.22)) {
@@ -737,14 +749,14 @@ struct VideoPlayerView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .allowsHitTesting(false)
 
-            if areCornerControlsVisible || showShortcutHelp || isVideoStripVisible {
+            if showsCornerControls || showShortcutHelp || isVideoStripVisible {
                 VStack(spacing: 10) {
                     Spacer()
                     if isVideoStripVisible {
                         videoSelectionStrip
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
-                    if areCornerControlsVisible || showShortcutHelp {
+                    if showsCornerControls || showShortcutHelp {
                         playbackControls
                     }
                 }
@@ -892,6 +904,8 @@ struct VideoPlayerView: View {
                 viewModel.playbackSliderEditingChanged(isEditing: isEditing)
             }
             .tint(.white.opacity(0.92))
+            .accessibilityLabel("再生位置")
+            .accessibilityValue("\(formatTime(viewModel.currentTime))、全体 \(formatTime(viewModel.duration))")
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { seekBarWidth = $0 }
             .onContinuousHover(coordinateSpace: .local) { phase in
                 handleSeekBarHover(phase)
@@ -1156,7 +1170,7 @@ struct VideoPlayerView: View {
                 isVideoStripVisible = false
             }
         }
-        .padding(.bottom, areCornerControlsVisible || showShortcutHelp ? 0 : playbackControlsBottomPadding)
+        .padding(.bottom, showsCornerControls || showShortcutHelp ? 0 : playbackControlsBottomPadding)
     }
 
     /// 10分割サムネイルを表示するサイドバー（左端ホバーで展開）

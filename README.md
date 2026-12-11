@@ -113,6 +113,7 @@ flowchart LR
 | [差分切り替え再生](docs/variant-playback.md) | 似た動画の探し方，位置合わせ，見比べて消す削除モード |
 | [チャンネル・巡回・シーン抽出](docs/scene-tools.md) | 気分ミックス，プレビュー巡回，動画解析とシーンの書き出し |
 | [HTTP API](docs/api.md) | クライアントが使う API の抜粋 |
+| [アクセシビリティの確認手順](docs/accessibility.md) | VoiceOver・スイッチコントロール・「視差効果を減らす」への対応を，手で確かめる手順 |
 | [リモートアクセス](docs/remote-access.md) | ポート開放不要の Tailscale / Cloudflare Tunnel 連携手順と Host / Origin 設定 |
 | [開発者向け情報](docs/development.md) | 動作環境，ビルド，データの保存場所，ソース構成 |
 | [更新履歴](docs/CHANGELOG.md) | 大きな更新の記録 |
@@ -134,3 +135,21 @@ Xcode で `ArkServer.xcodeproj` を開き，ターゲット `ArkServer` を実�
 
 - **ArkServer**: [MIT License](LICENSE)（Copyright (c) 2024-2026 HR0101）
 - **サードパーティライセンス**: HTTP サーバーに [Swifter](https://github.com/httpswift/swifter)（BSD-3-Clause）を利用しています．ライセンス全文は [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) およびアプリ内「設定 ＞ ライセンス」に収録しています．
+
+---
+
+## テストの実行
+
+CI 環境と同等のテストはターミナルから以下で実行できます．手順や環境構成の詳細は [docs/development.md](docs/development.md) を参照してください．
+
+```bash
+# macOS アプリ（ArkServerTests）
+TEST_RUNNER_CI=true xcodebuild test \
+  -project ArkServer.xcodeproj \
+  -scheme ArkServer \
+  -destination 'platform=macOS' \
+  -parallel-testing-enabled NO
+
+# 共有コアパッケージ（MediaServerKit）
+swift test --package-path Packages/MediaServerKit
+```

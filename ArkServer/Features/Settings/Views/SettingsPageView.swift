@@ -12,6 +12,9 @@ struct SettingsPageView: View {
   @ObservedObject var appSettings: AppSettings
 
   @AppStorage("thumbnailMemoryCacheLimit") private var thumbnailMemoryCacheLimit = 600
+  @State private var showBackupRestoreWizard = false
+  /// 保存先を変えたあとに，設定画面の表示を作り直すための値（保存先は UserDefaults にあり，@State ではないため）．
+  @State private var storageLocationRevision = 0
 
   private static let physicalMemoryGB = Int(ProcessInfo.processInfo.physicalMemory / 1_073_741_824)
 
@@ -158,31 +161,98 @@ struct SettingsPageView: View {
 
   // MARK: - データの安全
 
+  /// 「保存先を変更」の行に出す説明．次回の起動で変わる場合は，その場所も示す．
+  private var pendingStorageLocationDetail: String {
+    _ = storageLocationRevision
+    if ProcessInfo.processInfo.environment["ARKSERVER_DATA_PARENT"]?.isEmpty == false {
+      return "テスト用の環境変数 ARKSERVER_DATA_PARENT が設定されているため，選んだ保存先は使われません．"
+    }
+    guard let parent = LibraryStorageLocation.customParent() else {
+      return "標準の保存先（~/Movies）を使っています．"
+    }
+    let chosen = parent.appendingPathComponent(LibraryStorageLocation.libraryFolderName)
+    if chosen.standardizedFileURL.path == dataManager.appRootURL.standardizedFileURL.path {
+      return "選んだ保存先を使っています．"
+    }
+    return "次回の起動から使う場所: \(chosen.path)"
+  }
+
   private var dataSafety: some View {
-    SettingsSection(title: "メディアの扱い") {
-      SettingsGroup {
-        SettingsRow(
-          title: "インポート時にファイルをアプリ内へコピー",
-          detail: "オンにすると，元のフォルダを消してもサーバー内に実体が残ります（ディスク容量を消費）．オフ（既定）は元の場所を参照するだけで，元ファイルを消すと再生できなくなります．"
-        ) {
-          SettingsSwitch(title: "インポート時にファイルをアプリ内へコピー", isOn: $dataManager.importCopiesFiles)
-        }
-        SettingsRow(title: "ゴミ箱の自動削除", detail: "ゴミ箱に入れてから指定日数が経過した項目を，起動時に完全削除します．") {
-          AppChoicePicker("ゴミ箱の自動削除", selection: $dataManager.trashAutoDeleteDays) {
-            Text("しない").tag(0)
-            Text("30日後").tag(30)
-            Text("90日後").tag(90)
+    VStack(alignment: .leading, spacing: 28) {
+      SettingsSection(
+        title: "ライブラリの保存先",
+        footer: "保存先を変えると，次回の起動から新しい場所を使います．いまのライブラリは，移動も削除もされず，元の場所に残ります．"
+          + "選んだ場所に既存のライブラリがあれば，それを開きます．"
+      ) {
+        SettingsGroup {
+          SettingsRow(title: "現在の保存先", detail: dataManager.appRootURL.path) {
+            Button("Finder で表示") { NSWorkspace.shared.open(dataManager.appRootURL) }
+              .buttonStyle(.quiet)
           }
-          .labelsHidden()
-          .fixedSize()
-        }
-        SettingsRow(
-          title: "起動時にリンク切れメディアを自動整理",
-          detail: "元ファイルが見つからない項目を起動時に自動削除します．外付けドライブのメディアを参照している場合はオフのままにしてください（未接続時に誤って消えます）．"
-        ) {
-          SettingsSwitch(title: "起動時にリンク切れメディアを自動整理", isOn: $dataManager.autoCleanupMissingFilesEnabled)
+          SettingsRow(title: "保存先を変更", detail: pendingStorageLocationDetail) {
+            HStack(spacing: 8) {
+              Button("変更…") {
+                LibraryStorageLocationPicker.chooseAndApply()
+                storageLocationRevision += 1
+              }
+              .buttonStyle(.quiet)
+              if LibraryStorageLocation.customParent() != nil {
+                Button("標準に戻す") {
+                  LibraryStorageLocationPicker.resetToDefault()
+                  storageLocationRevision += 1
+                }
+                .buttonStyle(.quiet)
+              }
+            }
+          }
         }
       }
+
+      SettingsSection(title: "メディアの扱い") {
+        SettingsGroup {
+          SettingsRow(
+            title: "インポート時にファイルをアプリ内へコピー",
+            detail: "オンにすると，元のフォルダを消してもサーバー内に実体が残ります（ディスク容量を消費）．オフ（既定）は元の場所を参照するだけで，元ファイルを消すと再生できなくなります．"
+          ) {
+            SettingsSwitch(title: "インポート時にファイルをアプリ内へコピー", isOn: $dataManager.importCopiesFiles)
+          }
+          SettingsRow(title: "ゴミ箱の自動削除", detail: "ゴミ箱に入れてから指定日数が経過した項目を，起動時に完全削除します．") {
+            AppChoicePicker("ゴミ箱の自動削除", selection: $dataManager.trashAutoDeleteDays) {
+              Text("しない").tag(0)
+              Text("30日後").tag(30)
+              Text("90日後").tag(90)
+            }
+            .labelsHidden()
+            .fixedSize()
+          }
+          SettingsRow(
+            title: "起動時にリンク切れメディアを自動整理",
+            detail: "元ファイルが見つからない項目を起動時に自動削除します．外付けドライブのメディアを参照している場合はオフのままにしてください（未接続時に誤って消えます）．"
+          ) {
+            SettingsSwitch(title: "起動時にリンク切れメディアを自動整理", isOn: $dataManager.autoCleanupMissingFilesEnabled)
+          }
+        }
+      }
+
+      SettingsSection(
+        title: "バックアップと復元",
+        footer: "自動保存された 3 世代および復元前の退避バックアップから，差分を確認しつつ安全に巻き戻せます．"
+      ) {
+        SettingsGroup {
+          SettingsRow(
+            title: "バックアップからライブラリを復元",
+            detail: "動画数・アルバム数の差分を確認してから復元します．実行前に現在の library.json は自動退避されます．"
+          ) {
+            Button("復元ウィザードを開く…") {
+              showBackupRestoreWizard = true
+            }
+            .buttonStyle(.quiet)
+          }
+        }
+      }
+    }
+    .sheet(isPresented: $showBackupRestoreWizard) {
+      BackupRestoreWizardView(dataManager: dataManager)
     }
   }
 

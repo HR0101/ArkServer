@@ -38,15 +38,34 @@ final class PlayerChromeController: ObservableObject {
     @Published private(set) var holds: Hold = []
 
     /// 中身の出し分けはこれを見る。
-    var isShown: Bool { isPinned || !holds.isEmpty || isActive }
+    /// VoiceOver などの支援技術が使われている間は、ポインタを動かさずに操作するので、常に出しておく（#26）。
+    var isShown: Bool { isPinned || !holds.isEmpty || isActive || isAssistiveActive() }
 
     private var hideTask: Task<Void, Never>?
+    /// 支援技術（VoiceOver・スイッチコントロール）が使われているか。テストでは差し替える。
+    private let isAssistiveActive: @MainActor () -> Bool
+    private var assistiveObservation: AnyCancellable?
 
     /// 作った時点で引っ込めるまでの時計を動かし始める。
     /// 呼び出し側の `reveal()` 待ちにすると、それを書き忘れたプレイヤーで
     /// 操作系が永久に出したままになる（＝いちばん避けたい壊れ方）。
-    init() {
+    init(
+        isAssistiveActive: @escaping @MainActor () -> Bool = { AssistiveTechnology.isActive },
+        observesAssistiveChanges: Bool = true
+    ) {
+        self.isAssistiveActive = isAssistiveActive
         scheduleHide()
+        if observesAssistiveChanges {
+            assistiveObservation = AssistiveTechnology.didChange.sink { [weak self] in
+                self?.assistiveStateChanged()
+            }
+        }
+    }
+
+    /// 支援技術の有効・無効が切り替わった。有効になったら出し、無効になったら引っ込める時計を測り直す。
+    func assistiveStateChanged() {
+        objectWillChange.send()
+        if isAssistiveActive() { reveal() } else { scheduleHide() }
     }
 
     // MARK: - カーソル
@@ -98,12 +117,13 @@ final class PlayerChromeController: ObservableObject {
 
     private func scheduleHide(after seconds: Double = autoHideSeconds) {
         hideTask?.cancel()
-        guard !isPinned else { return }
+        guard !isPinned, !isAssistiveActive() else { return }
         hideTask = Task { @MainActor [weak self] in
             if seconds > 0 {
                 try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
             }
-            guard let self, !Task.isCancelled, !self.isPinned, self.holds.isEmpty else { return }
+            guard let self, !Task.isCancelled, !self.isPinned, self.holds.isEmpty,
+                  !self.isAssistiveActive() else { return }
             withAnimation(.easeOut(duration: 0.25)) { self.isActive = false }
             // 何も出ていない状態になったら、ポインタも引っ込める（次に動かせば戻る）。
             if !self.isShown { NSCursor.setHiddenUntilMouseMoves(true) }

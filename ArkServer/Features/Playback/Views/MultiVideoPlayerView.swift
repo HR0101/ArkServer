@@ -73,12 +73,13 @@ struct MultiVideoPlayerView: View {
                 .videoSeekBack5,
                 .videoSeekForward5,
                 .videoSeekForward10,
-                .videoRandomSeek
+                .videoRandomSeek,
+                .videoToggleMute
             ],
             extraItems: [
                 ("0〜9", "0%〜90% の位置へ同時ジャンプ"),
                 ("Space 長押し", "2倍速で一時再生"),
-                ("M", "音声ミキサーの表示/非表示"),
+                ("⇧M", "音声ミキサーの表示/非表示"),
                 ("?", "ショートカット一覧を表示"),
                 ("Esc", "プレイヤーを閉じる")
             ]
@@ -113,13 +114,23 @@ struct MultiVideoPlayerView: View {
                 .allowsHitTesting(false)
             // 「同期再生」と速度を，操作の帯が隠れていても分かるようにする。
             // 右上は操作群，左上は各タイルの番号札があるので，操作群の下へ置く。
-            PlaybackStatusBadgesView(
-                badges: PlaybackStatusBadges.forSynchronized(
-                    videoCount: viewModel.players.count,
-                    rate: viewModel.playbackRate,
-                    isMuted: false
+            VStack(alignment: .trailing, spacing: 6) {
+                PlaybackStatusBadgesView(
+                    badges: PlaybackStatusBadges.forSynchronized(
+                        videoCount: viewModel.players.count,
+                        rate: viewModel.playbackRate,
+                        isMuted: false
+                    )
                 )
-            )
+                if let notice = viewModel.audioAlignmentNotice {
+                    Text(notice)
+                        .font(.appCaption)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(.black.opacity(0.65)))
+                }
+            }
             .padding(.trailing, 16)
             .padding(.top, PlayerCornerControls.titlebarClearance + 16 + 44)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
@@ -265,6 +276,7 @@ struct MultiVideoPlayerView: View {
                     }
                     .buttonStyle(.plain)
                     .help(tile.isMuted ? "ミュート解除" : "ミュート")
+                    .accessibilityLabel("\(index + 1)番を" + (tile.isMuted ? "ミュート解除" : "ミュート"))
                     Button {
                         viewModel.soloTile(at: index)
                     } label: {
@@ -272,6 +284,7 @@ struct MultiVideoPlayerView: View {
                     }
                     .buttonStyle(.plain)
                     .help("これだけ鳴らす（他を全部ミュート）")
+                    .accessibilityLabel("\(index + 1)番だけ鳴らす")
                 }
 
                 HStack(spacing: 6) {
@@ -290,6 +303,8 @@ struct MultiVideoPlayerView: View {
                     )
                     .controlSize(.mini)
                     .disabled(tile.isMuted)
+                    .accessibilityLabel("\(index + 1)番の音量")
+                    .accessibilityValue("\(Int((tile.volume * 100).rounded()))パーセント")
                 }
 
                 HStack(spacing: 6) {
@@ -308,6 +323,8 @@ struct MultiVideoPlayerView: View {
                     )
                     .controlSize(.mini)
                     .disabled(tile.isMuted)
+                    .accessibilityLabel("\(index + 1)番の左右バランス")
+                    .accessibilityValue(Self.panDescription(tile.pan))
                     Text("R")
                         .font(.appMicro.weight(.bold))
                         .foregroundStyle(.secondary)
@@ -346,10 +363,13 @@ struct MultiVideoPlayerView: View {
                 viewModel.commonSliderEditingChanged(isEditing: isEditing)
             }
             .tint(.white.opacity(0.92))
+            .accessibilityLabel("再生位置")
+            .accessibilityValue("\(formatTime(viewModel.commonCurrentTime))、全体 \(formatTime(viewModel.commonDuration))")
             Text(formatTime(viewModel.commonDuration))
                 .font(.system(size: 12, weight: .medium).monospacedDigit())
                 .foregroundStyle(PlayerChrome.iconMuted)
                 .frame(minWidth: 44, alignment: .leading)
+            audioAlignmentButton
             rateMenu
         }
         .padding(.horizontal, 14)
@@ -358,6 +378,38 @@ struct MultiVideoPlayerView: View {
         .environment(\.colorScheme, .dark)
         .padding(16)
         .frame(maxWidth: 1200)
+    }
+
+    @ViewBuilder
+    private var audioAlignmentButton: some View {
+        if viewModel.players.count >= 2 {
+            Button {
+                if viewModel.audioAlignmentOffsets != nil {
+                    viewModel.resetAudioAlignment()
+                } else {
+                    viewModel.autoAlignByAudio()
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    if viewModel.isAligningAudio {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Image(systemName: viewModel.audioAlignmentOffsets != nil ? "waveform.badge.checkmark" : "waveform")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    Text(viewModel.audioAlignmentOffsets != nil ? "同期解除" : "音声同期")
+                        .font(.system(size: 12, weight: .medium))
+                }
+                .foregroundStyle(viewModel.audioAlignmentOffsets != nil ? Color.accentColor : PlayerChrome.icon)
+                .padding(.horizontal, 8)
+                .frame(height: 30)
+            }
+            .buttonStyle(.plain)
+            .disabled(viewModel.isAligningAudio)
+            .help(viewModel.audioAlignmentOffsets != nil ? "音声相関による同期オフセットをリセット" : "音声波形（GCC-PHAT）から開始位置を自動同期")
+            .accessibilityLabel(viewModel.audioAlignmentOffsets != nil ? "音声同期を解除" : "音声で自動同期")
+        }
     }
 
     private var rateMenu: some View {
@@ -409,7 +461,7 @@ struct MultiVideoPlayerView: View {
         case "?":
             showShortcutHelp.toggle()
             return .handled
-        case "m", "M":
+        case "m", "M" where press.modifiers.contains(.shift):
             withAnimation(.easeOut(duration: 0.18)) { isAudioConsoleVisible.toggle() }
             return .handled
         case .space:
@@ -424,6 +476,9 @@ struct MultiVideoPlayerView: View {
 
         if MediaShortcutSettings.matches(.videoPlayPause, press: press) {
             togglePlayPause()
+            return .handled
+        } else if MediaShortcutSettings.matches(.videoToggleMute, press: press) {
+            viewModel.toggleMuteAllTiles()
             return .handled
         } else if MediaShortcutSettings.matches(.videoRandomSeek, press: press) {
             viewModel.seekAllToRandomTime()
@@ -449,5 +504,13 @@ struct MultiVideoPlayerView: View {
         let seconds = Int(time)
         guard seconds >= 0 else { return "0:00" }
         return String(format: "%d:%02d", seconds / 60, seconds % 60)
+    }
+
+    /// パン（-1〜1）を，読み上げ用の言葉にする（0 付近は「中央」）。
+    nonisolated static func panDescription(_ pan: Float) -> String {
+        let centerThreshold: Float = 0.05
+        let percent = Int((abs(pan) * 100).rounded())
+        if abs(pan) < centerThreshold { return "中央" }
+        return pan < 0 ? "左 \(percent)パーセント" : "右 \(percent)パーセント"
     }
 }

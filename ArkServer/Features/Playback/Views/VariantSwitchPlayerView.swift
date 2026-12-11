@@ -466,6 +466,8 @@ struct VariantSwitchPlayerView: View {
                 viewModel.sliderEditingChanged(isEditing: isEditing)
             }
             .tint(.white.opacity(0.92))
+            .accessibilityLabel("再生位置")
+            .accessibilityValue("\(formatTime(viewModel.commonCurrentTime))、全体 \(formatTime(viewModel.commonDuration))")
             .frame(minWidth: 160)
             Text(formatTime(viewModel.commonDuration))
                 .font(.system(size: 12, weight: .medium).monospacedDigit())

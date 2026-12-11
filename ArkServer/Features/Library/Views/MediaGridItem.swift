@@ -35,6 +35,7 @@ struct MediaGridItem: View {
     var onRemoveFromList: (label: String, action: () -> Void)?
 
     @EnvironmentObject private var watchState: WatchStateStore
+    @Environment(\.openWindow) private var openWindow
 
     /// お気に入りか。置き場(`WatchStateStore`)へ問い合わせる。
     private var isFavorite: Bool { watchState.isFavorite(video.id) }
@@ -182,8 +183,27 @@ struct MediaGridItem: View {
         .onTapGesture(count: 1) {
             onSingleTap(NSApp.currentEvent?.modifierFlags ?? [])
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(accessibilityCellLabel)
+        .accessibilityValue(isSelected ? "選択中" : "")
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
+        .accessibilityAction(named: "開く") { onOpen() }
+        .accessibilityAction(named: "選択を切り替え") { onSingleTap([]) }
         .appContextMenu {
             Button("開く") { onOpen() }
+            if video.mediaType == .video, !isTrashView, let url = dataManager.fileURL(for: video) {
+                Button("別ウィンドウで再生") {
+                    let request = DetachedPlaybackRequest(
+                        id: UUID(),
+                        videoID: video.id,
+                        title: URL(fileURLWithPath: video.originalFilename).deletingPathExtension().lastPathComponent,
+                        filePath: url.path,
+                        duration: video.duration,
+                        initialStartTime: watchState.resumableSeconds(for: video.id, duration: video.duration)
+                    )
+                    openWindow(id: DetachedPlaybackRequest.windowSceneID, value: request)
+                }
+            }
             if video.mediaType == .video, !isTrashView, let onAnalyzeScenes {
                 Button("シーン抽出") { onAnalyzeScenes() }
             }
@@ -245,5 +265,15 @@ struct MediaGridItem: View {
     private func formatDuration(_ totalSeconds: TimeInterval) -> String {
         let secondsInt = Int(totalSeconds)
         return String(format: "%02d:%02d", secondsInt / 60, secondsInt % 60)
+    }
+
+    private var accessibilityCellLabel: String {
+        AccessibilityFormatting.mediaItemLabel(
+            isVideo: video.mediaType == .video,
+            filename: video.originalFilename,
+            durationSeconds: video.duration,
+            isFavorite: isFavorite,
+            isInTrash: isTrashView
+        )
     }
 }

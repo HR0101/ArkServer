@@ -61,6 +61,21 @@ swift test --package-path Packages/VoiceSeparationKit
 | 視聴位置・履歴・お気に入り（クライアント共有） | `~/Movies/MacVideoServerData/websync.json`（1世代前は `websync.backup.json`） |
 | ダウンロード取込先 | `~/Downloads/VideoServerForMac_Media/` |
 
+### 保存先を変える（#174）
+
+ライブラリの保存先（上表の `~/Movies` の部分）は，設定画面の「データ」→「ライブラリの保存先」から変えられます．
+選んだ「親フォルダ」の下に `MacVideoServerData` を作って使います（外付けディスクなどに置けます）．
+起動時に保存先を準備できないときのエラー画面にも，「保存先を選び直す…」があります．
+
+- **次回の起動から**新しい場所を使います．選んだ場所は `UserDefaults` の `library.storageParentPath` に保存します．
+- **既存のライブラリは，移動も削除もしません．** 元の場所のデータは，そのまま残ります．
+  選んだ場所に既存の `MacVideoServerData/library.json` があれば，それを開きます．無ければ，空のライブラリで始まります．
+  これまでのライブラリを新しい場所へ移すときは，Finder で `MacVideoServerData` フォルダごとコピーしてから，保存先を変えてください．
+- 優先順位は，テスト用の環境変数 `ARKSERVER_DATA_PARENT`（常に最優先）→ 利用者が選んだ保存先 → 標準の `~/Movies` です．
+- 選んだ場所が使えない（外付けディスクが未接続など）ときは，空のライブラリで続けず，エラー画面で止まります（上の保護がそのまま働きます）．
+- **ダウンロード取込先**（`~/Downloads/VideoServerForMac_Media/`）は，この設定では変わりません．
+- 標準に戻すには，設定画面の「標準に戻す」を押します（`defaults delete <バンドル ID> library.storageParentPath` でも戻せます）．
+
 起動時に上記の保存先を準備できない場合は，空のライブラリで処理を続けず，ライブラリ読み込みとHTTPサーバーを停止します．画面に表示される対象パスとエラー理由を確認し，フォルダの読み書き権限，ディスクの空き容量，保存先ボリュームの接続状態を解決してからアプリを再起動してください．
 
 ## ログ
@@ -181,3 +196,20 @@ macOS アプリは機能単位の MVVM 構成に加え，ドメイン固有の�
 | `Features/Storage/ViewModels/StorageViewModel.swift` | 容量集計とストレージ整理操作 |
 | `Packages/MediaServerKit/` | サーバーの純粋ロジック（`RequestGuard`, `ServerSecurityPolicy` 等） |
 | `Packages/VoiceSeparationKit/` | 歌声/台詞除去と伴奏/効果音分離エンジン（Core Audio/SoundAnalysis 連携） |
+
+## ライブラリの保存方式を試す（#120 の段階 2・開発者向け）
+
+ライブラリの保存先は，既定では `library.json` です．実験として，SQLite（GRDB，WAL モード）に保存する版を選べます．
+
+```bash
+# 次の起動から SQLite 版を使う（戻すときは json にするか，キーを消す）
+defaults write hr.AllServerForMac libraryStore sqlite
+defaults delete hr.AllServerForMac libraryStore
+```
+
+起動引数 `-libraryStore sqlite` でも切り替えられます．書き間違い（`sqlit` など）や未設定は，`library.json` のままです．
+
+- **初めて SQLite 版にすると，`library.json` を `library.sqlite` へ複製します**．一時ファイルに書き，件数・ID・並びの一致を確かめてから本来の名前にします．`library.json` は消さず，書き換えません．壊れている `library.json` は，空の SQLite に置き換えず，読み込みを失敗にします．
+- **移行後の変更は SQLite にだけ保存され，`library.json` は移行時点のまま古くなります．** json に戻すと，その古い内容で開きます．
+- バックアップの世代管理（`library.backup*.json`）は，SQLite 版にはまだありません．
+- 手元の本物のライブラリで試す前に，使い捨ての置き場（環境変数 `ARKSERVER_DATA_PARENT`）で試してください．

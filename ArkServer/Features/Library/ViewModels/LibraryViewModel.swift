@@ -44,11 +44,12 @@ struct LibraryStorageEnvironment {
 
   static let live = LibraryStorageEnvironment(
     moviesDirectory: {
-      if let override = dataParentOverride { return override.appendingPathComponent("Movies", isDirectory: true) }
-      return FileManager.default.urls(
-        for: .moviesDirectory,
-        in: .userDomainMask
-      ).first
+      // 優先順位: テスト用の環境変数 → 利用者が選んだ保存先(#174) → 標準の ~/Movies
+      LibraryStorageLocation.resolveMoviesDirectory(
+        testOverride: dataParentOverride?.appendingPathComponent("Movies", isDirectory: true),
+        customParent: LibraryStorageLocation.customParent(),
+        systemDefault: FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask).first
+      )
     },
     downloadsDirectory: {
       if let override = dataParentOverride { return override.appendingPathComponent("Downloads", isDirectory: true) }
@@ -159,6 +160,11 @@ private struct LibraryStoragePaths {
 
 
 
+/// 最後に library.json へ書き込んだ世代番号。`LibraryViewModel.saveQueue` の上でのみ読み書きする。
+nonisolated final class WrittenSaveGeneration: @unchecked Sendable {
+    var value = 0
+}
+
 @MainActor
 class LibraryViewModel: ObservableObject {
     @Published var videos: [VideoItem] = [] {
@@ -180,6 +186,13 @@ class LibraryViewModel: ObservableObject {
     /// HTTPルート（ワーカースレッド）用の読み取り専用スナップショット。
     /// videos/albums の didSet で常に同期される（配列の代入は CoW なので軽い）。
     nonisolated let snapshotLibrary = LockedBox<LibrarySnapshotData>(LibrarySnapshotData(videos: [], albums: []))
+
+    /// HTTP ワーカースレッド（`/video/:id/prepare`）が Main スレッドをブロックせずに参照できるプロキシ進捗/失敗のスナップショット。
+    nonisolated struct ProxyStatusSnapshot: Sendable {
+        var progressMap: [String: Double] = [:]
+        var failureMap: [String: String] = [:]
+    }
+    nonisolated let snapshotProxyState = LockedBox<ProxyStatusSnapshot>(ProxyStatusSnapshot())
     @Published var duplicateCheckStates: [UUID: DuplicateCheckState] = [:]
     @Published var isDuplicateCheckRunning = false
     @Published var linkedFolderConflicts: [LinkedFolderConflict] = []
@@ -238,8 +251,8 @@ class LibraryViewModel: ObservableObject {
     nonisolated let appRootURL: URL
     nonisolated let videoStorageURL: URL
     nonisolated let downloadStorageURL: URL
-    let thumbnailStorageURL: URL
-    let proxyStorageURL: URL
+    nonisolated let thumbnailStorageURL: URL
+    nonisolated let proxyStorageURL: URL
     let dataFileURL: URL
     let storageEnvironment: LibraryStorageEnvironment
     /// 保存先の準備（ディレクトリ作成）をやり直すために覚えておく．
@@ -309,15 +322,31 @@ class LibraryViewModel: ObservableObject {
     let linkedFolderScanStatus = LinkedFolderScanStatus()
 
     // key: "<videoID>_<quality>", 値: 0...1 の進捗、nil = 生成していない
-    var proxyProgressMap: [String: Double] = [:]
+    var proxyProgressMap: [String: Double] = [:] {
+        didSet { refreshProxySnapshot() }
+    }
     /// オンデマンド変換の直近の失敗理由です。明示的に再試行するまで保持します。
-    var proxyFailureMap: [String: String] = [:]
+    var proxyFailureMap: [String: String] = [:] {
+        didSet { refreshProxySnapshot() }
+    }
+
+    private func refreshProxySnapshot() {
+        snapshotProxyState.value = ProxyStatusSnapshot(
+            progressMap: proxyProgressMap,
+            failureMap: proxyFailureMap
+        )
+    }
 
     var pendingSaveTask: Task<Void, Never>?
     var libraryLoadTask: Task<Void, Never>?
     var symlinkRepairTask: Task<Void, Never>?
     var startupMaintenanceTask: Task<Void, Never>?
     var saveGeneration = 0
+    /// このライブラリが最後に書き込んだ世代の記録。ViewModel ごとに持つ
+    /// （アプリ全体で 1 つの番号を共有すると，別の ViewModel が進めた番号より小さい世代の保存が，黙って捨てられる）。
+    nonisolated let writtenGeneration = WrittenSaveGeneration()
+    /// ライブラリの読み込みと保存の窓口（#120）。ふだんは library.json を読み書きする `JSONLibraryStore`。
+    nonisolated let libraryStore: any LibraryStore
 
     @Published var isLibraryLoaded = false
 
@@ -348,7 +377,9 @@ class LibraryViewModel: ObservableObject {
         self.init(storageEnvironment: .live)
     }
 
-    init(storageEnvironment: LibraryStorageEnvironment) {
+    /// - Parameter libraryStore: 読み込みと保存の窓口。nil なら `library.json` を使う（ふだんの動作）。
+    ///   テストでは，ディスクに触れない実装を渡せる。
+    init(storageEnvironment: LibraryStorageEnvironment, libraryStore: (any LibraryStore)? = nil) {
         self.storageEnvironment = storageEnvironment
         self.isAutoDuplicateCheckEnabled = UserDefaults.standard.object(forKey: "autoDuplicateCheckEnabled") as? Bool ?? true
         self.importCopiesFiles = UserDefaults.standard.object(forKey: "importCopiesFiles") as? Bool ?? false
@@ -391,6 +422,7 @@ class LibraryViewModel: ObservableObject {
         self.thumbnailStorageURL = paths.thumbnailStorageURL
         self.proxyStorageURL = paths.proxyStorageURL
         self.dataFileURL = paths.dataFileURL
+        self.libraryStore = libraryStore ?? LibraryStoreKind.resolve().makeStore(dataFileURL: paths.dataFileURL, appRootURL: paths.appRootURL)
         self.storageInitializationError = initializationError
 
         self.storageDirectoriesToPrepare = paths.directoriesToPrepare

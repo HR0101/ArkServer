@@ -7,9 +7,14 @@ struct ContentView: View {
     @ObservedObject private var dataManager: LibraryViewModel
     @ObservedObject private var playbackCoordinator: PlaybackCoordinator
     @ObservedObject private var appSettings: AppSettings
-    /// サイドバーの幅。行の幅（253）に左右の余白（10×2）とスクロールバーの分（15）を足した値で、行は固定幅で組んである。
-    private let sidebarWidth: CGFloat = 288
+    /// サイドバーの幅。UserDefaults に保存し、ドラッグまたはキーボード操作で可変にできる。
+    @AppStorage(SidebarLayoutMetrics.widthDefaultsKey) private var storedSidebarWidth: Double = Double(SidebarLayoutMetrics.defaultWidth)
+    @State private var sidebarDragStartWidth: CGFloat?
     @State private var isSidebarVisible = true
+
+    private var sidebarWidth: CGFloat {
+        SidebarLayoutMetrics.clampedWidth(CGFloat(storedSidebarWidth))
+    }
 
     init() {
         let viewModel = AppViewModel()
@@ -94,7 +99,6 @@ struct ContentView: View {
         .environmentObject(playbackCoordinator)
         .environmentObject(viewModel.remotePlaybackSession)
         .environmentObject(appSettings)
-        .environmentObject(viewModel.variantFinder)
         .environmentObject(viewModel.watchState)
         .focusedSceneValue(
             \.appMenuContext,
@@ -147,7 +151,8 @@ struct ContentView: View {
             MainSidebarView(
                 dataManager: dataManager,
                 webServerManager: viewModel.webServerManager,
-                selection: $viewModel.selection
+                selection: $viewModel.selection,
+                columnWidth: sidebarWidth
             )
         }
     }
@@ -183,6 +188,7 @@ struct ContentView: View {
                     : .normal,
                 onClose: playbackCoordinator.closeVariantFinder
             )
+            .environmentObject(viewModel.variantFinder)
             .appSheet()
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(
@@ -280,10 +286,17 @@ struct ContentView: View {
                         .frame(maxHeight: .infinity)
                         .background(NeomorphicTheme.sidebar.ignoresSafeArea())
                         .overlay(alignment: .trailing) {
-                            Rectangle()
-                                .fill(NeomorphicTheme.separator)
-                                .frame(width: 1)
-                                .ignoresSafeArea()
+                            SidebarResizeHandle(
+                                currentWidth: sidebarWidth,
+                                dragStartWidth: $sidebarDragStartWidth,
+                                onWidthChange: { updated in
+                                    storedSidebarWidth = Double(updated)
+                                },
+                                onReset: {
+                                    storedSidebarWidth = Double(SidebarLayoutMetrics.defaultWidth)
+                                }
+                            )
+                            .ignoresSafeArea()
                         }
                         .transition(.move(edge: .leading))
                 }
@@ -686,6 +699,13 @@ private struct LibraryStorageInitializationErrorView: View {
                     Label("Finder で確認", systemImage: "folder")
                 }
 
+                // 外付けディスクが使えないときなどに，別の場所を選び直せる（次回の起動から使う）．
+                Button {
+                    LibraryStorageLocationPicker.chooseAndApply()
+                } label: {
+                    Label("保存先を選び直す…", systemImage: "externaldrive.badge.plus")
+                }
+
                 Button {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(
@@ -713,6 +733,77 @@ private struct LibraryStorageInitializationErrorView: View {
                 .foregroundStyle(.secondary)
             Text(value)
                 .textSelection(.enabled)
+        }
+    }
+}
+
+private struct SidebarResizeHandle: View {
+    let currentWidth: CGFloat
+    @Binding var dragStartWidth: CGFloat?
+    let onWidthChange: (CGFloat) -> Void
+    let onReset: () -> Void
+
+    @State private var isHovering = false
+    @State private var hasPushedCursor = false
+
+    private var isActive: Bool { isHovering || dragStartWidth != nil }
+
+    var body: some View {
+        ZStack(alignment: .trailing) {
+            Color.clear
+                .frame(width: 7)
+                .contentShape(Rectangle())
+            Rectangle()
+                .fill(isActive ? NeomorphicTheme.accent.opacity(0.65) : NeomorphicTheme.separator)
+                .frame(width: isActive ? 2 : 1)
+        }
+        .onHover { hovering in
+            isHovering = hovering
+            if hovering && !hasPushedCursor {
+                NSCursor.resizeLeftRight.push()
+                hasPushedCursor = true
+            } else if !hovering && hasPushedCursor && dragStartWidth == nil {
+                NSCursor.pop()
+                hasPushedCursor = false
+            }
+        }
+        .gesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { value in
+                    let base = dragStartWidth ?? currentWidth
+                    if dragStartWidth == nil { dragStartWidth = base }
+                    onWidthChange(SidebarLayoutMetrics.resizedWidth(startingAt: base, translationX: value.translation.width))
+                }
+                .onEnded { _ in
+                    dragStartWidth = nil
+                    if !isHovering && hasPushedCursor {
+                        NSCursor.pop()
+                        hasPushedCursor = false
+                    }
+                }
+        )
+        .onTapGesture(count: 2) {
+            onReset()
+        }
+        .onDisappear {
+            if hasPushedCursor {
+                NSCursor.pop()
+                hasPushedCursor = false
+            }
+        }
+        .help("ドラッグでサイドバー幅を変更（ダブルクリックで標準幅にリセット）")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("サイドバーの幅を調整")
+        .accessibilityValue("\(Int(currentWidth.rounded()))ポイント")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment:
+                onWidthChange(SidebarLayoutMetrics.resizedWidth(startingAt: currentWidth, translationX: 20))
+            case .decrement:
+                onWidthChange(SidebarLayoutMetrics.resizedWidth(startingAt: currentWidth, translationX: -20))
+            @unknown default:
+                break
+            }
         }
     }
 }

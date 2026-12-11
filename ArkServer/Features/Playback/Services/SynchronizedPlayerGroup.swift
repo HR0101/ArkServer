@@ -60,9 +60,9 @@ final class SynchronizedPlayerGroup {
   private var statusCancellables = Set<AnyCancellable>()
   private var leadDurationCancellable: AnyCancellable?
   /// 共通タイムラインと各動画内の類似ポイントを結ぶ時刻変換．
-  private let timelineMappings: [VariantTimelineMapping?]
+  private(set) var timelineMappings: [VariantTimelineMapping?]
   /// 内容で位置合わせした場合の共通再生尺．nilなら従来どおり各動画の尺を使う．
-  private let commonTimelineDuration: TimeInterval?
+  private(set) var commonTimelineDuration: TimeInterval?
   private var hasPositionedOnTimeline = false
   private var didSignalTimelineEnd = false
 
@@ -905,6 +905,48 @@ final class SynchronizedPlayerGroup {
         }
       }
     }
+  }
+
+  /// 再生中でも後から音声相関（GCC-PHAT）などのタイムラインアライメントを差し替え適用する．
+  func applyTimelineAlignment(
+    mappings: [VariantTimelineMapping?],
+    commonTimelineDuration: TimeInterval?,
+    seekTo logicalTime: TimeInterval = 0
+  ) {
+    if mappings.count == players.count {
+      self.timelineMappings = mappings
+    } else {
+      self.timelineMappings = (0..<players.count).map { index in
+        mappings.indices.contains(index) ? mappings[index] : nil
+      }
+    }
+    self.commonTimelineDuration = commonTimelineDuration.flatMap {
+      $0.isFinite && $0 > 0 ? $0 : nil
+    }
+    hasPositionedOnTimeline = !self.timelineMappings.allSatisfy { $0 == nil }
+    didSignalTimelineEnd = false
+
+    if let leadPlayerIndex {
+      let currentLeadDuration = players[leadPlayerIndex].currentItem?.duration.seconds
+      attachLeadPlayer(at: leadPlayerIndex, knownDuration: currentLeadDuration)
+    } else {
+      observeLeadPlayer()
+    }
+    if let resolvedDuration = self.commonTimelineDuration ?? shortestFiniteDuration() {
+      onDurationUpdate?(resolvedDuration)
+    }
+    if !players.isEmpty {
+      seekAll(toTimelineTime: logicalTime)
+    }
+  }
+
+  /// タイムラインアライメントを解除し，全動画を各ファイルの 0 秒基準へ戻す．
+  func resetTimelineAlignment(seekTo logicalTime: TimeInterval = 0) {
+    applyTimelineAlignment(
+      mappings: Array(repeating: nil, count: players.count),
+      commonTimelineDuration: nil,
+      seekTo: logicalTime
+    )
   }
 
   private func targetTime(for player: AVPlayer, logicalTime: TimeInterval) -> CMTime? {

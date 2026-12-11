@@ -21,17 +21,18 @@ extension LibraryViewModel {
         saveGeneration += 1
         let generation = saveGeneration
         let container = DataContainer(videos: videos, albums: albums, duplicateCheckStates: duplicateCheckStates, schemaVersion: Self.librarySchemaVersion)
-        let url = dataFileURL
+        let store = libraryStore
+        let written = writtenGeneration
 
         pendingSaveTask?.cancel()
         pendingSaveTask = Task.detached(priority: .utility) { [weak self] in
             try? await Task.sleep(nanoseconds: 250_000_000)
             guard !Task.isCancelled else { return }
             LibraryViewModel.saveQueue.async {
-                // より新しい世代が既に書かれていたら、この古いスナップショットは破棄する
-                guard generation > LibraryViewModel.lastWrittenSaveGeneration else { return }
-                LibraryViewModel.lastWrittenSaveGeneration = generation
-                let failure = LibraryViewModel.writeContainer(container, to: url)
+                // このライブラリで、より新しい世代が既に書かれていたら、この古いスナップショットは破棄する
+                guard generation > written.value else { return }
+                written.value = generation
+                let failure = store.save(container)
                 Task { @MainActor in self?.recordSaveResult(failure) }
             }
         }
@@ -71,28 +72,25 @@ extension LibraryViewModel {
         saveGeneration += 1
         let generation = saveGeneration
         let container = DataContainer(videos: videos, albums: albums, duplicateCheckStates: duplicateCheckStates, schemaVersion: Self.librarySchemaVersion)
-        let url = dataFileURL
+        let store = libraryStore
+        let written = writtenGeneration
         // 同期実行: キューに残っている古い書き込みを先に流し切ったうえで、
         // 最新世代として書き込み、以降に紛れ込む古い世代の上書きを世代番号で防ぐ。
         LibraryViewModel.saveQueue.sync {
-            guard generation > LibraryViewModel.lastWrittenSaveGeneration else { return }
-            LibraryViewModel.lastWrittenSaveGeneration = generation
-            _ = LibraryViewModel.writeContainer(container, to: url)
+            guard generation > written.value else { return }
+            written.value = generation
+            _ = store.save(container)
         }
     }
     var backupFileURL: URL { appRootURL.appendingPathComponent("library.backup.json") }
 
     func startLoadingData() {
         guard isReadyForOperations, libraryLoadTask == nil else { return }
-        let dataFileURL = self.dataFileURL
-        let appRootURL = self.appRootURL
+        let store = libraryStore
 
         libraryLoadTask = Task { [weak self] in
             let result = await Task.detached(priority: .utility) {
-                Self.loadLibrary(
-                    dataFileURL: dataFileURL,
-                    appRootURL: appRootURL
-                )
+                store.load()
             }.value
             guard let self, !Task.isCancelled else { return }
             self.applyLibraryLoadResult(result)
@@ -375,6 +373,43 @@ extension LibraryViewModel {
         videos = container.videos
         albums = container.albums
         duplicateCheckStates = container.duplicateCheckStates ?? [:]
+    }
+
+    /// 選択されたバックアップファイルを整合性チェック・現在の `library.json` 退避のうえで復元し、メモリ状態へ反映する。
+    func restoreLibrary(from candidateURL: URL) async throws -> LibraryRestoreOutcome {
+        guard !isSecondaryInstance else {
+            throw LibraryBackupRestoreError.safetyBackupFailed("読み取り専用の二重起動インスタンスからは復元できません。")
+        }
+        if isReadyForOperations && isLibraryLoaded && !isLibraryReadOnly {
+            flushPendingSave()
+        } else {
+            pendingSaveTask?.cancel()
+            pendingSaveTask = nil
+        }
+
+        saveGeneration += 1
+        let targetGeneration = saveGeneration
+        let dataURL = dataFileURL
+        let rootURL = appRootURL
+        let written = writtenGeneration
+
+        let outcome: LibraryRestoreOutcome = try await Task.detached(priority: .userInitiated) {
+            try LibraryViewModel.saveQueue.sync {
+                written.value = max(written.value, targetGeneration)
+                return try LibraryBackupRestoreService.restore(
+                    from: candidateURL,
+                    dataFileURL: dataURL,
+                    appRootURL: rootURL
+                )
+            }
+        }.value
+
+        libraryReadOnlySchemaVersion = nil
+        libraryLoadFailure = nil
+        librarySaveFailure = nil
+        applyLoadedContainer(outcome.container)
+        isLibraryLoaded = true
+        return outcome
     }
     func setupInitialAlbums() { updateOrCreateSystemAlbum(name: LibraryViewModel.allVideosAlbumName, type: .video, ids: Set(videos.filter { $0.mediaType == .video }.map { $0.id })); updateOrCreateSystemAlbum(name: LibraryViewModel.allPhotosAlbumName, type: .photo, ids: Set(videos.filter { $0.mediaType == .photo }.map { $0.id })) }
     func pruneDuplicateCheckStates() { let albumIDs = Set(albums.map { $0.id }); duplicateCheckStates = duplicateCheckStates.filter { albumIDs.contains($0.key) } }

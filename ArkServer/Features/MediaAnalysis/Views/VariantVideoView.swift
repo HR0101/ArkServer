@@ -262,6 +262,11 @@ struct VariantVideoView: View {
                 }
                 .opacity(isSelected ? 1 : 0.6)
                 .onTapGesture { model.toggle(item.id, inGroupAt: groupIndex) }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("差分候補 \(item.originalFilename)")
+                .accessibilityValue(isSelected ? "選択中" : "未選択")
+                .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
+                .accessibilityAction(named: "選択を切り替え") { model.toggle(item.id, inGroupAt: groupIndex) }
 
             Text(item.originalFilename)
                 .font(.appMicro)
@@ -304,6 +309,8 @@ struct VariantVideoView: View {
                     .font(.appCaption)
                 Slider(value: $thumbnailSide, in: 110...320, step: 2)
                     .frame(width: 150)
+                    .accessibilityLabel("サムネイルサイズ")
+                    .accessibilityValue("\(Int(thumbnailSide))ピクセル")
                 Text("\(Int(thumbnailSide))px")
                     .font(.appCaption.monospacedDigit())
                     .frame(width: 46, alignment: .leading)
@@ -331,6 +338,8 @@ struct VariantVideoView: View {
                     .font(.appCaption)
                 Slider(value: $model.durationTolerance, in: 0...2, step: 0.05)
                     .frame(width: 150)
+                    .accessibilityLabel("尺の許容差")
+                    .accessibilityValue(String(format: "±%.2f秒", model.durationTolerance))
                 Text(String(format: "±%.2f秒", model.durationTolerance))
                     .font(.appCaption.monospacedDigit())
                     .frame(width: 62, alignment: .leading)
@@ -339,6 +348,8 @@ struct VariantVideoView: View {
                     .font(.appCaption)
                 Slider(value: $model.maxAverageDistance, in: 2...20, step: 1)
                     .frame(width: 150)
+                    .accessibilityLabel("似ている度合い")
+                    .accessibilityValue("±\(Int(model.maxAverageDistance))")
                 Text("±\(Int(model.maxAverageDistance))")
                     .font(.appCaption.monospacedDigit())
                     .frame(width: 34, alignment: .leading)
@@ -350,6 +361,8 @@ struct VariantVideoView: View {
                     .font(.appCaption)
                 Slider(value: $model.titleInfluence, in: 0...8, step: 1)
                     .frame(width: 150)
+                    .accessibilityLabel("タイトルの効き")
+                    .accessibilityValue("±\(Int(model.titleInfluence))")
                 Text("±\(Int(model.titleInfluence))")
                     .font(.appCaption.monospacedDigit())
                     .frame(width: 34, alignment: .leading)

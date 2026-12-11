@@ -12,6 +12,7 @@
 		25959AD72E98000000000023 /* VoiceSeparation in Frameworks */ = {isa = PBXBuildFile; productRef = 25959AD52E98000000000021 /* VoiceSeparation */; };
 		25959AD82E98000000000024 /* VoiceSeparationSoundAnalysis in Frameworks */ = {isa = PBXBuildFile; productRef = 25959AD62E98000000000022 /* VoiceSeparationSoundAnalysis */; };
 		25959B022E99000000000003 /* Hummingbird in Frameworks */ = {isa = PBXBuildFile; productRef = 25959B012E99000000000002 /* Hummingbird */; };
+		25959B122E99100000000003 /* GRDB in Frameworks */ = {isa = PBXBuildFile; productRef = 25959B112E99100000000002 /* GRDB */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -75,6 +76,7 @@
 			files = (
 				25959AC32E97F6E7003FA43E /* Swifter in Frameworks */,
 				25959B022E99000000000003 /* Hummingbird in Frameworks */,
+				25959B122E99100000000003 /* GRDB in Frameworks */,
 				25959AD32E98000000000012 /* MediaServerKit in Frameworks */,
 				25959AD72E98000000000023 /* VoiceSeparation in Frameworks */,
 				25959AD82E98000000000024 /* VoiceSeparationSoundAnalysis in Frameworks */,
@@ -148,6 +150,7 @@
 			packageProductDependencies = (
 				25959AC22E97F6E7003FA43E /* Swifter */,
 				25959B012E99000000000002 /* Hummingbird */,
+				25959B112E99100000000002 /* GRDB */,
 				25959AD22E98000000000011 /* MediaServerKit */,
 				25959AD52E98000000000021 /* VoiceSeparation */,
 				25959AD62E98000000000022 /* VoiceSeparationSoundAnalysis */,
@@ -237,6 +240,7 @@
 			packageReferences = (
 				25959AC02E97F6CD003FA43E /* XCRemoteSwiftPackageReference "swifter" */,
 				25959B002E99000000000001 /* XCRemoteSwiftPackageReference "hummingbird" */,
+				25959B102E99100000000001 /* XCRemoteSwiftPackageReference "GRDB.swift" */,
 				25959AD12E98000000000010 /* XCLocalSwiftPackageReference "Packages/MediaServerKit" */,
 				25959AD42E98000000000020 /* XCLocalSwiftPackageReference "Packages/VoiceSeparationKit" */,
 			);
@@ -651,6 +655,14 @@
 				minimumVersion = 2.29.0;
 			};
 		};
+		25959B102E99100000000001 /* XCRemoteSwiftPackageReference "GRDB.swift" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/groue/GRDB.swift.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 7.12.1;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -678,6 +690,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 25959B002E99000000000001 /* XCRemoteSwiftPackageReference "hummingbird" */;
 			productName = Hummingbird;
+		};
+		25959B112E99100000000002 /* GRDB */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 25959B102E99100000000001 /* XCRemoteSwiftPackageReference "GRDB.swift" */;
+			productName = GRDB;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};
