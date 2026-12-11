@@ -25,7 +25,7 @@ Mac アプリ本体でできることの詳しい説明です．再生画面の�
 
 ## 主な機能
 
-- **HTTP 配信サーバー**（既定は [Hummingbird 2](https://github.com/hummingbird-project/hummingbird)．従来の [Swifter](https://github.com/httpswift/swifter) 版へ設定で戻せます．[development.md](development.md#http-サーバーの実装hummingbird-と-swifter)）でアルバム / 動画 / 写真 / サムネイルを配信
+- **HTTP 配信サーバー**（[Hummingbird 2](https://github.com/hummingbird-project/hummingbird)．[development.md](development.md#http-サーバーの実装hummingbird-2)）でアルバム / 動画 / 写真 / サムネイルを配信
 - **Bonjour 公開**（`_myvideoserver._tcp.`）で、クライアントが LAN 内のサーバーを自動検出
 - **ブラウザ UI** 内蔵（`/` にアクセスするとそのまま閲覧可能）。**ホーム / ショート / 続きを見る / アルバム** の 4 タブ構成で、Mac は左サイドレール、スマホは下タブバーに自動で切り替わる（[詳細](browser-ui.md#ブラウザ-ui4-タブ)）
 - **Mac リモコン（ブラウザ UI）**：スマホなどのブラウザから，Mac のアプリで再生中の動画を操作します．画面上部のリモコンのボタンで開き，再生 / 一時停止・前へ / 次へ・10 秒戻る / 進む・シーク・音量・消音・Mac の再生を閉じる，が使えます（状態は 1 秒ごとに取り直し，開いている間だけ通信します）．動画を開いた画面の「Mac で再生」で，その動画を Mac の画面で再生し始められます．Mac で再生中の動画がないときは，その旨を表示して操作を無効にします．認証は他の操作と同じ（PIN）です．ブラウザでのフルスクリーンの切り替えは，まだありません

@@ -3,7 +3,6 @@ import AppKit
 import Darwin
 import Foundation
 import MediaServerKit
-import Swifter
 
 nonisolated enum ThumbQuality: Sendable { case high, low }
 
@@ -58,54 +57,6 @@ final class ThumbnailCacheTrimmer: @unchecked Sendable {
 }
 
 extension ServerViewModel {
-    func thumbnailMaxPixelSize(from queryParams: [(String, String)], isOriginal: Bool) -> Int? {
-        guard isOriginal,
-              let value = queryParams.first(where: { $0.0 == "max" })?.1,
-              let requestedSize = Int(value) else {
-            return nil
-        }
-        return min(max(requestedSize, 400), 3000)
-    }
-
-    func serveFile(at url: URL, request: HttpRequest) -> HttpResponse {
-        do {
-            let attr = try FileManager.default.attributesOfItem(atPath: url.path)
-            guard let size = attr[.size] as? UInt64 else { return .internalServerError }
-            let mime = MimeType.forPath(url.path)
-            let path = url.path
-
-            if let rangeHeader = request.headers["range"], let range = RangeHeader.parse(rangeHeader, totalSize: size) {
-                let (start, end) = range
-                let length = end - start + 1
-                return .raw(206, "Partial Content", [
-                    "Content-Type": mime, "Content-Length": String(length),
-                    "Content-Range": "bytes \(start)-\(end)/\(size)", "Accept-Ranges": "bytes"
-                ], { writer in
-                    Self.streamFile(atPath: path, start: start, length: length, to: writer)
-                })
-            } else {
-                return .raw(200, "OK", [
-                    "Content-Type": mime,
-                    "Content-Length": String(size),
-                    "Accept-Ranges": "bytes"
-                ], { writer in
-                    Self.streamFile(atPath: path, start: 0, length: size, to: writer)
-                })
-            }
-        } catch {
-            return .internalServerError
-        }
-    }
-
-    /// ファイルの一部を，固定の小さなバッファでコピーせずに少しずつ送る(Range あり・なしで共通)。
-    private static func streamFile(atPath path: String, start: UInt64, length: UInt64, to writer: HttpResponseBodyWriter) {
-        FileStreaming.stream(path: path, start: start, length: length) { chunk in
-            guard let base = chunk.baseAddress else { return }
-            // 書き込みは同期的に終わってから戻るので，バッファをそのまま渡してよい(次の読み込みまで書き換わらない)
-            try writer.write(Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: base), count: chunk.count, deallocator: .none))
-        }
-    }
-
     func getIPAddress() -> String? {
         // en* の「最初に見つかった」IPv4 を使うと、Parallels/Docker/インターネット共有が作る
         // 仮想ブリッジ（例: en5 = 192.168.64.1）が拾われ、表示URLに他デバイスから到達できない

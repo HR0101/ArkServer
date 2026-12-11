@@ -23,7 +23,7 @@ final class DiagnosticsBundleTests: XCTestCase {
     DiagnosticsInfo(
       generatedAt: Date(timeIntervalSince1970: 1_700_000_000), appVersion: "1.0.5", appBuild: "1",
       bundleIdentifier: "hr.AllServerForMac", osVersion: "macOS 26.1", architecture: "arm64",
-      physicalMemoryBytes: 16 << 30, serverEngine: "swifter", isServerRunning: true, isAuthEnabled: true,
+      physicalMemoryBytes: 16 << 30, serverEngine: "hummingbird", isServerRunning: true, isAuthEnabled: true,
       library: .ready, videoCount: 2, photoCount: 1, albumCount: 3, trashCount: 0,
       storage: [.init(name: "動画", bytes: 1 << 30)], freeDiskBytes: 40 << 30)
   }
