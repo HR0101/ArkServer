@@ -9,6 +9,99 @@ var SHELF_SIZE = 15;           // 棚1枚に並べるショートの本数
 var CHAPTER_COUNT = 10;        // 再生画面の下に出す「10等分」サムネの枚数
 var CHAPTER_MIN_DURATION = 20; // これより短い動画では出さない（秒）
 
+/**
+ * サーバーが返す動画・写真 1 件(MediaServerKit の RemoteVideoInfo)。日時は ISO 8601 の文字列。
+ * 旧サーバーが送らない項目は省略されうる。
+ * @typedef {Object} MediaItem
+ * @property {string} id
+ * @property {string} filename
+ * @property {number} duration
+ * @property {string} importDate
+ * @property {string | null} [creationDate]
+ * @property {string | null} [mediaType]
+ * @property {string | null} [parentAlbumID]
+ * @property {number | null} [fileSize]
+ * @property {string | null} [modificationDate]
+ * @property {string | null} [accessDate]
+ */
+/**
+ * サーバーが返すアルバム 1 件(MediaServerKit の RemoteAlbumInfo)。
+ * @typedef {Object} AlbumInfo
+ * @property {string} id
+ * @property {string} name
+ * @property {number} videoCount
+ * @property {string | null} [type]
+ * @property {string | null} [coverVideoID]
+ */
+/** @typedef {{ t: number, at: number }} ProgressMark */
+/** @typedef {{ on: boolean, at: number }} FavoriteMark */
+/** @typedef {{ on: boolean, t: number, at: number }} ShortsFavoriteMark */
+/** @typedef {{ id: string, at: number }} HistoryEntry */
+/** @typedef {{ id: string, t: number, at: number }} ShortsFavoriteEntry */
+/** @typedef {{ autoplay: boolean, repeat: string, shuffle: boolean, rate: number, volume: number, muted: boolean }} PlaybackSettings */
+
+/**
+ * 画面の状態。
+ * @typedef {Object} AppState
+ * @property {string} tab
+ * @property {AlbumInfo[]} albums
+ * @property {MediaItem[]} allVideos
+ * @property {number} allVideosAt
+ * @property {MediaItem[]} allPhotos
+ * @property {number} allPhotosAt
+ * @property {MediaItem[]} trash
+ * @property {number} trashAt
+ * @property {MediaItem[]} homeAll
+ * @property {MediaItem[]} homeFiltered
+ * @property {number} homeRendered
+ * @property {MediaItem[]} shortsDeck
+ * @property {Object<number, boolean>} shelfPlan
+ * @property {number} shelfOrdinal
+ * @property {number} feedCols
+ * @property {AlbumInfo | null} currentAlbum
+ * @property {MediaItem[]} albumRaw
+ * @property {MediaItem[]} albumFiltered
+ * @property {string | null} playerOrigin
+ * @property {number} playerIndex
+ * @property {boolean} playbackFailed
+ * @property {boolean} isPlayerMini
+ * @property {MediaItem[]} queue
+ * @property {number[]} chapterTimes
+ * @property {number} chapterToken
+ * @property {string} quality
+ * @property {Object<string, ProgressMark>} progress
+ * @property {Object<string, FavoriteMark>} favMarks
+ * @property {Object<string, ShortsFavoriteMark>} shortsFavMarks
+ * @property {boolean} syncDirty
+ * @property {boolean} syncSending
+ * @property {number} syncGeneration
+ * @property {number} syncLastPushAt
+ * @property {number} syncLastPullAt
+ * @property {number} syncBackoff
+ * @property {string[]} favorites
+ * @property {HistoryEntry[]} history
+ * @property {Object<string, number>} historyRemoved
+ * @property {ShortsFavoriteEntry[]} shortsFavs
+ * @property {MediaItem[]} continueList
+ * @property {PlaybackSettings} playback
+ * @property {number[]} playedStack
+ * @property {number} maxUploadBytes
+ * @property {boolean} selectMode
+ * @property {string[]} selected
+ * @property {number} albumRendered
+ * @property {boolean} mangaMode
+ * @property {MediaItem[]} shortsPool
+ * @property {number} shortsIndex
+ * @property {number} shortsClipStart
+ * @property {string} shortsSource
+ * @property {boolean} shortsMuted
+ * @property {number} shortsZoom
+ * @property {boolean} shortsReady
+ * @property {boolean} isScrubbing
+ * @property {boolean} loading
+ */
+
+/** @type {AppState} */
 var state = {
     tab: 'home',
     albums: [],
@@ -71,6 +164,9 @@ var state = {
 
 var canHover = window.matchMedia('(hover: hover) and (pointer: fine)').matches;
 var isDesktop = function () { return window.innerWidth >= 901; };
+/**
+ * @param {string} id
+ */
 function el(id) { return document.getElementById(id); }
 // 型を絞って DOM を取り出す(動作は el と同じ。checkJs の型検査のための別名: #56 の段階 3)。
 /** @param {string} id @returns {HTMLInputElement} */
@@ -81,6 +177,9 @@ function elSelect(id) { return /** @type {HTMLSelectElement} */ (document.getEle
 function elButton(id) { return /** @type {HTMLButtonElement} */ (document.getElementById(id)); }
 
 // ======================= ユーティリティ =======================
+/**
+ * @param {*} s
+ */
 function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
         return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
@@ -88,6 +187,9 @@ function esc(s) {
 }
 
 // ファイル名から拡張子・UUID・連番などを落として読みやすいタイトルにする（iOS版 cleanVideoTitle と同じ狙い）
+/**
+ * @param {string} name
+ */
 function cleanTitle(name) {
     var t = String(name || '').replace(/\.[^.\/\\]+$/, '');
     var orig = t;
@@ -99,13 +201,19 @@ function cleanTitle(name) {
     return t || orig;
 }
 
+/**
+ * @param {number} sec
+ */
 function formatDur(sec) {
     if (!sec || !isFinite(sec) || sec < 0) return '0:00';
     var total = Math.floor(sec), h = Math.floor(total / 3600), m = Math.floor((total % 3600) / 60), s = total % 60;
-    var pad = function (n) { return (n < 10 ? '0' : '') + n; };
+    var pad = function (/** @type {number} */ n) { return (n < 10 ? '0' : '') + n; };
     return h > 0 ? h + ':' + pad(m) + ':' + pad(s) : m + ':' + pad(s);
 }
 
+/**
+ * @param {string} iso
+ */
 function timeAgo(iso) {
     if (!iso) return '';
     var d = new Date(iso);
@@ -129,8 +237,13 @@ var SYNC_DEBOUNCE = 2000;      // 旧 scheduleProgressSave と同じ間隔。書
 var SYNC_MIN_INTERVAL = 5000;  // PUT の発射間隔の下限。timeupdate の嵐で毎秒送らないための床
 var SYNC_PULL_TTL = 30000;     // タブに戻ったとき、これより古ければ引き直す
 var SYNC_BACKOFF_MAX = 60000;
+/** @type {ReturnType<typeof setTimeout> | null} */
 var syncPushTimer = null;
 
+/**
+ * @param {Object} o
+ * @param {string} k
+ */
 function syncHasOwn(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
 
 /// サーバーへ送る「クライアントの全体像」。再生の設定（音量・速度など）は端末に閉じるので入れない。
@@ -171,6 +284,9 @@ function rebuildShortsFavs() {
 /// サーバーから受け取った内容を取り込む。置き換えではなく必ずマージする。
 /// これがないと「サーバーが空／取得失敗のときローカルが消える」を防げない。
 /// 規則はサーバー側 WebSyncStore.merge と同じ、キー単位の LWW（at の大きい方が勝つ）。
+/**
+ * @param {*} remote
+ */
 function mergeSyncDoc(remote) {
     if (!remote || typeof remote !== 'object') return false;
     var changed = false, id, r, l, i, e;
@@ -219,7 +335,9 @@ function mergeSyncDoc(remote) {
 
     // 履歴は id ごとの max(at) を集め，それより新しい削除記録がある項目を除外する。
     var rh = remote.history || [];
-    var best = {}, hChanged = changed;
+    /** @type {Object<string, number>} */
+    var best = {};
+    var hChanged = changed;
     for (i = 0; i < state.history.length; i++) {
         e = state.history[i];
         if (!e || !e.id) continue;
@@ -254,6 +372,7 @@ function persistLocal() {
     var ids = Object.keys(state.progress);
     if (ids.length > PROGRESS_MAX) {
         ids.sort(function (a, b) { return (state.progress[b].at || 0) - (state.progress[a].at || 0); });
+        /** @type {Object<string, ProgressMark>} */
         var trimmed = {};
         for (var i = 0; i < PROGRESS_MAX; i++) trimmed[ids[i]] = state.progress[ids[i]];
         state.progress = trimmed;
@@ -298,6 +417,9 @@ function scheduleSyncPush() {
 /// 全体像を PUT し、返ってきたマージ結果を取り込む。
 /// 応答がマージ結果なので、PUT の直後に GET し直す必要がない（往復が半分になる）。
 /// 失敗してもトーストは出さない。LAN が揺れるたびに通知が鳴る方が、同期していないことより不快。
+/**
+ * @param {boolean} [force]
+ */
 function pushSync(force) {
     if (!state.syncDirty) return;   // 送るものが無ければ何もしない
     if (state.syncSending) return;  // 同時発射を防ぐ
@@ -361,12 +483,20 @@ function flushSyncBeacon() {
 }
 
 // ======================= localStorage の小道具 =======================
+/**
+ * @param {string} key
+ * @param {*} fallback
+ */
 function readJSON(key, fallback) {
     try {
         var v = JSON.parse(localStorage.getItem(key));
         return (v === null || v === undefined) ? fallback : v;
     } catch (e) { return fallback; }
 }
+/**
+ * @param {string} key
+ * @param {*} value
+ */
 function writeJSON(key, value) {
     try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) {}
 }
@@ -387,6 +517,7 @@ var MIGRATION_AT_BASE = 1; // わざとほぼ epoch。移行分は「後の明�
 function migrateLocalSync() {
     var fav = readJSON(FAV_KEY, null);
     if (Array.isArray(fav)) {
+        /** @type {Object<string, FavoriteMark>} */
         var marks = {};
         for (var i = 0; i < fav.length; i++) {
             // 降順（新しい順）の並びを at の降順として保ったまま、全体を極端に古くする
@@ -396,6 +527,7 @@ function migrateLocalSync() {
     }
     var sfav = readJSON(SHORTFAV_KEY, null);
     if (Array.isArray(sfav)) {
+        /** @type {Object<string, ShortsFavoriteMark>} */
         var smarks = {};
         for (var j = 0; j < sfav.length; j++) {
             var e = sfav[j];
@@ -410,7 +542,13 @@ function migrateLocalSync() {
     try { localStorage.setItem(SYNC_KEY_MIGRATED, '1'); } catch (e2) {}
 }
 
+/**
+ * @param {string} id
+ */
 function isFavorite(id) { return state.favorites.indexOf(id) >= 0; }
+/**
+ * @param {string} id
+ */
 function toggleFavorite(id) {
     var m = state.favMarks[id];
     var on = !(m && m.on);
@@ -422,6 +560,9 @@ function toggleFavorite(id) {
 }
 
 /// 履歴は「最後に開いた順」。同じものは前の記録を消して先頭へ積み直す。
+/**
+ * @param {string} id
+ */
 function recordHistory(id) {
     for (var i = state.history.length - 1; i >= 0; i--) {
         if (state.history[i].id === id) state.history.splice(i, 1);
@@ -432,10 +573,17 @@ function recordHistory(id) {
 }
 
 /// ショートのお気に入りは「動画＋クリップ開始位置」で覚える（iOS版と同じ考え方）
+/**
+ * @param {string} id
+ */
 function shortsFavIndex(id) {
     for (var i = 0; i < state.shortsFavs.length; i++) if (state.shortsFavs[i].id === id) return i;
     return -1;
 }
+/**
+ * @param {string} id
+ * @param {number} [startTime]
+ */
 function toggleShortsFav(id, startTime) {
     var m = state.shortsFavMarks[id];
     var on = !(m && m.on);
@@ -470,6 +618,9 @@ function loadProgress() {
     catch (e) { return {}; }
 }
 
+/**
+ * @param {MediaItem} video
+ */
 function resumeSecondsFor(video) {
     var entry = state.progress[video.id];
     // t<=0 は clearProgress が残した「見終わった」の記録。ここで legacy へ落とすと、
@@ -479,11 +630,18 @@ function resumeSecondsFor(video) {
     return isFinite(legacy) ? legacy : 0;
 }
 
+/**
+ * @param {MediaItem} video
+ */
 function progressFor(video) {
     if (!(video.duration > 0)) return 0;
     return Math.max(0, Math.min(1, resumeSecondsFor(video) / video.duration));
 }
 
+/**
+ * @param {string} id
+ * @param {number} seconds
+ */
 function setProgress(id, seconds) {
     state.progress[id] = { t: seconds, at: Date.now() };
     markDirty();
@@ -493,6 +651,9 @@ function setProgress(id, seconds) {
 /// 消してしまうと、まだ古い進捗を持っている別端末が「残り数秒」の再開位置を復活させ、
 /// 続きを見るタブにも再登場する。isPartiallyWatched は progressFor 経由で t=0 → 0 と
 /// 評価するので、既存の表示判定はそのまま正しく動く。
+/**
+ * @param {string} id
+ */
 function clearProgress(id) {
     state.progress[id] = { t: 0, at: Date.now() };
     localStorage.removeItem('resume_' + id);
@@ -500,17 +661,26 @@ function clearProgress(id) {
 }
 
 /// 見終わった／始めていないものにはバーを出さない
+/**
+ * @param {MediaItem} v
+ */
 function isPartiallyWatched(v) {
     var p = progressFor(v);
     return p > 0.02 && p < 0.98;
 }
 
+/**
+ * @param {MediaItem} v
+ */
 function watchedBarHTML(v) {
     if (!isPartiallyWatched(v)) return '';
     return '<div class="watched"><div class="watched-fill" style="width:' +
         (progressFor(v) * 100).toFixed(1) + '%"></div></div>';
 }
 
+/**
+ * @param {string} id
+ */
 function findVideoByID(id) {
     var pools = [state.homeAll, state.albumRaw, state.shortsPool];
     for (var p = 0; p < pools.length; p++) {
@@ -539,6 +709,9 @@ function refreshCardOverlays() {
     }
 }
 
+/**
+ * @param {any[]} arr
+ */
 function shuffle(arr) {
     var a = arr.slice();
     for (var i = a.length - 1; i > 0; i--) {
@@ -548,8 +721,17 @@ function shuffle(arr) {
     return a;
 }
 
+/**
+ * @param {MediaItem} v
+ */
 function isPhoto(v) { return v.mediaType === 'photo'; }
+/**
+ * @param {MediaItem} v
+ */
 function isShortVideo(v) { return !isPhoto(v) && v.duration > 0 && v.duration <= SHORT_MAX_DURATION; }
+/**
+ * @param {MediaItem} v
+ */
 function albumNameOf(v) {
     if (!v.parentAlbumID) return 'ライブラリ';
     for (var i = 0; i < state.albums.length; i++) {
@@ -557,10 +739,21 @@ function albumNameOf(v) {
     }
     return 'ライブラリ';
 }
+/**
+ * @param {string} id
+ * @param {string} [q]
+ */
 function mediaURL(id, q) { return '/video/' + encodeURIComponent(id) + (q ? '?q=' + q : ''); }
 // 縦横比を保つサムネ（iOS版と同じURLなのでサーバー側のキャッシュを共有できる）
+/**
+ * @param {string} id
+ * @param {boolean} [original]
+ */
 function thumbURL(id, original) { return '/thumbnail/' + encodeURIComponent(id) + (original ? '?original=true' : ''); }
 
+/**
+ * @param {string} msg
+ */
 function toast(msg) {
     var t = /** @type {HTMLElement & {_timer?: number}} */ (el('toast'));
     t.textContent = msg;
@@ -584,6 +777,10 @@ window.thumbFailed = function (img) {
     img.style.visibility = 'hidden';
     if (img.parentElement) img.parentElement.classList.add('thumb-fallback');
 };
+/**
+ * @param {string} url
+ * @param {string} cls
+ */
 function imgTag(url, cls) {
     return '<img class="' + esc(cls) + '" src="' + esc(url) + '" loading="lazy" decoding="async" data-thumb>';
 }
@@ -599,9 +796,14 @@ document.addEventListener('error', function (e) {
 }, true);
 
 // ======================= 通信 =======================
+/** @constructor */
 function AuthError() {}
 
 /// サーバーに届かなかった（kind: 'network'）か，届いたが成功ではなかった（kind: 'http'）かを持つエラー。
+/**
+ * @param {number} status
+ * @param {string} kind
+ */
 function ApiError(status, kind) {
     this.status = status;
     this.kind = kind;
@@ -610,6 +812,10 @@ function ApiError(status, kind) {
 ApiError.prototype = Object.create(Error.prototype);
 ApiError.prototype.constructor = ApiError;
 
+/**
+ * @param {string} path
+ * @param {RequestInit} [opts]
+ */
 function api(path, opts) {
     return fetch(path, opts || {}).then(function (res) {
         noteReachable();   // 401 や 5xx でも，サーバーには届いている
@@ -627,12 +833,19 @@ function api(path, opts) {
 var BACKOFF_STEPS_SECONDS = [1, 2, 4, 8, 15, 30];
 
 /// 再接続の待ち時間（秒）。失敗のたびに倍に近づけ，30 秒で頭打ちにする（0 回目は 1 秒）。
+/**
+ * @param {number} attempt
+ */
 function backoffDelaySeconds(attempt) {
     var n = Math.max(0, Math.floor(attempt) || 0);
     return BACKOFF_STEPS_SECONDS[Math.min(n, BACKOFF_STEPS_SECONDS.length - 1)];
 }
 
 /// 失敗の原因を，利用者が次にすることが分かる文章にする。outage は「待てば直るかもしれない」もの。
+/**
+ * @param {string} kind
+ * @param {number} status
+ */
 function describeFailure(kind, status) {
     if (kind === 'network') {
         return { cause: 'network', outage: true,
@@ -655,6 +868,10 @@ function describeFailure(kind, status) {
 }
 
 /// 画面上部のバナーの文言。secondsLeft は次の試行までの秒数。
+/**
+ * @param {number} secondsLeft
+ * @param {boolean} [probing]
+ */
 function bannerMessage(secondsLeft, probing) {
     if (probing) return 'サーバーに再接続しています…';
     return 'サーバーに接続できません。' + Math.max(0, Math.ceil(secondsLeft)) + ' 秒後に再接続します。';
@@ -667,14 +884,26 @@ var REMOTE_SEEK_SCALE = 1000;          // シークバーの目盛り（0〜1000
 var REMOTE_ACTIONS = ['play', 'pause', 'togglePlayback', 'seekTo', 'seekBy', 'previous', 'next', 'setVolume', 'toggleMute', 'close'];
 var REMOTE_VALUE_ACTIONS = ['seekTo', 'seekBy', 'setVolume'];
 
+/**
+ * @param {number} n
+ * @param {number} lo
+ * @param {number} hi
+ */
 function remoteClamp(n, lo, hi) { return Math.min(hi, Math.max(lo, n)); }
 
+/**
+ * @param {*} n
+ * @param {*} fallback
+ */
 function remoteFinite(n, fallback) {
     var x = Number(n);
     return (typeof n === 'number' || (typeof n === 'string' && n.trim() !== '')) && isFinite(x) ? x : fallback;
 }
 
 /// 秒を「m:ss」「h:mm:ss」にする。壊れた値は 0:00。
+/**
+ * @param {number} seconds
+ */
 function formatRemoteClock(seconds) {
     var n = remoteFinite(seconds, 0);
     var total = Math.floor(Math.max(0, n));
@@ -687,6 +916,9 @@ function formatRemoteClock(seconds) {
 }
 
 /// Mac の再生状態（GET /remote/playback の JSON）を，画面に出す値にする。
+/**
+ * @param {*} snapshot
+ */
 function remoteView(snapshot) {
     var idle = {
         available: false, title: '', position: '0:00', duration: '0:00', seekValue: 0,
@@ -715,6 +947,10 @@ function remoteView(snapshot) {
 }
 
 /// シークバーの目盛り（0〜1000）を，動画の秒にする。長さが分からないときは null（送らない）。
+/**
+ * @param {string} scaleValue
+ * @param {number} duration
+ */
 function remoteSeekSeconds(scaleValue, duration) {
     var d = remoteFinite(duration, 0);
     if (!(d > 0)) return null;
@@ -723,6 +959,10 @@ function remoteSeekSeconds(scaleValue, duration) {
 
 /// POST /remote/playback/command の本文（JSON 文字列）。知らない操作や壊れた値は null（送らない）。
 /// 値は，音量なら 0〜1 に，絶対位置なら 0 以上に丸める。
+/**
+ * @param {string} action
+ * @param {*} value
+ */
 function remoteCommandBody(action, value) {
     if (REMOTE_ACTIONS.indexOf(action) < 0) return null;
     if (REMOTE_VALUE_ACTIONS.indexOf(action) < 0) return JSON.stringify({ action: action });
@@ -739,14 +979,22 @@ function remoteCommandBody(action, value) {
 // （モーダルを開いている間だけ。画面が隠れている間は取らない）。
 var REMOTE_POLL_MS = 1000;
 var REMOTE_VOLUME_SEND_INTERVAL_MS = 150;
+/** @type {{ timer: ReturnType<typeof setTimeout> | null, dragging: string | null, snapshot: any, lastVolumeSent: number, inflight: boolean }} */
 var remote = { timer: null, dragging: null, snapshot: null, lastVolumeSent: 0, inflight: false };
 
+/**
+ * @param {string} text
+ * @param {boolean} [isError]
+ */
 function remoteSetStatus(text, isError) {
     var box = el('remote-status');
     box.textContent = text;
     box.classList.toggle('error', !!isError);
 }
 
+/**
+ * @param {*} snapshot
+ */
 function remoteRender(snapshot) {
     remote.snapshot = snapshot;
     var v = remoteView(snapshot);
@@ -766,6 +1014,9 @@ function remoteRender(snapshot) {
     el('remote-mute').textContent = v.muteLabel;
 }
 
+/**
+ * @param {*} [e]
+ */
 function remoteFailed(e) {
     if (e instanceof AuthError) { remoteCloseModal(); return; }   // ログイン画面が前面に出る
     var message = 'Mac の状態を取得できません。';
@@ -781,6 +1032,10 @@ function remotePoll() {
         .then(function () { remote.inflight = false; });
 }
 
+/**
+ * @param {string} action
+ * @param {*} value
+ */
 function remoteSend(action, value) {
     var body = remoteCommandBody(action, value);
     if (body === null) return;
@@ -797,6 +1052,9 @@ function remoteSend(action, value) {
     });
 }
 
+/**
+ * @param {KeyboardEvent} [e]
+ */
 function remoteKeydown(e) {
     if (e.key === 'Escape') remoteCloseModal();
 }
@@ -824,6 +1082,7 @@ function remoteCloseModal() {
 function macPlayCurrent() {
     var v = playlistFor(state.playerOrigin)[state.playerIndex];
     if (!v || isPhoto(v)) return;
+    /** @type {{ videoID: string, albumID?: string }} */
     var payload = { videoID: v.id };
     if (state.playerOrigin === 'album' && state.currentAlbum && state.currentAlbum.id) payload.albumID = state.currentAlbum.id;
     api('/remote/playback/open', {
@@ -884,6 +1143,7 @@ function initRemote() {
 
 // ======================= 接続状態（自動再接続）=======================
 var PROBE_TIMEOUT_MS = 8000;
+/** @type {{ online: boolean, attempt: number, timer: ReturnType<typeof setTimeout> | null, tick: ReturnType<typeof setTimeout> | null, nextAt: number, probing: boolean, viewFailed: boolean }} */
 var conn = {
     online: true,        // 最後の通信でサーバーに届いたか
     attempt: 0,          // 続けて失敗した回数（待ち時間の計算に使う）
@@ -894,6 +1154,9 @@ var conn = {
     viewFailed: false    // 一覧の読み込みが失敗したまま（復帰したら読み込み直す）
 };
 
+/**
+ * @param {*} [e]
+ */
 function failureInfo(e) {
     if (e instanceof ApiError) return describeFailure(e.kind, e.status);
     return describeFailure('http', 0);
@@ -982,6 +1245,9 @@ function resumeAfterOutage() {
     pullSync().then(function () { if (state.syncDirty) pushSync(true); });
 }
 
+/**
+ * @param {HTMLVideoElement} video
+ */
 function reloadMediaKeepingPosition(video) {
     var t = video.currentTime;
     var src = video.getAttribute('src');
@@ -996,6 +1262,11 @@ function reloadMediaKeepingPosition(video) {
 }
 
 /// 一覧の読み込みに失敗したときの表示。接続が切れているなら「待っています」，それ以外は原因と「再試行」を出す。
+/**
+ * @param {HTMLElement} target
+ * @param {*} [e]
+ * @param {boolean} [asGridChild]
+ */
 function showLoadFailure(target, e, asGridChild) {
     conn.viewFailed = true;
     var info = failureInfo(e);
@@ -1005,6 +1276,10 @@ function showLoadFailure(target, e, asGridChild) {
 }
 
 /// 操作の失敗を知らせる。原因が分かるときは，その一言を添える。
+/**
+ * @param {*} [e]
+ * @param {string} [message]
+ */
 function failToast(e, message) {
     var info = failureInfo(e);
     toast(info.cause === 'network' ? message + ' サーバーに接続できません。'
@@ -1029,6 +1304,9 @@ function bindConnection() {
 
 // PIN を入力したことがあるか。入力前に出す案内に「PINが正しくありません」を出さないために使う。
 var pinSubmitted = false;
+/**
+ * @param {boolean} [wrongPin]
+ */
 function showLogin(wrongPin) {
     el('login-modal').classList.add('open');
     el('login-error').textContent = (wrongPin && pinSubmitted) ? 'PINが正しくありません。' : '';
@@ -1053,6 +1331,9 @@ function submitPIN() {
     });
 }
 
+/**
+ * @param {boolean} [force]
+ */
 function loadAlbums(force) {
     if (!force && state.albums.length) return Promise.resolve(state.albums);
     return api('/albums').then(function (r) { return r.json(); }).then(function (albums) {
@@ -1063,6 +1344,9 @@ function loadAlbums(force) {
 }
 
 // ALL VIDEOS の中身＝ホーム／ショートの母集団。短時間キャッシュして往復を減らす。
+/**
+ * @param {boolean} [force]
+ */
 function loadAllVideos(force) {
     if (!force && state.allVideos.length && (Date.now() - state.allVideosAt) < ALL_MEDIA_TTL) {
         return Promise.resolve(state.allVideos);
@@ -1070,16 +1354,19 @@ function loadAllVideos(force) {
     return loadAlbums(force).then(function (albums) {
         var all = null;
         for (var i = 0; i < albums.length; i++) if (albums[i].name === 'ALL VIDEOS') all = albums[i];
-        if (!all) return [];
+        if (!all) return /** @type {MediaItem[]} */ ([]);
         return api('/albums/' + encodeURIComponent(all.id) + '/videos').then(function (r) { return r.json(); });
     }).then(function (list) {
-        var vids = (list || []).filter(function (v) { return !isPhoto(v); });
+        var vids = (list || []).filter(function (/** @type {MediaItem} */ v) { return !isPhoto(v); });
         if (vids.length) { state.allVideos = vids; state.allVideosAt = Date.now(); }
         return vids;
     });
 }
 
 /// ALL PHOTOS の中身。お気に入り・履歴に写真が混じるため別に持つ。
+/**
+ * @param {boolean} [force]
+ */
 function loadAllPhotos(force) {
     if (!force && state.allPhotos.length && (Date.now() - state.allPhotosAt) < ALL_MEDIA_TTL) {
         return Promise.resolve(state.allPhotos);
@@ -1087,7 +1374,7 @@ function loadAllPhotos(force) {
     return loadAlbums(force).then(function (albums) {
         var ap = null;
         for (var i = 0; i < albums.length; i++) if (albums[i].name === 'ALL PHOTOS') ap = albums[i];
-        if (!ap) return [];
+        if (!ap) return /** @type {MediaItem[]} */ ([]);
         return api('/albums/' + encodeURIComponent(ap.id) + '/videos').then(function (r) { return r.json(); });
     }).then(function (list) {
         var photos = list || [];
@@ -1096,6 +1383,9 @@ function loadAllPhotos(force) {
     });
 }
 
+/**
+ * @param {boolean} [force]
+ */
 function loadTrash(force) {
     if (!force && state.trashAt && (Date.now() - state.trashAt) < ALL_MEDIA_TTL) {
         return Promise.resolve(state.trash);
@@ -1118,6 +1408,11 @@ function renderNavFoot() {
 
 // ======================= タブ / 履歴 =======================
 // keepAlbum: 履歴でアルバム詳細へ戻るときだけ true（詳細を閉じずに開き直す）
+/**
+ * @param {string} tab
+ * @param {boolean} [push]
+ * @param {boolean} [keepAlbum]
+ */
 function showTab(tab, push, keepAlbum) {
     state.tab = tab;
     var panels = ['home', 'continue', 'shorts', 'albums'];
@@ -1144,6 +1439,9 @@ function showTab(tab, push, keepAlbum) {
     if (tab === 'shorts') ensureShorts();
 }
 
+/**
+ * @param {boolean} [push]
+ */
 function applyLocation(push) {
     var h = (location.hash || '').replace(/^#/, '');
     if (h.indexOf('album/') === 0) { showTab('albums', false, true); openAlbum(h.slice(6), false); return; }
@@ -1160,6 +1458,10 @@ function applyLocation(push) {
     showTab('home', push);
 }
 
+/**
+ * @param {MediaItem[]} list
+ * @param {string} id
+ */
 function indexOfID(list, id) {
     for (var i = 0; i < list.length; i++) if (list[i].id === id) return i;
     return -1;
@@ -1167,6 +1469,9 @@ function indexOfID(list, id) {
 
 /// #watch/<id> で開かれたメディアを探して再生する。
 /// 動画はホームの並びから、写真はホームに含まれないので ALL PHOTOS から探す。
+/**
+ * @param {string} id
+ */
 function openDeepLink(id) {
     ensureHome().then(function () {
         var idx = indexOfID(state.homeFiltered, id);
@@ -1183,7 +1488,7 @@ function openDeepLink(id) {
             if (j >= 0) openMedia('album', j, true);
             else toast('このメディアは見つかりませんでした');
         });
-    }).catch(function (e) {
+    }).catch(function (/** @type {*} */ e) {
         if (!(e instanceof AuthError)) failToast(e, 'このメディアは見つかりませんでした');
     });
 }
@@ -1203,6 +1508,7 @@ window.addEventListener('popstate', function (e) {
 
 // ======================= ホームフィード =======================
 // 直リンク（#watch/<id>）から待ち合わせるため、読み込み中の Promise を使い回す
+/** @type {Promise<void> | null} */
 var homeLoadPromise = null;
 function ensureHome() {
     if (state.homeAll.length) return Promise.resolve();
@@ -1320,7 +1626,12 @@ function feedColumns() {
 
 /// 棚を挟む位置をあらかじめ決める。
 /// Mac は1行に何本も並ぶので「何本おき」で数えると棚だらけになる。行数で数える。
+/**
+ * @param {number} total
+ * @param {number} cols
+ */
 function buildShelfPlan(total, cols) {
+    /** @type {Object<number, boolean>} */
     var plan = {};
     if (total < 2) return plan;
     var at = cols > 1 ? cols * 2 - 1 : 1;   // Mac は横動画を2行見せてから最初の棚
@@ -1337,6 +1648,9 @@ function buildShelfPlan(total, cols) {
 
 /// 棚ごとに山札の違う区間を配る。
 /// 棚ごとに無作為抽出すると偶然かぶるので、順に切り出して重複を避ける。
+/**
+ * @param {number} ordinal
+ */
 function shelfVideos(ordinal) {
     var deck = state.shortsDeck;
     if (!deck.length) return [];
@@ -1349,6 +1663,10 @@ function shelfVideos(ordinal) {
     return out;
 }
 
+/**
+ * @param {MediaItem} v
+ * @param {number} index
+ */
 function feedCardHTML(v, index) {
     var dur = !isPhoto(v) && v.duration > 0 ? '<div class="badge-dur chip-on-media">' + formatDur(v.duration) + '</div>' : '';
     return '<div class="feed-card" role="button" tabindex="0" data-action="play-home" data-index="' + index + '">' +
@@ -1364,6 +1682,9 @@ function feedCardHTML(v, index) {
         '</div></div>';
 }
 
+/**
+ * @param {number} ordinal
+ */
 function shelfHTML(ordinal) {
     var items = shelfVideos(ordinal);
     if (!items.length) return '';
@@ -1407,6 +1728,7 @@ var feedObserver = new IntersectionObserver(function (entries) {
 }, { rootMargin: '900px' });
 
 // --- Mac だけ: サムネにカーソルを乗せるとミュートで先読み再生（YouTube のプレビューと同じ） ---
+/** @type {{ timer: ReturnType<typeof setTimeout> | null, node: HTMLVideoElement | null }} */
 var preview = { timer: null, node: null };
 function clearPreview() {
     clearTimeout(preview.timer);
@@ -1418,6 +1740,9 @@ function clearPreview() {
         preview.node = null;
     }
 }
+/**
+ * @param {HTMLElement} thumb
+ */
 function attachPreview(thumb) {
     if (!canHover || !isDesktop()) return;
     clearPreview();
@@ -1436,6 +1761,9 @@ function attachPreview(thumb) {
 }
 
 // ======================= アルバム =======================
+/**
+ * @param {boolean} [keepAlbum]
+ */
 function ensureAlbums(keepAlbum) {
     // アルバムタブに戻ってきたのに詳細が開いたまま、を防ぐ
     if (!keepAlbum && state.currentAlbum) closeAlbum();
@@ -1458,10 +1786,16 @@ var VIRTUAL_ALBUMS = [
     { id: 'TRASH', name: 'ゴミ箱', type: 'mixed',
       icon: '<path d="M7 21a2 2 0 0 1-2-2V7h14v12a2 2 0 0 1-2 2zm1-3h2V10H8zm6 0h2V10h-2zM4 4h5l1-1h4l1 1h5v2H4z"/>' }
 ];
+/**
+ * @param {string} id
+ */
 function isVirtualAlbumID(id) {
     for (var i = 0; i < VIRTUAL_ALBUMS.length; i++) if (VIRTUAL_ALBUMS[i].id === id) return true;
     return false;
 }
+/**
+ * @param {string} id
+ */
 function virtualAlbumCount(id) {
     if (id === 'HISTORY') return state.history.length;
     if (id === 'FAVORITES') return state.favorites.length;
@@ -1491,11 +1825,15 @@ function virtualAlbumCards() {
 }
 
 /// 仮想アルバムの中身を、ローカルの記録と全件リストから組み立てる
+/**
+ * @param {string} id
+ */
 function virtualAlbumContents(id) {
     if (id === 'TRASH') return loadTrash(true);
     // 写真もお気に入り・履歴に入りうるので、動画と写真の両方から引く
     return Promise.all([loadAllVideos(false), loadAllPhotos(false)]).then(function (pair) {
         var pool = pair[0].concat(pair[1]);
+        /** @type {Object<string, MediaItem>} */
         var byID = {};
         for (var i = 0; i < pool.length; i++) byID[pool[i].id] = pool[i];
         var out = [], j;
@@ -1582,9 +1920,16 @@ function reloadAlbumList() {
 }
 
 // ======================= アルバムの選択シート =======================
+/** @type {function(AlbumInfo): void | null} */
 var pickerChoice = null;
 
 /// 移動先などを選ばせる。onPick には選ばれたアルバムを渡す。
+/**
+ * @param {string} title
+ * @param {string | null} excludeID
+ * @param {function(AlbumInfo): void} onPick
+ * @param {boolean} [customOnly]
+ */
 function openAlbumPicker(title, excludeID, onPick, customOnly) {
     var html = '';
     for (var i = 0; i < state.albums.length; i++) {
@@ -1606,6 +1951,9 @@ function closeAlbumPicker() {
     pickerChoice = null;
 }
 
+/**
+ * @param {AlbumInfo} album
+ */
 function isSystemAlbum(album) {
     return !!album && (album.name === 'ALL VIDEOS' || album.name === 'ALL PHOTOS');
 }
@@ -1646,6 +1994,7 @@ function deleteCurrentAlbum() {
         '1'
     );
     if (choice === null) return;
+    /** @type {Object<string, string>} */
     var disposalByChoice = { '1': 'keep', '2': 'appTrash', '3': 'complete', '4': 'systemTrash' };
     var disposal = disposalByChoice[choice.trim()];
     if (!disposal) { toast('1〜4の番号を入力してください'); return; }
@@ -1679,6 +2028,10 @@ function filterAlbums() {
     }
 }
 
+/**
+ * @param {string} albumId
+ * @param {boolean} [push]
+ */
 function openAlbum(albumId, push) {
     var album = null;
     for (var i = 0; i < state.albums.length; i++) if (state.albums[i].id === albumId) album = state.albums[i];
@@ -1742,13 +2095,16 @@ var ALBUM_CHUNK = 24;
 var FAV_ICON = '<div class="fav-badge"><svg viewBox="0 0 24 24"><path d="M12 21S3.5 14.6 3.5 9.2A4.7 4.7 0 0 1 12 6.3a4.7 4.7 0 0 1 8.5 2.9C20.5 14.6 12 21 12 21"/></svg></div>';
 var CHECK_ICON = '<div class="sel-check"><svg viewBox="0 0 24 24"><path d="M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z"/></svg></div>';
 
+/**
+ * @param {string} iso
+ */
 function timeValue(iso) { var t = new Date(iso).getTime(); return isFinite(t) ? t : 0; }
 
 function renderAlbumGrid() {
     var q = elInput('global-search').value.trim().toLowerCase();
     var order = elSelect('sort-select').value;
     var list = state.albumRaw.filter(function (v) { return !q || v.filename.toLowerCase().indexOf(q) >= 0; });
-    var shot = function (v) { return timeValue(v.creationDate || v.importDate); };
+    var shot = function (/** @type {MediaItem} */ v) { return timeValue(v.creationDate || v.importDate); };
     // 履歴とお気に入りは「記録した順」そのものが意味を持つので並べ替えない
     if (!isVirtualAlbumID(state.currentAlbum ? state.currentAlbum.id : '')) {
         list.sort(function (a, b) {
@@ -1826,6 +2182,10 @@ function exitSelectMode() {
 }
 function updateBulkBar() { el('bulk-count').textContent = state.selected.length + ' 件'; }
 
+/**
+ * @param {string} id
+ * @param {HTMLElement} card
+ */
 function toggleSelected(id, card) {
     var i = state.selected.indexOf(id);
     if (i >= 0) state.selected.splice(i, 1); else state.selected.push(id);
@@ -1834,6 +2194,9 @@ function toggleSelected(id, card) {
 }
 
 /// 選択したものをまとめて処理する。mode は standard / complete / systemTrash。
+/**
+ * @param {string} mode
+ */
 function bulkRemove(mode) {
     if (!state.selected.length) return;
     var ids = state.selected.slice();
@@ -1865,7 +2228,7 @@ function bulkRemove(mode) {
         body: JSON.stringify(body)
     }).then(function (response) {
         if (mode === 'systemTrash') return response.json();
-        return { movedVideoIDs: ids, failures: [] };
+        return { movedVideoIDs: ids, failures: /** @type {any[]} */ ([]) };
     }).then(function (result) {
         var removedIDs = mode === 'systemTrash' ? result.movedVideoIDs : ids;
         if (result.failures && result.failures.length) {
@@ -1873,7 +2236,7 @@ function bulkRemove(mode) {
         } else {
             toast(removedIDs.length + ' 件を処理しました');
         }
-        var drop = function (arr) {
+        var drop = function (/** @type {any[]} */ arr) {
             for (var i = arr.length - 1; i >= 0; i--) if (removedIDs.indexOf(arr[i].id) >= 0) arr.splice(i, 1);
         };
         drop(state.albumRaw);
@@ -1961,7 +2324,7 @@ function bulkMove() {
     if (!a) return;
     var ids = state.selected.slice();
     var fromLibrary = a.name === 'ALL VIDEOS' || a.name === 'ALL PHOTOS';
-    openAlbumPicker(fromLibrary ? 'どのアルバムに追加しますか' : 'どこへ移動しますか', a.id, function (target) {
+    openAlbumPicker(fromLibrary ? 'どのアルバムに追加しますか' : 'どこへ移動しますか', a.id, function (/** @type {AlbumInfo} */ target) {
         closeAlbumPicker();
         api('/move', {
             method: 'POST',
@@ -1980,9 +2343,13 @@ function bulkMove() {
 
 // ======================= アップロード =======================
 var ALLOWED_EXT = ['mp4', 'mov', 'm4v', 'avi', 'jpg', 'jpeg', 'png', 'heic', 'webp', 'gif', 'tiff'];
+/** @type {XMLHttpRequest | null} */
 var uploadXHR = null;
 var uploadAborted = false;
 
+/**
+ * @param {string} name
+ */
 function extensionOf(name) {
     var m = /\.([^.]+)$/.exec(name || '');
     return m ? m[1].toLowerCase() : '';
@@ -1998,6 +2365,11 @@ function ensureUploadLimit() {
     }).catch(function () { return 0; });
 }
 
+/**
+ * @param {File} file
+ * @param {string} albumId
+ * @param {function(number): void} [onProgress]
+ */
 function uploadOne(file, albumId, onProgress) {
     return new Promise(function (resolve, reject) {
         var xhr = new XMLHttpRequest();
@@ -2022,6 +2394,9 @@ function uploadOne(file, albumId, onProgress) {
     });
 }
 
+/**
+ * @param {FileList} fileList
+ */
 function startUpload(fileList) {
     var album = state.currentAlbum;
     if (!album || isVirtualAlbumID(album.id)) { toast('アップロード先のアルバムを開いてください'); return; }
@@ -2030,7 +2405,10 @@ function startUpload(fileList) {
     if (!files.length) return;
 
     ensureUploadLimit().then(function (limit) {
-        var queue = [], skipped = [];
+        /** @type {File[]} */
+        var queue = [];
+        /** @type {string[]} */
+        var skipped = [];
         for (var i = 0; i < files.length; i++) {
             if (ALLOWED_EXT.indexOf(extensionOf(files[i].name)) < 0) { skipped.push(files[i].name + '（形式）'); continue; }
             if (limit && files[i].size > limit) { skipped.push(files[i].name + '（サイズ）'); continue; }
@@ -2043,13 +2421,14 @@ function startUpload(fileList) {
         el('upload-bar').classList.remove('hidden');
         var done = 0, failed = 0;
 
+        /** @returns {Promise<any>} */
         var step = function () {
             if (uploadAborted || done + failed >= queue.length) return Promise.resolve();
             var file = queue[done + failed];
             el('upload-text').textContent =
                 (done + failed + 1) + ' / ' + queue.length + '　' + file.name + '（' + formatBytes(file.size) + '）';
             el('upload-fill').style.width = '0%';
-            return uploadOne(file, album.id, function (p) {
+            return uploadOne(file, album.id, function (/** @type {number} */ p) {
                 el('upload-fill').style.width = (p * 100).toFixed(1) + '%';
             }).then(function () { done++; }, function (e) {
                 if (e instanceof AuthError) { uploadAborted = true; return; }
@@ -2087,6 +2466,9 @@ function bulkFavorite() {
 }
 
 // ======================= 再生（ウォッチ画面） =======================
+/**
+ * @param {string | null} origin
+ */
 function playlistFor(origin) {
     if (origin === 'album') return state.albumFiltered;
     if (origin === 'shorts') return state.shortsPool;
@@ -2095,6 +2477,7 @@ function playlistFor(origin) {
     return state.homeFiltered;
 }
 
+/** @type {ReturnType<typeof setTimeout> | null} */
 var conversionTimer = null;
 
 /// 再生リストの現在行に出す状態ラベル。再生エラー中は「再生中」と出さない。
@@ -2105,6 +2488,9 @@ function nowPlayingLabelText() {
 
 /// エラー状態の切り替え。状態は state.playbackFailed だけが持つ。
 /// 描画済みの現在行ラベルの文言だけを差し替える（リスト全体を作り直すとサムネが再取得され、スクロールも戻されるため）。
+/**
+ * @param {boolean} failed
+ */
 function setPlaybackFailed(failed) {
     if (state.playbackFailed === failed) return;
     state.playbackFailed = failed;
@@ -2122,11 +2508,18 @@ function hidePlaybackError() {
 
 /// 再生ステージの旧メディア要素を破棄する。先に DOM から外すので、src を消した際に発火する error は
 /// リスナー側の isConnected 判定で確実に捨てられる（同期・非同期のどちらで発火しても）。
+/**
+ * @param {HTMLMediaElement | null} node
+ */
 function disposeMediaElement(node) {
     node.remove();
     if (node.tagName === 'VIDEO') { node.pause(); node.removeAttribute('src'); node.load(); }
 }
 
+/**
+ * @param {MediaItem} media
+ * @param {HTMLVideoElement} video
+ */
 function showPlaybackError(media, video) {
     var extension = extensionOf(media.filename).toUpperCase();
     var code = video && video.error ? video.error.code : 0;
@@ -2148,6 +2541,9 @@ function prepareCurrentMedia() {
     button.disabled = true;
     el('playback-error-progress').textContent = '変換を開始しています…';
 
+    /**
+     * @param {boolean} [retry]
+     */
     function poll(retry) {
         var path = '/video/' + encodeURIComponent(media.id) + '/prepare?q=1080p' + (retry ? '&retry=true' : '');
         api(path).then(function (response) { return response.json(); }).then(function (result) {
@@ -2179,6 +2575,11 @@ function prepareCurrentMedia() {
     poll(true);
 }
 
+/**
+ * @param {string | null} origin
+ * @param {number} index
+ * @param {boolean} [push]
+ */
 function openMedia(origin, index, push) {
     var list = playlistFor(origin);
     if (!list.length) return;
@@ -2202,7 +2603,7 @@ function openMedia(origin, index, push) {
 
     var stage = el('stage');
     var old = stage.querySelector('#main-media');
-    if (old) disposeMediaElement(old);
+    if (old) disposeMediaElement(/** @type {HTMLMediaElement} */ (old));
 
     el('watch-title').textContent = cleanTitle(media.filename);
     el('watch-title').title = media.filename;
@@ -2285,6 +2686,9 @@ function openMedia(origin, index, push) {
 }
 
 /// 動画を10等分した地点のサムネを並べる。押すとその時間へ飛ぶ。
+/**
+ * @param {MediaItem} media
+ */
 function renderChapters(media) {
     var strip = el('chapters');
     state.chapterToken++;
@@ -2316,6 +2720,10 @@ function renderChapters(media) {
 
 /// 10枚を一斉に要求すると、サーバーのフレーム抽出と接続数を動画本体の読み込みと奪い合う。
 /// 2本ずつ順番に読ませて、再生を妨げないようにする。
+/**
+ * @param {HTMLElement} strip
+ * @param {number} token
+ */
 function loadChaptersInOrder(strip, token) {
     var imgs = Array.prototype.slice.call(strip.querySelectorAll('img[data-src]'));
     var cursor = 0;
@@ -2335,6 +2743,9 @@ function loadChaptersInOrder(strip, token) {
     startNext();
 }
 
+/**
+ * @param {number} currentTime
+ */
 function updateActiveChapter(currentTime) {
     var times = state.chapterTimes;
     if (!times.length) return;
@@ -2348,6 +2759,9 @@ function updateActiveChapter(currentTime) {
     }
 }
 
+/**
+ * @param {number} seconds
+ */
 function seekTo(seconds) {
     var video = /** @type {HTMLVideoElement} */ (document.querySelector('#main-media'));
     if (!video || video.tagName !== 'VIDEO') return;
@@ -2391,6 +2805,9 @@ function renderUpNext() {
 }
 
 /// 次に再生する番号。末尾でリピートしないなら null（＝そこで止まる）。
+/**
+ * @param {number} i
+ */
 function nextIndexFor(i) {
     var list = playlistFor(state.playerOrigin);
     if (!list.length) return null;
@@ -2403,6 +2820,9 @@ function nextIndexFor(i) {
     return state.playback.repeat === 'all' ? 0 : null;
 }
 
+/**
+ * @param {number} i
+ */
 function prevIndexFor(i) {
     var list = playlistFor(state.playerOrigin);
     if (!list.length) return null;
@@ -2415,6 +2835,9 @@ function prevIndexFor(i) {
     return state.playback.repeat === 'all' ? list.length - 1 : null;
 }
 
+/**
+ * @param {number} dir
+ */
 function navMedia(dir) {
     var media = playlistFor(state.playerOrigin)[state.playerIndex];
     // 写真はシャッフル・リピートの対象外。順送りのみ（漫画モードでは左右反転）。
@@ -2435,6 +2858,10 @@ function replacePlayerState() {
 }
 
 /// 再生し終わったときの分岐。ここが「常に次へ行く」を止める入口。
+/**
+ * @param {MediaItem} media
+ * @param {HTMLVideoElement} video
+ */
 function handleEnded(media, video) {
     clearProgress(media.id);
     if (state.playback.repeat === 'one') {
@@ -2463,6 +2890,7 @@ function handleEnded(media, video) {
     replacePlayerState();
 }
 
+/** @type {Object<string, string>} */
 var REPEAT_LABEL = { off: 'リピート: なし', one: 'リピート: 1本', all: 'リピート: 全体' };
 
 function updatePlaybackButtons() {
@@ -2474,6 +2902,9 @@ function updatePlaybackButtons() {
     elSelect('rate-select').value = String(state.playback.rate);
 }
 
+/**
+ * @param {HTMLVideoElement} video
+ */
 function applyPlaybackToVideo(video) {
     video.playbackRate = state.playback.rate;
     video.volume = state.playback.volume;
@@ -2504,7 +2935,7 @@ function addCurrentToPlaylist() {
     if (!media) return;
     var sourceID = libraryAlbumIDFor(media);
     if (!sourceID) { toast('ライブラリアルバムが見つかりません'); return; }
-    openAlbumPicker('追加先のプレイリストを選んでください', sourceID, function (target) {
+    openAlbumPicker('追加先のプレイリストを選んでください', sourceID, function (/** @type {AlbumInfo} */ target) {
         closeAlbumPicker();
         api('/move', {
             method: 'POST',
@@ -2531,6 +2962,10 @@ function copyCurrentLink() {
     }
 }
 
+/**
+ * @param {string} value
+ * @param {function(): void} done
+ */
 function fallbackCopy(value, done) {
     var input = document.createElement('textarea');
     input.value = value;
@@ -2572,6 +3007,9 @@ function expandPlayer() {
     history.pushState({ view: 'player', origin: state.playerOrigin, index: state.playerIndex, tab: state.tab }, '', '#watch/' + media.id);
 }
 
+/**
+ * @param {boolean} [useHistory]
+ */
 function closePlayer(useHistory) {
     var stage = el('stage');
     var media = /** @type {HTMLVideoElement} */ (stage.querySelector('#main-media'));
@@ -2598,6 +3036,10 @@ function closePlayer(useHistory) {
 
 // 動画の隣にある字幕ファイル（.srt / .vtt。サーバーが WebVTT にして返す）があれば，字幕として付ける。
 // 字幕が無い動画（404）や，読めなかった場合は，何もしない（再生には影響しない）。
+/**
+ * @param {HTMLVideoElement} video
+ * @param {MediaItem} media
+ */
 function attachSubtitle(video, media) {
     fetch('/video/' + encodeURIComponent(media.id) + '/subtitle', { credentials: 'same-origin' })
         .then(function (r) { return r.ok ? r.text() : null; })
@@ -2624,6 +3066,9 @@ function updateMangaButton() {
     btn.style.color = state.mangaMode ? 'var(--text)' : '';
 }
 
+/**
+ * @param {string} [q]
+ */
 function changeQuality(q) {
     state.quality = q;
     var media = playlistFor(state.playerOrigin)[state.playerIndex];
@@ -2647,12 +3092,18 @@ function updateFavButton() {
     btn.classList.toggle('fav-on', on);
 }
 
+/**
+ * @param {number} n
+ */
 function formatBytes(n) {
     if (!n || n <= 0) return '—';
     var units = ['B', 'KB', 'MB', 'GB', 'TB'], i = 0, v = n;
     while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
     return (i === 0 ? v : v.toFixed(1)) + ' ' + units[i];
 }
+/**
+ * @param {string} iso
+ */
 function formatDateTime(iso) {
     if (!iso) return '—';
     var d = new Date(iso);
@@ -2694,6 +3145,9 @@ function showInfo() {
     el('info-modal').classList.add('open');
 }
 
+/**
+ * @param {MediaItem} media
+ */
 function libraryAlbumIDFor(media) {
     var want = isPhoto(media) ? 'ALL PHOTOS' : 'ALL VIDEOS';
     for (var i = 0; i < state.albums.length; i++) if (state.albums[i].name === want) return state.albums[i].id;
@@ -2702,6 +3156,9 @@ function libraryAlbumIDFor(media) {
 
 /// 通常アルバムを開いているときだけ「そのアルバムから外す」になる。
 /// それ以外（ホーム／ALL VIDEOS・ALL PHOTOS）は「ゴミ箱へ」。
+/**
+ * @param {MediaItem} media
+ */
 function removalContext(media) {
     var a = state.currentAlbum;
     if (state.playerOrigin === 'album' && a && a.id === 'TRASH') {
@@ -2741,7 +3198,7 @@ function restoreCurrentFromTrash() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ videoIds: [media.id] })
     }).then(function () {
-        var removeFrom = function (items) {
+        var removeFrom = function (/** @type {any[]} */ items) {
             for (var i = items.length - 1; i >= 0; i--) if (items[i].id === media.id) items.splice(i, 1);
         };
         removeFrom(state.trash);
@@ -2760,12 +3217,19 @@ function restoreCurrentFromTrash() {
 }
 
 /// mode は standard / complete / systemTrash。
+/**
+ * @param {string} mode
+ */
 function removeCurrent(mode) {
     var list = playlistFor(state.playerOrigin);
     var media = list[state.playerIndex];
     if (!media) return;
 
-    var path, body, doneMsg;
+    /** @type {string} */
+    var path;
+    var body;
+    /** @type {string} */
+    var doneMsg;
     var affectsLibrary = mode !== 'standard';
     if (mode === 'complete') {
         if (!confirm('このメディアをMacから完全に削除します。元に戻せません。よろしいですか？')) return;
@@ -2793,7 +3257,7 @@ function removeCurrent(mode) {
         body: JSON.stringify(body)
     }).then(function (response) {
         if (mode === 'systemTrash') return response.json();
-        return { movedVideoIDs: [media.id], failures: [] };
+        return { movedVideoIDs: [media.id], failures: /** @type {any[]} */ ([]) };
     }).then(function (result) {
         if (mode === 'systemTrash' && result.movedVideoIDs.indexOf(media.id) < 0) {
             var reason = result.failures && result.failures.length ? result.failures[0].reason : '不明なエラー';
@@ -2801,7 +3265,7 @@ function removeCurrent(mode) {
             return;
         }
         toast(doneMsg);
-        var removeFrom = function (arr) {
+        var removeFrom = function (/** @type {any[]} */ arr) {
             for (var i = arr.length - 1; i >= 0; i--) if (arr[i].id === media.id) arr.splice(i, 1);
         };
         removeFrom(state.albumRaw); removeFrom(state.albumFiltered);
@@ -2843,8 +3307,13 @@ function ensureShorts() {
     });
 }
 
+/**
+ * @param {string} videoId
+ * @param {MediaItem[]} pool
+ * @param {string} sourceName
+ */
 function startShortsWith(videoId, pool, sourceName) {
-    var list = pool && pool.length ? pool.filter(function (v) { return !isPhoto(v); }) : state.shortsPool;
+    var list = pool && pool.length ? pool.filter(function (/** @type {MediaItem} */ v) { return !isPhoto(v); }) : state.shortsPool;
     if (!list.length) { toast('再生できる動画がありません'); return; }
     var start = 0;
     if (videoId) {
@@ -2865,6 +3334,9 @@ function startShortsWith(videoId, pool, sourceName) {
     playShortAt(start);
 }
 
+/**
+ * @param {number} i
+ */
 function playShortAt(i) {
     var pool = state.shortsPool;
     if (!pool.length) return;
@@ -2908,6 +3380,7 @@ function tryPlayShorts() {
 }
 
 // 次の1本をこっそり読み込み、送ったときの待ちを短くする
+/** @type {HTMLVideoElement | null} */
 var preloadEl = null;
 function preloadNextShort() {
     if (state.shortsPool.length < 2) return;
@@ -2933,6 +3406,9 @@ function shortsClipLength() {
     return Math.max(0.1, Math.min(SHORTS_CLIP, video.duration - state.shortsClipStart));
 }
 
+/**
+ * @param {number} pct
+ */
 function setShortsProgress(pct) {
     var p = Math.max(0, Math.min(1, pct)) * 100;
     el('shorts-bar-fill').style.width = p + '%';
@@ -2942,6 +3418,10 @@ function setShortsProgress(pct) {
 /// precise=false はドラッグ中。見た目は毎回更新しつつ、実際のシークは間引いて
 /// 追従を軽くする（連続シークは読み込みが詰まりやすい）。
 var lastScrubSeek = 0;
+/**
+ * @param {number} pct
+ * @param {boolean} [precise]
+ */
 function scrubShortsTo(pct, precise) {
     setShortsProgress(pct);
     var clipLen = shortsClipLength();
@@ -3030,6 +3510,12 @@ function updateZoomHint() {
         : (state.shortsZoom === 0 ? '全体を表示' : '拡大して余白を埋める ' + state.shortsZoom + '%');
 }
 
+/**
+ * @param {string} id
+ * @param {string} title
+ * @param {string} svg
+ * @param {boolean} on
+ */
 function railButton(id, title, svg, on) {
     return '<button class="rail-btn' + (on ? ' on' : '') + '" data-rail="' + esc(id) + '" title="' + esc(title) + '">' + svg + '</button>';
 }
@@ -3060,6 +3546,9 @@ function renderShortsRail() {
     el('shorts-rail-d').innerHTML = html;
 }
 
+/**
+ * @param {string} action
+ */
 function onRailAction(action) {
     var video = /** @type {HTMLVideoElement} */ (el('shorts-video'));
     if (action === 'mute') {
@@ -3130,6 +3619,9 @@ function bindShortsMedia() {
     // マウスもタッチも同じ扱いにしたいのでポインタイベントを使う。
     var bar = el('shorts-bar');
 
+    /**
+     * @param {number} clientX
+     */
     function pctAt(clientX) {
         var rect = bar.getBoundingClientRect();
         if (rect.width <= 0) return 0;
@@ -3153,6 +3645,9 @@ function bindShortsMedia() {
         scrubShortsTo(pctAt(e.clientX), false);
     });
 
+    /**
+     * @param {PointerEvent} e
+     */
     function endScrub(e) {
         if (!state.isScrubbing) return;
         e.stopPropagation();
@@ -3249,6 +3744,7 @@ function bindGlobal() {
         if (w.classList.contains('open')) elInput('global-search').focus();
     });
 
+    /** @type {ReturnType<typeof setTimeout> | null} */
     var searchTimer = null;
     elInput('global-search').addEventListener('input', function () {
         clearTimeout(searchTimer);
@@ -3323,7 +3819,7 @@ function bindGlobal() {
     if (canHover) {
         el('home-feed').addEventListener('mouseover', function (e) {
             var thumb = /** @type {Element} */ (e.target).closest ? /** @type {Element} */ (e.target).closest('.feed-thumb') : null;
-            if (thumb && !thumb.querySelector('video')) attachPreview(thumb);
+            if (thumb && !thumb.querySelector('video')) attachPreview(/** @type {HTMLElement} */ (thumb));
         });
         el('home-feed').addEventListener('mouseout', function (e) {
             var thumb = /** @type {Element} */ (e.target).closest ? /** @type {Element} */ (e.target).closest('.feed-thumb') : null;
@@ -3561,9 +4057,12 @@ function bindKeyboard() {
     });
 }
 
+/**
+ * @param {HTMLElement} node
+ */
 function toggleFullscreen(node) {
     if (!document.fullscreenElement) {
-        var req = node.requestFullscreen || node.webkitRequestFullscreen;
+        var req = node.requestFullscreen || /** @type {any} */ (node).webkitRequestFullscreen;
         if (req) req.call(node).catch(function () {});
     } else {
         var exit = document.exitFullscreen || document.webkitExitFullscreen;
@@ -3572,6 +4071,9 @@ function toggleFullscreen(node) {
 }
 
 // ======================= 起動 =======================
+/**
+ * @param {boolean} [afterLogin]
+ */
 function boot(afterLogin) {
     loadAlbums(true).then(function () {
         el('login-modal').classList.remove('open');
@@ -3602,7 +4104,7 @@ state.syncDirty = true;                 // サーバーが空でも自分の分�
 var savedPlayback = readJSON(PLAYBACK_KEY, null);
 if (savedPlayback) {
     for (var pk in state.playback) {
-        if (Object.prototype.hasOwnProperty.call(savedPlayback, pk)) state.playback[pk] = savedPlayback[pk];
+        if (Object.prototype.hasOwnProperty.call(savedPlayback, pk)) /** @type {any} */ (state.playback)[pk] = savedPlayback[pk];
     }
 }
 updatePlaybackButtons();
