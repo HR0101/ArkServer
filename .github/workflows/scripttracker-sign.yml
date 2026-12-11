@@ -1,0 +1,189 @@
+name: Sign ScriptTracker
+
+on:
+  schedule:
+    - cron: '3-58/5 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scripttracker-signing
+  cancel-in-progress: false
+
+jobs:
+  request:
+    if: github.repository == 'HR0101/ArkServer' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      run_id: ${{ steps.request.outputs.run_id }}
+      sha: ${{ steps.request.outputs.sha }}
+      version: ${{ steps.request.outputs.version }}
+      build: ${{ steps.request.outputs.build }}
+    steps:
+      - name: Find an active ScriptTracker release
+        id: request
+        run: |
+          REQUEST="$(curl -fsS --retry 2 --max-time 20 'https://api.github.com/repos/HR0101/ScriptTracker/actions/workflows/release.yml/runs?status=in_progress&per_page=20' \
+            | jq -c '[.workflow_runs[] | select(
+              .head_repository.full_name == "HR0101/ScriptTracker"
+              and (.event == "push" or .event == "workflow_dispatch")
+              and (.display_title | startswith("ScriptTracker release "))
+            )] | first // empty')"
+          if [[ -z "$REQUEST" ]]; then
+            echo "No active ScriptTracker release."
+            exit 0
+          fi
+
+          RUN_ID="$(jq -r .id <<< "$REQUEST")"
+          SHA="$(jq -r .head_sha <<< "$REQUEST")"
+          BUILD="$(jq -r .run_number <<< "$REQUEST")"
+          TITLE="$(jq -r .display_title <<< "$REQUEST")"
+          VERSION="${TITLE#ScriptTracker release }"
+          VERSION="${VERSION#v}"
+          if [[ "$VERSION" == auto ]]; then VERSION="1.0.${BUILD}"; fi
+          [[ "$RUN_ID" =~ ^[1-9][0-9]*$ && "$SHA" =~ ^[a-f0-9]{40}$ && "$BUILD" =~ ^[1-9][0-9]*$ ]]
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+
+          ASSET="ScriptTracker-${RUN_ID}-arm64.zip"
+          if curl -fsSIL --max-time 15 "https://github.com/HR0101/ArkServer/releases/download/scripttracker-signing/$ASSET" >/dev/null 2>&1; then
+            echo "The signed archive for run $RUN_ID is already staged."
+            exit 0
+          fi
+          {
+            echo "run_id=$RUN_ID"
+            echo "sha=$SHA"
+            echo "version=$VERSION"
+            echo "build=$BUILD"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: request
+    if: needs.request.outputs.run_id != ''
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: HR0101/ScriptTracker
+          ref: ${{ needs.request.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build the requested ScriptTracker commit
+        env:
+          COMMIT_SHA: ${{ needs.request.outputs.sha }}
+          APP_VERSION: ${{ needs.request.outputs.version }}
+          BUILD_NUMBER: ${{ needs.request.outputs.build }}
+        run: |
+          git merge-base --is-ancestor "$COMMIT_SHA" refs/remotes/origin/main
+          ./scripts/build_app.sh
+          ditto -c -k --sequesterRsrc --keepParent build/ScriptTracker.app "$RUNNER_TEMP/unsigned.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scripttracker-build
+          path: ${{ runner.temp }}/unsigned.zip
+          if-no-files-found: error
+          retention-days: 1
+
+  sign:
+    needs: [request, build]
+    runs-on: macos-15
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: scripttracker-build
+          path: ${{ runner.temp }}/scripttracker-build
+      - name: Validate the bundle
+        env:
+          COMMIT_SHA: ${{ needs.request.outputs.sha }}
+          APP_VERSION: ${{ needs.request.outputs.version }}
+          BUILD_NUMBER: ${{ needs.request.outputs.build }}
+        run: |
+          ditto -x -k "$RUNNER_TEMP/scripttracker-build/unsigned.zip" "$RUNNER_TEMP/scripttracker"
+          APP="$RUNNER_TEMP/scripttracker/ScriptTracker.app"
+          PLIST="$APP/Contents/Info.plist"
+          [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$PLIST")" == com.rhara.ScriptTracker ]]
+          [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$PLIST")" == "$APP_VERSION" ]]
+          [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$PLIST")" == "$BUILD_NUMBER" ]]
+          [[ "$(/usr/libexec/PlistBuddy -c 'Print :ScriptTrackerCommitSHA' "$PLIST")" == "$COMMIT_SHA" ]]
+          [[ "$(lipo -archs "$APP/Contents/MacOS/ScriptTracker")" == arm64 ]]
+      - name: Sign and notarize ScriptTracker with ArkServer's Developer ID
+        env:
+          BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
+          P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          RUN_ID: ${{ needs.request.outputs.run_id }}
+        run: |
+          for secret in BUILD_CERTIFICATE_BASE64 P12_PASSWORD APPLE_ID APPLE_TEAM_ID APPLE_APP_SPECIFIC_PASSWORD; do
+            if [[ -z "${!secret}" ]]; then
+              echo "::error::Missing ArkServer signing secret: $secret"
+              exit 1
+            fi
+          done
+          [[ "$APPLE_TEAM_ID" == FDKP7YY7G8 ]]
+          APP="$RUNNER_TEMP/scripttracker/ScriptTracker.app"
+          umask 077
+          KEYCHAIN_PATH="$RUNNER_TEMP/scripttracker-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(uuidgen)"
+          CERTIFICATE_PATH="$RUNNER_TEMP/scripttracker-signing.p12"
+          trap 'security delete-keychain "$KEYCHAIN_PATH" >/dev/null 2>&1 || true; rm -f "$CERTIFICATE_PATH"' EXIT
+          printf '%s' "$BUILD_CERTIFICATE_BASE64" | base64 --decode > "$CERTIFICATE_PATH"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 1800 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security import "$CERTIFICATE_PATH" -P "$P12_PASSWORD" -t cert -f pkcs12 -T /usr/bin/codesign -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH" >/dev/null
+          rm -f "$CERTIFICATE_PATH"
+          IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" \
+            | awk -v team="($APPLE_TEAM_ID)" '/Developer ID Application/ && index($0, team) { print $2; exit }')"
+          if [[ -z "$IDENTITY" ]]; then
+            echo "::error::Developer ID Application signing identity for the expected team is unavailable."
+            exit 1
+          fi
+
+          codesign --force --options runtime --timestamp --keychain "$KEYCHAIN_PATH" \
+            --sign "$IDENTITY" --identifier com.rhara.ScriptTracker "$APP"
+          REQUIREMENT='identifier "com.rhara.ScriptTracker" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "FDKP7YY7G8"'
+          codesign --verify --deep --strict --verbose=2 "-R=$REQUIREMENT" "$APP"
+          SUBMISSION="$RUNNER_TEMP/scripttracker-notarization.zip"
+          RESULT="$RUNNER_TEMP/scripttracker-notarization.json"
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "$SUBMISSION"
+          NOTARY_ARGS=(--apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD")
+          if ! xcrun notarytool submit "$SUBMISSION" "${NOTARY_ARGS[@]}" --wait --timeout 20m --output-format json > "$RESULT" ||
+             ! jq -e '.status == "Accepted"' "$RESULT" >/dev/null; then
+            SUBMISSION_ID="$(jq -r '.id // empty' "$RESULT")"
+            if [[ -n "$SUBMISSION_ID" ]]; then
+              xcrun notarytool log "$SUBMISSION_ID" "${NOTARY_ARGS[@]}" || true
+            fi
+            echo "::error::Apple notarization did not return Accepted."
+            exit 1
+          fi
+          xcrun stapler staple "$APP"
+          xcrun stapler validate "$APP"
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "$RUNNER_TEMP/ScriptTracker-${RUN_ID}-arm64.zip"
+      - name: Attest the signed archive
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: ${{ runner.temp }}/ScriptTracker-${{ needs.request.outputs.run_id }}-arm64.zip
+      - name: Stage the signed ZIP for ScriptTracker's release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ needs.request.outputs.run_id }}
+        run: |
+          ARCHIVE="$RUNNER_TEMP/ScriptTracker-${RUN_ID}-arm64.zip"
+          TAG=scripttracker-signing
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ARCHIVE" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" "$ARCHIVE" --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "ScriptTracker signing staging" --notes "Developer ID signed and notarized archives for ScriptTracker's release workflow."
+          fi
