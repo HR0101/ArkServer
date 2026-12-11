@@ -196,3 +196,19 @@ macOS アプリは機能単位の MVVM 構成に加え，ドメイン固有の�
 | `Features/Storage/ViewModels/StorageViewModel.swift` | 容量集計とストレージ整理操作 |
 | `Packages/MediaServerKit/` | サーバーの純粋ロジック（`RequestGuard`, `ServerSecurityPolicy` 等） |
 | `Packages/VoiceSeparationKit/` | 歌声/台詞除去と伴奏/効果音分離エンジン（Core Audio/SoundAnalysis 連携） |
+
+## ライブラリの保存方式を試す（#120 の段階 2・開発者向け）
+
+ライブラリの保存先は，既定では `library.json` です．実験として，SQLite（GRDB，WAL モード）に保存する版を選べます．
+
+```bash
+# 次の起動から SQLite 版を使う（戻すときは json にするか，キーを消す）
+defaults write hr.AllServerForMac libraryStore sqlite
+defaults delete hr.AllServerForMac libraryStore
+```
+
+起動引数 `-libraryStore sqlite` でも切り替えられます．書き間違い（`sqlit` など）や未設定は，`library.json` のままです．
+
+- **今の `library.json` は，SQLite 版へ自動では移りません**（段階 3）．`library.json` があって `library.sqlite` が無いときは，読み込みが失敗になり，何も書き込みません（`library.json` は変更しません）．
+- バックアップの世代管理（`library.backup*.json`）は，SQLite 版にはまだありません．
+- 手元の本物のライブラリで試す前に，使い捨ての置き場（環境変数 `ARKSERVER_DATA_PARENT`）で試してください．

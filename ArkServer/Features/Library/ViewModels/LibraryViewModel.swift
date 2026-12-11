@@ -422,7 +422,7 @@ class LibraryViewModel: ObservableObject {
         self.thumbnailStorageURL = paths.thumbnailStorageURL
         self.proxyStorageURL = paths.proxyStorageURL
         self.dataFileURL = paths.dataFileURL
-        self.libraryStore = libraryStore ?? JSONLibraryStore(dataFileURL: paths.dataFileURL, appRootURL: paths.appRootURL)
+        self.libraryStore = libraryStore ?? LibraryStoreKind.resolve().makeStore(dataFileURL: paths.dataFileURL, appRootURL: paths.appRootURL)
         self.storageInitializationError = initializationError
 
         self.storageDirectoriesToPrepare = paths.directoriesToPrepare
