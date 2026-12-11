@@ -49,6 +49,16 @@ jobs:
           xcodebuild -version
           swift --version
 
+      # Web クライアントの型定義と境界バリデータを型チェックする(#56 の段階 2)。
+      # TypeScript はバージョンを固定し(package.json / package-lock.json)，スクリプトは実行しない。
+      # 失敗すれば CI も失敗する。利用者の Mac に Node.js は要らない(開発と CI だけで使う)。
+      - name: Type-check web client (TypeScript)
+        working-directory: Tools/WebClientCheck
+        run: |
+          node --version
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run typecheck
+
       - name: Test MediaServerKit
         working-directory: Packages/MediaServerKit
         run: swift test
