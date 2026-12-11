@@ -438,7 +438,5 @@ extension LibraryViewModel {
     /// これがないと flushPendingSave の同期書き込みと、キャンセルチェックを通過済みの
     /// デバウンス書き込みが並走し、古い内容が後からファイルを上書きするレースが起きる。
     nonisolated static let saveQueue = DispatchQueue(label: "AllServerForMac.librarySave", qos: .utility)
-    /// saveQueue 上でのみ読み書きする、最後に書き込んだ世代番号。
-    nonisolated(unsafe) static var lastWrittenSaveGeneration = 0
     /// メインアクター上で発番する保存世代。呼び出し順＝新しさの順になる。
 }

@@ -265,6 +265,31 @@ struct LibraryPersistenceTests {
     #expect(await wait { viewModel.librarySaveFailure == nil })
   }
 
+  /// 別の ViewModel が保存の世代を進めても，こちらの保存が黙って捨てられないこと。
+  /// 以前は，書き込んだ世代の記録をアプリ全体で 1 つ共有していたため，先に別のライブラリが世代を進めると，
+  /// 新しく作ったライブラリの保存（世代が小さい）が，エラーも出さずに破棄された。
+  /// アプリ全体のテストでだけ `saveResultShowsAndClearsTheWarning` が落ちていた原因でもある。
+  @Test @MainActor func aSecondLibraryStillSavesAfterAnotherOneAdvancedTheGeneration() async throws {
+    let parentA = try makeDirectory()
+    let parentB = try makeDirectory()
+    defer {
+      try? FileManager.default.removeItem(at: parentA)
+      try? FileManager.default.removeItem(at: parentB)
+    }
+    let first = makeViewModel(parent: parentA)
+    #expect(await wait { first.isLibraryLoaded })
+    let advancedGenerations = 5
+    for _ in 0..<advancedGenerations { first.flushPendingSave() }
+
+    let second = makeViewModel(parent: parentB)
+    #expect(await wait { second.isLibraryLoaded })
+    let secondFile = libraryURL(appRoot(parentB))
+    try? FileManager.default.removeItem(at: secondFile)
+
+    second.flushPendingSave()
+    #expect(FileManager.default.fileExists(atPath: secondFile.path), "世代が小さくても，このライブラリの最初の保存は書かれる")
+  }
+
   // MARK: - #18 / #90 保存先の準備の再試行
 
   @Test @MainActor func storageInitializationRetryRecoversWhenTheCauseIsFixed() async throws {
