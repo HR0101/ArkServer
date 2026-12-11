@@ -82,18 +82,26 @@ jobs:
         run: |
           git merge-base --is-ancestor "$COMMIT_SHA" refs/remotes/origin/main
           ./scripts/build_app.sh
-          ditto -c -k --sequesterRsrc --keepParent build/ScriptTracker.app "$RUNNER_TEMP/unsigned.zip"
+          mkdir -p "$RUNNER_TEMP/scripttracker-build"
+          if [[ -f scripts/build_dmg.sh ]]; then
+            python3 -m venv "$RUNNER_TEMP/dmgbuild"
+            "$RUNNER_TEMP/dmgbuild/bin/pip" install 'dmgbuild==1.6.7'
+            PATH="$RUNNER_TEMP/dmgbuild/bin:$PATH" ./scripts/build_dmg.sh \
+              build/ScriptTracker.app "$RUNNER_TEMP/scripttracker-build/unsigned.dmg" UDRW
+          else
+            ditto -c -k --sequesterRsrc --keepParent build/ScriptTracker.app "$RUNNER_TEMP/scripttracker-build/unsigned.zip"
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: scripttracker-build
-          path: ${{ runner.temp }}/unsigned.zip
+          path: ${{ runner.temp }}/scripttracker-build/
           if-no-files-found: error
           retention-days: 1
 
   sign:
     needs: [request, build]
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: write
       id-token: write
@@ -109,7 +117,13 @@ jobs:
           APP_VERSION: ${{ needs.request.outputs.version }}
           BUILD_NUMBER: ${{ needs.request.outputs.build }}
         run: |
-          ditto -x -k "$RUNNER_TEMP/scripttracker-build/unsigned.zip" "$RUNNER_TEMP/scripttracker"
+          INPUT_DIR="$RUNNER_TEMP/scripttracker-build"
+          if [[ -f "$INPUT_DIR/unsigned.dmg" ]]; then
+            hdiutil attach "$INPUT_DIR/unsigned.dmg" -readwrite -nobrowse -noautoopen \
+              -mountpoint "$RUNNER_TEMP/scripttracker"
+          else
+            ditto -x -k "$INPUT_DIR/unsigned.zip" "$RUNNER_TEMP/scripttracker"
+          fi
           APP="$RUNNER_TEMP/scripttracker/ScriptTracker.app"
           PLIST="$APP/Contents/Info.plist"
           [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$PLIST")" == com.rhara.ScriptTracker ]]
@@ -141,7 +155,7 @@ jobs:
           trap 'security delete-keychain "$KEYCHAIN_PATH" >/dev/null 2>&1 || true; rm -f "$CERTIFICATE_PATH"' EXIT
           printf '%s' "$BUILD_CERTIFICATE_BASE64" | base64 --decode > "$CERTIFICATE_PATH"
           security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-          security set-keychain-settings -lut 1800 "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 3600 "$KEYCHAIN_PATH"
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
           echo "Importing the Developer ID certificate into the temporary keychain."
           security import "$CERTIFICATE_PATH" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
@@ -160,37 +174,61 @@ jobs:
             --sign "$IDENTITY" --identifier com.rhara.ScriptTracker "$APP"
           REQUIREMENT='identifier "com.rhara.ScriptTracker" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "FDKP7YY7G8"'
           codesign --verify --deep --strict --verbose=2 "-R=$REQUIREMENT" "$APP"
-          SUBMISSION="$RUNNER_TEMP/scripttracker-notarization.zip"
-          RESULT="$RUNNER_TEMP/scripttracker-notarization.json"
-          ditto -c -k --sequesterRsrc --keepParent "$APP" "$SUBMISSION"
           NOTARY_ARGS=(--apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD")
-          if ! xcrun notarytool submit "$SUBMISSION" "${NOTARY_ARGS[@]}" --wait --timeout 20m --output-format json > "$RESULT" ||
-             ! jq -e '.status == "Accepted"' "$RESULT" >/dev/null; then
-            SUBMISSION_ID="$(jq -r '.id // empty' "$RESULT")"
-            if [[ -n "$SUBMISSION_ID" ]]; then
-              xcrun notarytool log "$SUBMISSION_ID" "${NOTARY_ARGS[@]}" || true
+          notarize() {
+            local result="$RUNNER_TEMP/scripttracker-notarization.json"
+            local submission_id
+            if ! xcrun notarytool submit "$1" "${NOTARY_ARGS[@]}" --wait --timeout 15m --output-format json > "$result" ||
+               ! jq -e '.status == "Accepted"' "$result" >/dev/null; then
+              submission_id="$(jq -r '.id // empty' "$result")"
+              if [[ -n "$submission_id" ]]; then
+                xcrun notarytool log "$submission_id" "${NOTARY_ARGS[@]}" || true
+              fi
+              echo "::error::Apple notarization did not return Accepted for $(basename "$1")."
+              return 1
             fi
-            echo "::error::Apple notarization did not return Accepted."
-            exit 1
-          fi
+          }
+          SUBMISSION="$RUNNER_TEMP/scripttracker-notarization.zip"
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "$SUBMISSION"
+          notarize "$SUBMISSION"
           xcrun stapler staple "$APP"
           xcrun stapler validate "$APP"
           ditto -c -k --sequesterRsrc --keepParent "$APP" "$RUNNER_TEMP/ScriptTracker-${RUN_ID}-arm64.zip"
-      - name: Attest the signed archive
+
+          WRITABLE_DMG="$RUNNER_TEMP/scripttracker-build/unsigned.dmg"
+          if [[ -f "$WRITABLE_DMG" ]]; then
+            hdiutil detach "$RUNNER_TEMP/scripttracker"
+            DMG="$RUNNER_TEMP/ScriptTracker-${RUN_ID}-arm64.dmg"
+            hdiutil convert "$WRITABLE_DMG" -format UDZO -o "$DMG"
+            codesign --force --timestamp --keychain "$KEYCHAIN_PATH" \
+              --sign "$IDENTITY" --identifier com.rhara.ScriptTracker.installer "$DMG"
+            notarize "$DMG"
+            xcrun stapler staple "$DMG"
+            xcrun stapler validate "$DMG"
+            hdiutil verify "$DMG"
+          fi
+      - name: Detach the staging image on failure
+        if: failure() || cancelled()
+        run: hdiutil detach "$RUNNER_TEMP/scripttracker" || true
+      - name: Attest the signed distribution files
         uses: actions/attest-build-provenance@v2
         with:
-          subject-path: ${{ runner.temp }}/ScriptTracker-${{ needs.request.outputs.run_id }}-arm64.zip
-      - name: Stage the signed ZIP for ScriptTracker's release
+          subject-path: ${{ runner.temp }}/ScriptTracker-${{ needs.request.outputs.run_id }}-arm64.*
+      - name: Stage the signed distribution files for ScriptTracker's release
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ needs.request.outputs.run_id }}
         run: |
           ARCHIVE="$RUNNER_TEMP/ScriptTracker-${RUN_ID}-arm64.zip"
+          DMG="$RUNNER_TEMP/ScriptTracker-${RUN_ID}-arm64.dmg"
           TAG=scripttracker-signing
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$ARCHIVE" --repo "$GITHUB_REPOSITORY" --clobber
-          else
-            gh release create "$TAG" "$ARCHIVE" --repo "$GITHUB_REPOSITORY" \
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" --prerelease --latest=false \
               --title "ScriptTracker signing staging" --notes "Developer ID signed and notarized archives for ScriptTracker's release workflow."
           fi
+          if [[ -f "$DMG" ]]; then
+            gh release upload "$TAG" "$DMG" --repo "$GITHUB_REPOSITORY" --clobber
+          fi
+          # The release workflow treats the ZIP as the completion signal.
+          gh release upload "$TAG" "$ARCHIVE" --repo "$GITHUB_REPOSITORY" --clobber
