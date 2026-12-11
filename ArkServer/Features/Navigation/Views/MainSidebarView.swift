@@ -796,6 +796,11 @@ struct MainSidebarView: View {
                     .onTapGesture {
                         toggleAlbumNodeSelection(node)
                     }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("フォルダ \(node.name)")
+                    .accessibilityValue(isAlbumNodeSelected(node) ? "選択中" : "未選択")
+                    .accessibilityAddTraits(isAlbumNodeSelected(node) ? [.isButton, .isSelected] : [.isButton])
+                    .accessibilityAction(named: "選択を切り替え") { toggleAlbumNodeSelection(node) }
             } else {
                 Group {
                     if showsDetails {
@@ -820,6 +825,14 @@ struct MainSidebarView: View {
                     // 標準の「＞」だけだと当たり判定が小さいため、タイトル行全体のクリックでも開閉できるようにする。
                     // 併せて右ペインにこのフォルダの中身（子フォルダ・子アルバムの表紙）を出す。
                     .onTapGesture {
+                        selection = .folder(path: node.id, isPhoto: isPhotoTree)
+                        if expandedFolderIDs.contains(key) { expandedFolderIDs.remove(key) } else { expandedFolderIDs.insert(key) }
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("フォルダ \(node.name)")
+                    .accessibilityValue(expandedFolderIDs.contains(key) ? "展開中・\(nonTrashedCount(in: node))件" : "\(nonTrashedCount(in: node))件")
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction(named: "開く") {
                         selection = .folder(path: node.id, isPhoto: isPhotoTree)
                         if expandedFolderIDs.contains(key) { expandedFolderIDs.remove(key) } else { expandedFolderIDs.insert(key) }
                     }

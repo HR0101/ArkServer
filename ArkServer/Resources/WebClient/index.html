@@ -31,6 +31,9 @@
     <button class="icon-btn mobile-only" id="search-toggle" title="検索">
         <svg class="ico" viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14"/></svg>
     </button>
+    <button class="icon-btn" id="remote-btn" title="Mac リモコン" aria-label="Mac リモコン">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zm4 3.2a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zM9.2 11v2h5.6v-2zm0 4v2h5.6v-2z"/></svg>
+    </button>
     <button class="icon-btn" id="refresh-btn" title="再読み込み">
         <svg class="ico" viewBox="0 0 24 24"><path d="M17.65 6.35A7.96 7.96 0 0 0 12 4a8 8 0 1 0 7.73 10h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4z"/></svg>
     </button>
@@ -210,6 +213,7 @@
                     <button class="pill" id="info-btn">詳細情報</button>
                     <button class="pill" id="manga-toggle">通常モード</button>
                     <button class="pill" id="watch-shorts">ショートで見る</button>
+                    <button class="pill" id="mac-play-btn" title="この動画を Mac の画面で再生する">Mac で再生</button>
                     <button class="pill" id="trash-btn">ゴミ箱へ</button>
                     <button class="pill btn-accent hidden" id="restore-btn">ゴミ箱から復元</button>
                     <button class="pill danger" id="purge-btn">完全に削除</button>
@@ -268,6 +272,31 @@
         <h3 id="info-title">詳細情報</h3>
         <div id="info-body"></div>
         <button class="pill" id="info-close" style="margin-top:18px; width:100%; justify-content:center">閉じる</button>
+    </div>
+</div>
+
+<div id="remote-modal" role="dialog" aria-modal="true" aria-labelledby="remote-heading">
+    <div class="info-card remote-card">
+        <h3 id="remote-heading">Mac リモコン</h3>
+        <div class="remote-status" id="remote-status" role="status" aria-live="polite"></div>
+        <div class="remote-now" id="remote-now">
+            <div class="remote-title" id="remote-title"></div>
+            <div class="remote-time"><span id="remote-pos">0:00</span><span id="remote-dur">0:00</span></div>
+            <input type="range" class="remote-range" id="remote-seek" min="0" max="1000" value="0" step="1" aria-label="再生位置">
+            <div class="remote-row remote-transport">
+                <button class="pill" id="remote-prev" type="button" aria-label="前の動画">前へ</button>
+                <button class="pill" id="remote-back" type="button" aria-label="10 秒戻る">−10秒</button>
+                <button class="pill btn-accent" id="remote-play" type="button">再生</button>
+                <button class="pill" id="remote-fwd" type="button" aria-label="10 秒進む">+10秒</button>
+                <button class="pill" id="remote-next" type="button" aria-label="次の動画">次へ</button>
+            </div>
+            <div class="remote-row remote-volume">
+                <button class="pill" id="remote-mute" type="button">消音</button>
+                <input type="range" class="remote-range" id="remote-vol" min="0" max="100" value="100" step="1" aria-label="音量">
+            </div>
+            <button class="pill danger remote-stop" id="remote-stop" type="button">Mac の再生を閉じる</button>
+        </div>
+        <button class="pill" id="remote-close" type="button" style="margin-top:14px; width:100%; justify-content:center">閉じる</button>
     </div>
 </div>
 
