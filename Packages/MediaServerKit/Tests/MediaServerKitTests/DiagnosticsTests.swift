@@ -54,7 +54,7 @@ final class DiagnosticsReportTests: XCTestCase {
     DiagnosticsInfo(
       generatedAt: Date(timeIntervalSince1970: 1_700_000_000), appVersion: "1.0.5", appBuild: "1",
       bundleIdentifier: "hr.AllServerForMac", osVersion: "macOS 26.1", architecture: "arm64",
-      physicalMemoryBytes: 16 << 30, serverEngine: "swifter", isServerRunning: true, isAuthEnabled: true,
+      physicalMemoryBytes: 16 << 30, serverEngine: "hummingbird", isServerRunning: true, isAuthEnabled: true,
       library: .readOnly, videoCount: 12, photoCount: 3, albumCount: 4, trashCount: 1,
       storage: [.init(name: "動画", bytes: 3 << 30), .init(name: "サムネイル", bytes: 5 << 20)],
       freeDiskBytes: free)
@@ -64,7 +64,7 @@ final class DiagnosticsReportTests: XCTestCase {
     let text = DiagnosticsReport.text(info())
     for expected in [
       "バージョン: 1.0.5 (1)", "macOS: macOS 26.1", "アーキテクチャ: arm64", "メモリ: 16.00 GiB",
-      "エンジン: swifter", "稼働中: はい", "PIN 認証: 有効", "状態: readOnly",
+      "エンジン: hummingbird", "稼働中: はい", "PIN 認証: 有効", "状態: readOnly",
       "動画: 12 件", "画像: 3 件", "アルバム: 4 件", "ゴミ箱: 1 件",
       "動画: 3.00 GiB", "サムネイル: 5.0 MiB", "空き容量: 50.00 GiB",
     ] {

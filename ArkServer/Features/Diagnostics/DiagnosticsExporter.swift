@@ -75,7 +75,7 @@ enum DiagnosticsExporter {
             osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
             architecture: architecture,
             physicalMemoryBytes: ProcessInfo.processInfo.physicalMemory,
-            serverEngine: ServerViewModel.configuredServerEngine == .hummingbird ? "hummingbird" : "swifter",
+            serverEngine: "hummingbird",
             isServerRunning: isServerRunning,
             isAuthEnabled: server.authSettingsBox.value.authEnabled,
             library: dataManager.snapshotHealth.value,
