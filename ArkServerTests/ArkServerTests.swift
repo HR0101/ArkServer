@@ -104,7 +104,9 @@ struct ArkServerTests {
       model.play()
       try await waitForPlayback { queue.rate == 0 }
       #expect(queue.currentItem === finalItem)
-      #expect(!model.isPlaybackPlaying)
+      // モデルの「再生中」は，プレーヤーの rate の変化を受けて少し遅れて更新される。
+      // 負荷が高いと直後には間に合わないので，rate と同じように待つ。
+      try await waitForPlayback { !model.isPlaybackPlaying }
       model.cleanup()
       #expect(model.player == nil)
     }

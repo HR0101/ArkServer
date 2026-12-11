@@ -160,6 +160,11 @@ private struct LibraryStoragePaths {
 
 
 
+/// 最後に library.json へ書き込んだ世代番号。`LibraryViewModel.saveQueue` の上でのみ読み書きする。
+nonisolated final class WrittenSaveGeneration: @unchecked Sendable {
+    var value = 0
+}
+
 @MainActor
 class LibraryViewModel: ObservableObject {
     @Published var videos: [VideoItem] = [] {
@@ -337,6 +342,9 @@ class LibraryViewModel: ObservableObject {
     var symlinkRepairTask: Task<Void, Never>?
     var startupMaintenanceTask: Task<Void, Never>?
     var saveGeneration = 0
+    /// このライブラリが最後に書き込んだ世代の記録。ViewModel ごとに持つ
+    /// （アプリ全体で 1 つの番号を共有すると，別の ViewModel が進めた番号より小さい世代の保存が，黙って捨てられる）。
+    nonisolated let writtenGeneration = WrittenSaveGeneration()
 
     @Published var isLibraryLoaded = false
 
