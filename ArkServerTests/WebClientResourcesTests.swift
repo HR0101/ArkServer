@@ -154,3 +154,43 @@ struct WebClientResourcesTests {
     return result + rest
   }
 }
+
+/// `client.js` の `el('…')` が取り出す id が、ページ（`index.html`）か、`client.js` の中で組み立てる HTML に必ずあることの確認。
+/// `el` は、型検査（`strict`）では null ではなく要素として扱う。この前提が崩れると、`el` を呼んだ時点で
+/// 画面が止まるので、書き間違いを配布前にここで検知する。
+struct WebClientElementIDTests {
+  /// `el('x')` / `elInput('x')` / `elSelect('x')` / `elButton('x')` の、文字列で書いた id。
+  static func elementIDsUsedInScript(_ script: String) -> Set<String> {
+    let pattern = #"\bel(?:Input|Select|Button)?\('([A-Za-z0-9_-]+)'\)"#
+    guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+    let range = NSRange(script.startIndex..., in: script)
+    var ids = Set<String>()
+    for match in regex.matches(in: script, range: range) {
+      if let idRange = Range(match.range(at: 1), in: script) { ids.insert(String(script[idRange])) }
+    }
+    return ids
+  }
+
+  static func declaresID(_ id: String, in text: String) -> Bool {
+    // 属性(id="x")と，スクリプトで後から付ける(node.id = 'x')の両方を探す。
+    text.contains("id=\"\(id)\"") || text.contains("id='\(id)'") || text.contains("id=\\\"\(id)\\\"")
+      || text.contains(".id = '\(id)'") || text.contains(".id = \"\(id)\"")
+  }
+
+  @Test func scriptFindsTheIDsItReadsWithEl() {
+    let script = "el('a-b'); elInput('c'); elSelect('d_e'); elButton('f'); el(variable); xel('g'); el('h' + 1);"
+    #expect(Self.elementIDsUsedInScript(script) == ["a-b", "c", "d_e", "f"])
+    #expect(Self.declaresID("x", in: "<div id=\"x\">"))
+    #expect(Self.declaresID("x", in: "box.id = 'x';"))
+    #expect(!Self.declaresID("x", in: "<div id=\"xy\"> box.id = 'xz';"))
+  }
+
+  @Test func everyIDReadWithElIsDeclaredInThePage() throws {
+    let script = try WebClientResources.loadText(named: "client", extension: "js")
+    let html = try WebClientResources.loadText(named: "index", extension: "html")
+    let ids = Self.elementIDsUsedInScript(script)
+    #expect(ids.count > 100, "id を読み取れていません: \(ids.count) 個")
+    let missing = ids.filter { !Self.declaresID($0, in: html) && !Self.declaresID($0, in: script) }.sorted()
+    #expect(missing.isEmpty, "index.html にない id を el() で取り出しています: \(missing)")
+  }
+}
