@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
 concurrency:
   group: scripttracker-signing
   cancel-in-progress: false
@@ -88,7 +92,7 @@ jobs:
 
   sign:
     needs: [request, build]
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 30
     permissions:
       contents: write
@@ -139,8 +143,10 @@ jobs:
           security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
           security set-keychain-settings -lut 1800 "$KEYCHAIN_PATH"
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-          security import "$CERTIFICATE_PATH" -P "$P12_PASSWORD" -t cert -f pkcs12 -T /usr/bin/codesign -k "$KEYCHAIN_PATH"
+          echo "Importing the Developer ID certificate into the temporary keychain."
+          security import "$CERTIFICATE_PATH" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH" >/dev/null
+          security list-keychains -d user -s "$KEYCHAIN_PATH"
           rm -f "$CERTIFICATE_PATH"
           IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" \
             | awk -v team="($APPLE_TEAM_ID)" '/Developer ID Application/ && index($0, team) { print $2; exit }')"
@@ -149,6 +155,7 @@ jobs:
             exit 1
           fi
 
+          echo "Signing and verifying the application bundle."
           codesign --force --options runtime --timestamp --keychain "$KEYCHAIN_PATH" \
             --sign "$IDENTITY" --identifier com.rhara.ScriptTracker "$APP"
           REQUIREMENT='identifier "com.rhara.ScriptTracker" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "FDKP7YY7G8"'
