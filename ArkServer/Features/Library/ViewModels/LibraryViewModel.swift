@@ -44,11 +44,12 @@ struct LibraryStorageEnvironment {
 
   static let live = LibraryStorageEnvironment(
     moviesDirectory: {
-      if let override = dataParentOverride { return override.appendingPathComponent("Movies", isDirectory: true) }
-      return FileManager.default.urls(
-        for: .moviesDirectory,
-        in: .userDomainMask
-      ).first
+      // 優先順位: テスト用の環境変数 → 利用者が選んだ保存先(#174) → 標準の ~/Movies
+      LibraryStorageLocation.resolveMoviesDirectory(
+        testOverride: dataParentOverride?.appendingPathComponent("Movies", isDirectory: true),
+        customParent: LibraryStorageLocation.customParent(),
+        systemDefault: FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask).first
+      )
     },
     downloadsDirectory: {
       if let override = dataParentOverride { return override.appendingPathComponent("Downloads", isDirectory: true) }

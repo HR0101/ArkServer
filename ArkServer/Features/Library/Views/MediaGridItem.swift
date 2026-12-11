@@ -183,6 +183,12 @@ struct MediaGridItem: View {
         .onTapGesture(count: 1) {
             onSingleTap(NSApp.currentEvent?.modifierFlags ?? [])
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(accessibilityCellLabel)
+        .accessibilityValue(isSelected ? "選択中" : "")
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
+        .accessibilityAction(named: "開く") { onOpen() }
+        .accessibilityAction(named: "選択を切り替え") { onSingleTap([]) }
         .appContextMenu {
             Button("開く") { onOpen() }
             if video.mediaType == .video, !isTrashView, let url = dataManager.fileURL(for: video) {
@@ -259,5 +265,15 @@ struct MediaGridItem: View {
     private func formatDuration(_ totalSeconds: TimeInterval) -> String {
         let secondsInt = Int(totalSeconds)
         return String(format: "%02d:%02d", secondsInt / 60, secondsInt % 60)
+    }
+
+    private var accessibilityCellLabel: String {
+        AccessibilityFormatting.mediaItemLabel(
+            isVideo: video.mediaType == .video,
+            filename: video.originalFilename,
+            durationSeconds: video.duration,
+            isFavorite: isFavorite,
+            isInTrash: isTrashView
+        )
     }
 }

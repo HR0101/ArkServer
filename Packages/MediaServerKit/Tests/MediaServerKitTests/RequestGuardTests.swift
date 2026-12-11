@@ -64,27 +64,18 @@ final class RequestGuardTests: XCTestCase {
         XCTAssertFalse(RequestGuard.isSameOrigin("http://192.168.1.20:8080", hostHeader: nil))
     }
 
-    // MARK: - ?pin= クエリ
+    // MARK: - ?pin= クエリ（#95 で全経路廃止）
 
-    func testPINQueryIsAllowedOnlyForMediaFetches() {
+    func testPINQueryIsRejectedForAllRoutesIncludingMedia() {
         let id = "8F3C2B1A-0000-4000-8000-000000000001"
-        XCTAssertTrue(RequestGuard.allowsPINInQuery(method: "GET", path: "/thumbnail/\(id)?pin=123456"))
-        XCTAssertTrue(RequestGuard.allowsPINInQuery(method: "GET", path: "/thumbnail/\(id)"))
-        XCTAssertTrue(RequestGuard.allowsPINInQuery(method: "get", path: "/video/\(id)?q=1080p&pin=123456"))
-    }
-
-    func testPINQueryIsRejectedForEverythingElse() {
-        let id = "8F3C2B1A-0000-4000-8000-000000000001"
-        // 状態を変える経路・メソッド
+        XCTAssertFalse(RequestGuard.allowsPINInQuery(method: "GET", path: "/thumbnail/\(id)?pin=123456"))
+        XCTAssertFalse(RequestGuard.allowsPINInQuery(method: "GET", path: "/thumbnail/\(id)"))
+        XCTAssertFalse(RequestGuard.allowsPINInQuery(method: "get", path: "/video/\(id)?q=1080p&pin=123456"))
         XCTAssertFalse(RequestGuard.allowsPINInQuery(method: "POST", path: "/video/\(id)"))
         XCTAssertFalse(RequestGuard.allowsPINInQuery(method: "DELETE", path: "/video/\(id)/proxy"))
         XCTAssertFalse(RequestGuard.allowsPINInQuery(method: "POST", path: "/deleteVideos?pin=123456"))
-        // メディア以外の GET
         XCTAssertFalse(RequestGuard.allowsPINInQuery(method: "GET", path: "/albums?pin=123456"))
         XCTAssertFalse(RequestGuard.allowsPINInQuery(method: "GET", path: "/sync?pin=123456"))
         XCTAssertFalse(RequestGuard.allowsPINInQuery(method: "GET", path: "/video/\(id)/prepare?pin=123456"))
-        XCTAssertFalse(RequestGuard.allowsPINInQuery(method: "GET", path: "/thumbnail/"))
-        XCTAssertFalse(RequestGuard.allowsPINInQuery(method: "GET", path: "/thumbnail"))
-        XCTAssertFalse(RequestGuard.allowsPINInQuery(method: "GET", path: "/x/thumbnail/\(id)"))
     }
 }

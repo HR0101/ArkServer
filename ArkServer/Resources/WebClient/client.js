@@ -654,6 +654,227 @@ function bannerMessage(secondsLeft, probing) {
 }
 // ===== connection-core:end =====
 
+// ===== remote-core:begin（DOM に触れない純粋関数。ArkServerTests が JavaScriptCore で読み込んで確かめる）=====
+var REMOTE_SEEK_STEP_SECONDS = 10;
+var REMOTE_SEEK_SCALE = 1000;          // シークバーの目盛り（0〜1000 で動画全体）
+var REMOTE_ACTIONS = ['play', 'pause', 'togglePlayback', 'seekTo', 'seekBy', 'previous', 'next', 'setVolume', 'toggleMute', 'close'];
+var REMOTE_VALUE_ACTIONS = ['seekTo', 'seekBy', 'setVolume'];
+
+function remoteClamp(n, lo, hi) { return Math.min(hi, Math.max(lo, n)); }
+
+function remoteFinite(n, fallback) {
+    var x = Number(n);
+    return (typeof n === 'number' || (typeof n === 'string' && n.trim() !== '')) && isFinite(x) ? x : fallback;
+}
+
+/// 秒を「m:ss」「h:mm:ss」にする。壊れた値は 0:00。
+function formatRemoteClock(seconds) {
+    var n = remoteFinite(seconds, 0);
+    var total = Math.floor(Math.max(0, n));
+    var h = Math.floor(total / 3600);
+    var m = Math.floor((total % 3600) / 60);
+    var sec = total % 60;
+    var ss = (sec < 10 ? '0' : '') + sec;
+    if (h > 0) return h + ':' + (m < 10 ? '0' : '') + m + ':' + ss;
+    return m + ':' + ss;
+}
+
+/// Mac の再生状態（GET /remote/playback の JSON）を，画面に出す値にする。
+function remoteView(snapshot) {
+    var idle = {
+        available: false, title: '', position: '0:00', duration: '0:00', seekValue: 0,
+        isPlaying: false, playLabel: '再生', canPrevious: false, canNext: false,
+        volumePercent: 100, muted: false, muteLabel: '消音'
+    };
+    if (!snapshot || typeof snapshot !== 'object' || snapshot.isAvailable !== true) return idle;
+    var duration = Math.max(0, remoteFinite(snapshot.duration, 0));
+    var current = remoteClamp(remoteFinite(snapshot.currentTime, 0), 0, duration > 0 ? duration : Infinity);
+    var playing = snapshot.isPlaying === true;
+    var muted = snapshot.isMuted === true;
+    return {
+        available: true,
+        title: typeof snapshot.title === 'string' ? snapshot.title : '',
+        position: formatRemoteClock(current),
+        duration: formatRemoteClock(duration),
+        seekValue: duration > 0 ? Math.round(current / duration * REMOTE_SEEK_SCALE) : 0,
+        isPlaying: playing,
+        playLabel: playing ? '一時停止' : '再生',
+        canPrevious: snapshot.canPlayPrevious === true,
+        canNext: snapshot.canPlayNext === true,
+        volumePercent: Math.round(remoteClamp(remoteFinite(snapshot.volume, 1), 0, 1) * 100),
+        muted: muted,
+        muteLabel: muted ? '消音を解除' : '消音'
+    };
+}
+
+/// シークバーの目盛り（0〜1000）を，動画の秒にする。長さが分からないときは null（送らない）。
+function remoteSeekSeconds(scaleValue, duration) {
+    var d = remoteFinite(duration, 0);
+    if (!(d > 0)) return null;
+    return remoteClamp(remoteFinite(scaleValue, 0), 0, REMOTE_SEEK_SCALE) / REMOTE_SEEK_SCALE * d;
+}
+
+/// POST /remote/playback/command の本文（JSON 文字列）。知らない操作や壊れた値は null（送らない）。
+/// 値は，音量なら 0〜1 に，絶対位置なら 0 以上に丸める。
+function remoteCommandBody(action, value) {
+    if (REMOTE_ACTIONS.indexOf(action) < 0) return null;
+    if (REMOTE_VALUE_ACTIONS.indexOf(action) < 0) return JSON.stringify({ action: action });
+    var n = remoteFinite(value, null);
+    if (n === null) return null;
+    if (action === 'setVolume') n = remoteClamp(n, 0, 1);
+    if (action === 'seekTo') n = Math.max(0, n);
+    return JSON.stringify({ action: action, value: n });
+}
+// ===== remote-core:end =====
+
+// ======================= Mac リモコン（#122）=======================
+// スマホのブラウザから，Mac のアプリで再生中の動画を操作する。状態は 1 秒ごとに取り直す
+// （モーダルを開いている間だけ。画面が隠れている間は取らない）。
+var REMOTE_POLL_MS = 1000;
+var REMOTE_VOLUME_SEND_INTERVAL_MS = 150;
+var remote = { timer: null, dragging: null, snapshot: null, lastVolumeSent: 0, inflight: false };
+
+function remoteSetStatus(text, isError) {
+    var box = el('remote-status');
+    box.textContent = text;
+    box.classList.toggle('error', !!isError);
+}
+
+function remoteRender(snapshot) {
+    remote.snapshot = snapshot;
+    var v = remoteView(snapshot);
+    el('remote-now').classList.toggle('disabled', !v.available);
+    if (v.available) remoteSetStatus(v.isPlaying ? 'Mac で再生中' : 'Mac で一時停止中', false);
+    else remoteSetStatus('Mac で再生中の動画はありません。動画の画面の「Mac で再生」から始められます。', false);
+    el('remote-title').textContent = v.title;
+    el('remote-pos').textContent = v.position;
+    el('remote-dur').textContent = v.duration;
+    if (remote.dragging !== 'seek') el('remote-seek').value = String(v.seekValue);
+    if (remote.dragging !== 'vol') el('remote-vol').value = String(v.volumePercent);
+    el('remote-seek').setAttribute('aria-valuetext', v.position + ' / ' + v.duration);
+    el('remote-vol').setAttribute('aria-valuetext', v.volumePercent + '%');
+    el('remote-play').textContent = v.playLabel;
+    el('remote-prev').disabled = !v.canPrevious;
+    el('remote-next').disabled = !v.canNext;
+    el('remote-mute').textContent = v.muteLabel;
+}
+
+function remoteFailed(e) {
+    if (e instanceof AuthError) { remoteCloseModal(); return; }   // ログイン画面が前面に出る
+    var message = 'Mac の状態を取得できません。';
+    if (e instanceof ApiError) message = describeFailure(e.kind, e.status).message;
+    remoteSetStatus(message, true);
+    el('remote-now').classList.add('disabled');
+}
+
+function remotePoll() {
+    if (document.hidden || remote.inflight) return;
+    remote.inflight = true;
+    api('/remote/playback').then(function (r) { return r.json(); }).then(remoteRender, remoteFailed)
+        .then(function () { remote.inflight = false; });
+}
+
+function remoteSend(action, value) {
+    var body = remoteCommandBody(action, value);
+    if (body === null) return;
+    api('/remote/playback/command', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body
+    }).then(function (r) { return r.json(); }).then(remoteRender, function (e) {
+        if (e instanceof ApiError && e.status === 409) {
+            // Mac に再生中の画面がない，または，その操作は今できない（先頭で「前へ」など）
+            remoteSetStatus('Mac で再生中の動画がないか，その操作はできません。', true);
+            remotePoll();
+            return;
+        }
+        remoteFailed(e);
+    });
+}
+
+function remoteKeydown(e) {
+    if (e.key === 'Escape') remoteCloseModal();
+}
+
+function remoteOpenModal() {
+    el('remote-modal').classList.add('open');
+    remoteSetStatus('Mac の状態を確認しています…', false);
+    clearInterval(remote.timer);
+    remote.timer = setInterval(remotePoll, REMOTE_POLL_MS);
+    document.addEventListener('keydown', remoteKeydown);
+    remote.inflight = false;
+    remotePoll();
+    el('remote-close').focus();
+}
+
+function remoteCloseModal() {
+    el('remote-modal').classList.remove('open');
+    clearInterval(remote.timer);
+    remote.timer = null;
+    remote.dragging = null;
+    document.removeEventListener('keydown', remoteKeydown);
+}
+
+/// 開いている動画を，Mac の画面で再生する（POST /remote/playback/open）。
+function macPlayCurrent() {
+    var v = playlistFor(state.playerOrigin)[state.playerIndex];
+    if (!v || isPhoto(v)) return;
+    var payload = { videoID: v.id };
+    if (state.playerOrigin === 'album' && state.currentAlbum && state.currentAlbum.id) payload.albumID = state.currentAlbum.id;
+    api('/remote/playback/open', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+    }).then(function () {
+        // 手元でも鳴ったままだと二重になるので，ここでは止める
+        var local = document.querySelector('#main-media');
+        if (local && typeof local.pause === 'function') local.pause();
+        toast('Mac で再生を始めました');
+        remoteOpenModal();
+    }, function (e) {
+        if (e instanceof AuthError) return;
+        if (e instanceof ApiError && e.status === 404) { toast('この動画は Mac で再生できません（見つかりません）'); return; }
+        toast(e instanceof ApiError ? describeFailure(e.kind, e.status).message : 'Mac で再生を始められませんでした');
+    });
+}
+
+function initRemote() {
+    el('remote-btn').addEventListener('click', remoteOpenModal);
+    el('remote-close').addEventListener('click', remoteCloseModal);
+    el('remote-modal').addEventListener('click', function (e) { if (e.target === el('remote-modal')) remoteCloseModal(); });
+    el('mac-play-btn').addEventListener('click', macPlayCurrent);
+    el('remote-play').addEventListener('click', function () { remoteSend('togglePlayback'); });
+    el('remote-prev').addEventListener('click', function () { remoteSend('previous'); });
+    el('remote-next').addEventListener('click', function () { remoteSend('next'); });
+    el('remote-back').addEventListener('click', function () { remoteSend('seekBy', -REMOTE_SEEK_STEP_SECONDS); });
+    el('remote-fwd').addEventListener('click', function () { remoteSend('seekBy', REMOTE_SEEK_STEP_SECONDS); });
+    el('remote-mute').addEventListener('click', function () { remoteSend('toggleMute'); });
+    el('remote-stop').addEventListener('click', function () { remoteSend('close'); });
+
+    // シークバー：動かしている間は状態の取り直しで戻されないようにし，離したとき（change）に送る
+    el('remote-seek').addEventListener('input', function () {
+        remote.dragging = 'seek';
+        var secs = remote.snapshot ? remoteSeekSeconds(el('remote-seek').value, remote.snapshot.duration) : null;
+        if (secs !== null) el('remote-pos').textContent = formatRemoteClock(secs);
+    });
+    el('remote-seek').addEventListener('change', function () {
+        var secs = remote.snapshot ? remoteSeekSeconds(el('remote-seek').value, remote.snapshot.duration) : null;
+        remote.dragging = null;
+        if (secs !== null) remoteSend('seekTo', secs);
+    });
+    // 音量：動かしている間も，間引いて送る（離したときに最終値を送る）
+    el('remote-vol').addEventListener('input', function () {
+        remote.dragging = 'vol';
+        var now = Date.now();
+        if (now - remote.lastVolumeSent < REMOTE_VOLUME_SEND_INTERVAL_MS) return;
+        remote.lastVolumeSent = now;
+        remoteSend('setVolume', Number(el('remote-vol').value) / 100);
+    });
+    el('remote-vol').addEventListener('change', function () {
+        remote.dragging = null;
+        remoteSend('setVolume', Number(el('remote-vol').value) / 100);
+    });
+    document.addEventListener('visibilitychange', function () {
+        if (!document.hidden && el('remote-modal').classList.contains('open')) remotePoll();
+    });
+}
+
 // ======================= 接続状態（自動再接続）=======================
 var PROBE_TIMEOUT_MS = 8000;
 var conn = {
@@ -1982,6 +2203,7 @@ function openMedia(origin, index, push) {
         (photo ? '' : ' • ' + formatDur(media.duration));
     el('quality-select').classList.toggle('hidden', photo);
     el('watch-shorts').classList.toggle('hidden', photo);
+    el('mac-play-btn').classList.toggle('hidden', photo);
     el('manga-toggle').classList.toggle('hidden', !photo);
     el('stage-mini').classList.toggle('hidden', photo);
     updateMangaButton();
@@ -3243,6 +3465,8 @@ function bindGlobal() {
         closePlayer(false);
         startShortsWith(v.id, playlistFor(state.playerOrigin), state.currentAlbum && state.playerOrigin === 'album' ? state.currentAlbum.name : 'おすすめ');
     });
+
+    initRemote();
 
     // ログイン
     el('login-btn').addEventListener('click', submitPIN);

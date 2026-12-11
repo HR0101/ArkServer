@@ -16,8 +16,16 @@ final class AppViewModel: ObservableObject {
 
   let dataManager: LibraryViewModel
   /// 差分動画の探索結果。再生でライブラリ画面ごと差し替わっても、
-  /// 見つけたグループと選んだ組み合わせを持ち越せるようここが持つ。
-  let variantFinder = VariantVideoViewModel()
+  /// 見つけたグループと選んだ組み合わせを持ち越せるようここが持つ（初回アクセスまで遅延生成 #109）。
+  private var _variantFinder: VariantVideoViewModel?
+  var variantFinder: VariantVideoViewModel {
+    if let existing = _variantFinder { return existing }
+    let created = VariantVideoViewModel()
+    _variantFinder = created
+    return created
+  }
+  var isVariantFinderLoaded: Bool { _variantFinder != nil }
+
   let webServerManager: ServerViewModel
   let playbackCoordinator: PlaybackCoordinator
   let remotePlaybackSession: RemotePlaybackSession
@@ -27,10 +35,25 @@ final class AppViewModel: ObservableObject {
   let watchState: WatchStateStore
   /// 自動再生・リピート・シャッフル・再生速度（端末ごとの好みなので同期しない）。
   let playbackSettings = PlaybackSettings()
-  /// シーン抽出画面の再生位置，解析結果，GTラベルを画面切替後も保持します．
-  let sceneExtraction = SceneExtractionViewModel()
-  /// ミュージックビデオ作成の曲・素材・プレビューを画面切替後も保持します．
-  let musicVideo = MusicVideoViewModel()
+  /// シーン抽出画面の状態（画面を開くまで遅延生成 #109）。
+  private var _sceneExtraction: SceneExtractionViewModel?
+  var sceneExtraction: SceneExtractionViewModel {
+    if let existing = _sceneExtraction { return existing }
+    let created = SceneExtractionViewModel()
+    _sceneExtraction = created
+    return created
+  }
+  var isSceneExtractionLoaded: Bool { _sceneExtraction != nil }
+
+  /// ミュージックビデオ作成の状態（画面を開くまで遅延生成 #109）。
+  private var _musicVideo: MusicVideoViewModel?
+  var musicVideo: MusicVideoViewModel {
+    if let existing = _musicVideo { return existing }
+    let created = MusicVideoViewModel()
+    _musicVideo = created
+    return created
+  }
+  var isMusicVideoLoaded: Bool { _musicVideo != nil }
 
   private var cancellables = Set<AnyCancellable>()
   private var sceneExtractionReturnSelection: NavigationSelection = .home
@@ -76,9 +99,10 @@ final class AppViewModel: ObservableObject {
     // お気に入りの置き場は websync.json(watchState)ひとつ。ライブラリ側は問い合わせるだけ。
     dataManager.attachFavoriteStore(watchState)
 
-    // アップデートは，書き出しの実行中には始めない（アプリを終了すると，その書き出しを失うため）。
-    AppUpdater.shared.activeWorkProvider = { [weak sceneExtraction = self.sceneExtraction] in
-      guard let sceneExtraction, sceneExtraction.isExportingClip || sceneExtraction.isExportingDataset else { return nil }
+    // アップデートは，書き出しの実行中には始めない（未生成の遅延 ViewModel は初期化しない）。
+    AppUpdater.shared.activeWorkProvider = { [weak self] in
+      guard let sceneExtraction = self?._sceneExtraction,
+            sceneExtraction.isExportingClip || sceneExtraction.isExportingDataset else { return nil }
       return "シーン抽出の書き出し"
     }
   }
@@ -126,7 +150,7 @@ final class AppViewModel: ObservableObject {
 
   /// 解析結果を保持したまま，元のライブラリ画面へ戻します．
   func closeSceneExtraction() {
-    sceneExtraction.pause()
+    _sceneExtraction?.pause()
     selection = sceneExtractionReturnSelection
   }
 }
