@@ -116,6 +116,10 @@ struct PhotoViewerView: View {
             load()
             hideControls()
         }
+        .onReceive(AssistiveTechnology.didChange) {
+            // VoiceOver などが使われ始めたら、隠れていた操作バーを出す（#26）。
+            if AssistiveTechnology.isActive { showControls() }
+        }
         .onChange(of: current.id) { _, _ in
             coordinator.updateLibraryReturnSelection(mediaID: current.id)
             zoom.reset()
@@ -627,6 +631,8 @@ struct PhotoViewerView: View {
 
     private func hideControls() {
         hideControlsTask?.cancel()
+        // VoiceOver などが使われている間は、操作バーを隠さない（#26）。
+        guard !AssistiveTechnology.isActive else { return }
         controlsVisible = false
     }
 
