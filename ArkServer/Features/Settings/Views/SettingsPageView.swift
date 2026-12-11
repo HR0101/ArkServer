@@ -13,6 +13,8 @@ struct SettingsPageView: View {
 
   @AppStorage("thumbnailMemoryCacheLimit") private var thumbnailMemoryCacheLimit = 600
   @State private var showBackupRestoreWizard = false
+  /// 保存先を変えたあとに，設定画面の表示を作り直すための値（保存先は UserDefaults にあり，@State ではないため）．
+  @State private var storageLocationRevision = 0
 
   private static let physicalMemoryGB = Int(ProcessInfo.processInfo.physicalMemory / 1_073_741_824)
 
@@ -159,8 +161,53 @@ struct SettingsPageView: View {
 
   // MARK: - データの安全
 
+  /// 「保存先を変更」の行に出す説明．次回の起動で変わる場合は，その場所も示す．
+  private var pendingStorageLocationDetail: String {
+    _ = storageLocationRevision
+    if ProcessInfo.processInfo.environment["ARKSERVER_DATA_PARENT"]?.isEmpty == false {
+      return "テスト用の環境変数 ARKSERVER_DATA_PARENT が設定されているため，選んだ保存先は使われません．"
+    }
+    guard let parent = LibraryStorageLocation.customParent() else {
+      return "標準の保存先（~/Movies）を使っています．"
+    }
+    let chosen = parent.appendingPathComponent(LibraryStorageLocation.libraryFolderName)
+    if chosen.standardizedFileURL.path == dataManager.appRootURL.standardizedFileURL.path {
+      return "選んだ保存先を使っています．"
+    }
+    return "次回の起動から使う場所: \(chosen.path)"
+  }
+
   private var dataSafety: some View {
     VStack(alignment: .leading, spacing: 28) {
+      SettingsSection(
+        title: "ライブラリの保存先",
+        footer: "保存先を変えると，次回の起動から新しい場所を使います．いまのライブラリは，移動も削除もされず，元の場所に残ります．"
+          + "選んだ場所に既存のライブラリがあれば，それを開きます．"
+      ) {
+        SettingsGroup {
+          SettingsRow(title: "現在の保存先", detail: dataManager.appRootURL.path) {
+            Button("Finder で表示") { NSWorkspace.shared.open(dataManager.appRootURL) }
+              .buttonStyle(.quiet)
+          }
+          SettingsRow(title: "保存先を変更", detail: pendingStorageLocationDetail) {
+            HStack(spacing: 8) {
+              Button("変更…") {
+                LibraryStorageLocationPicker.chooseAndApply()
+                storageLocationRevision += 1
+              }
+              .buttonStyle(.quiet)
+              if LibraryStorageLocation.customParent() != nil {
+                Button("標準に戻す") {
+                  LibraryStorageLocationPicker.resetToDefault()
+                  storageLocationRevision += 1
+                }
+                .buttonStyle(.quiet)
+              }
+            }
+          }
+        }
+      }
+
       SettingsSection(title: "メディアの扱い") {
         SettingsGroup {
           SettingsRow(
