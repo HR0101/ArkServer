@@ -134,7 +134,7 @@ Xcode で `ArkServer.xcodeproj` を開き，ターゲット `ArkServer` を実�
 ## ライセンス / クレジット
 
 - **ArkServer**: [MIT License](LICENSE)（Copyright (c) 2024-2026 HR0101）
-- **サードパーティライセンス**: HTTP サーバーに [Swifter](https://github.com/httpswift/swifter)（BSD-3-Clause）を利用しています．ライセンス全文は [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) およびアプリ内「設定 ＞ ライセンス」に収録しています．
+- **サードパーティライセンス**: HTTP サーバーに [Hummingbird 2](https://github.com/hummingbird-project/hummingbird) と SwiftNIO など（Apache-2.0），ライブラリの保存に [GRDB.swift](https://github.com/groue/GRDB.swift)（MIT）を利用しています．ライセンス全文は [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) およびアプリ内「設定 ＞ ライセンス」に収録しています．
 
 ---
 

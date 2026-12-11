@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import MediaServerKit
 import Testing
 @testable import ArkServer
 
@@ -81,7 +82,7 @@ struct WebClientResourcesTests {
     let expected = "sha256-" + Data(SHA256.hash(data: Data(script.utf8))).base64EncodedString()
     #expect(WebClientHTML.scriptHash == expected)
 
-    let policy = ServerSecurityHeaders.contentSecurityPolicy
+    let policy = SecurityHeaderPolicy.contentSecurityPolicy(scriptHash: WebClientHTML.scriptHash)
     let directives = policy.components(separatedBy: "; ")
     let scriptSrc = try #require(directives.first { $0.hasPrefix("script-src ") })
     #expect(scriptSrc == "script-src 'self' '\(expected)'")

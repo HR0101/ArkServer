@@ -25,10 +25,19 @@ struct LicenseSettingsSection: View {
       ) {
         SettingsGroup {
           SettingsRow(
-            title: "Swifter",
-            detail: "https://github.com/httpswift/swifter（v1.5.0）"
+            title: "Hummingbird 2 と SwiftNIO などの Swift Server 系パッケージ",
+            detail: "https://github.com/hummingbird-project/hummingbird（v2.29.0）"
           ) {
-            Text("BSD-3-Clause")
+            Text("Apache-2.0")
+              .font(.appCaption.weight(.semibold))
+              .foregroundStyle(NeomorphicTheme.muted)
+          }
+
+          SettingsRow(
+            title: "GRDB.swift",
+            detail: "https://github.com/groue/GRDB.swift（v7.12.1）"
+          ) {
+            Text("MIT")
               .font(.appCaption.weight(.semibold))
               .foregroundStyle(NeomorphicTheme.muted)
           }

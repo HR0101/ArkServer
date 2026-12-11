@@ -1,6 +1,5 @@
 import Foundation
 import OSLog
-import Swifter
 import AVFoundation
 import AppKit
 import Darwin
@@ -9,23 +8,7 @@ import MediaServerKit
 
 
 class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
-    let server = AccessLoggingHttpServer()
-
-    /// 使う HTTP サーバーの実装．既定は Hummingbird 2（#119）．
-    /// Swifter 版は，問題が出たときに戻れるよう残してある．設定 `serverEngine` を `swifter` にすると，
-    /// 次のサーバー起動から Swifter 版を使う（`defaults write <バンドル ID> serverEngine swifter`，
-    /// または起動引数 `-serverEngine swifter`）．`docs/development.md` を参照．
-    enum ServerEngineKind { case swifter, hummingbird }
-    static let serverEngineDefaultsKey = "serverEngine"
-    static var configuredServerEngine: ServerEngineKind {
-        engine(forSetting: UserDefaults.standard.string(forKey: serverEngineDefaultsKey))
-    }
-
-    /// 設定値から使うエンジンを決める．`swifter` と書いたときだけ Swifter で，未設定・`hummingbird`・
-    /// 読めない値はすべて Hummingbird（書き間違いで，意図せず古い版へ戻らないように）．
-    nonisolated static func engine(forSetting value: String?) -> ServerEngineKind {
-        value?.trimmingCharacters(in: .whitespaces).lowercased() == "swifter" ? .swifter : .hummingbird
-    }
+    /// HTTP サーバー(Hummingbird 2)。Swifter 版は #119 の段階 4 で削除した。
     let hummingbirdEngine = HummingbirdServerEngine()
     private var netService: NetService?
 
@@ -105,8 +88,9 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
         didSet { UserDefaults.standard.set(serverDisplayName, forKey: "serverDisplayName") }
     }
 
-    /// 設定画面で選べるアップロード上限（GB）。Swifter はリクエスト本体をすべてメモリに読み込んでから
-    /// ハンドラを呼ぶため，搭載メモリを超える上限はメモリ枯渇を招くだけで意味がない。
+    /// 設定画面で選べるアップロード上限（GB）。以前の Swifter 版はリクエスト本体をすべてメモリに読み込んでから
+    /// ハンドラを呼んだため，搭載メモリを超える上限は意味がなかった。Hummingbird 版は一時ファイルへ流すが，
+    /// 選択肢はその名残りのまま控えめにしてある（広げるのは別の変更）。
     /// 搭載メモリの半分を超える選択肢は出さない（最低でも 1 GB は残す）。
     static let uploadLimitOptionsGB: [Int] = {
         let halfMemoryGB = Int(ProcessInfo.processInfo.physicalMemory / 1_073_741_824) / 2
@@ -213,7 +197,6 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
             MainActor.assumeIsolated { self?.syncSaveFailureMessage = message }
         }
         AppLog.server.info("ServerViewModel を初期化しました")
-        setupRoutes()
 
         NotificationCenter.default.addObserver(
             self,
@@ -243,17 +226,6 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
         authPIN = String(format: "%06d", Int.random(in: 0...999999))
     }
 
-    private func extractPIN(from request: HttpRequest) -> String? {
-        ServerAuthPolicy.extractPIN(
-            headerValue: request.headers["x-auth-pin"],
-            authorizationHeader: request.headers["authorization"],
-            cookieHeader: request.headers["cookie"],
-            queryValue: nil,
-            method: request.method,
-            path: request.path
-        )
-    }
-
     // MARK: - 総当たり攻撃対策
     // IP ごとに連続失敗回数を記録し、一定回数を超えたら指数バックオフでロックアウトする。
     // 状態と判定は MediaServerKit の PINLockoutTracker に集約。
@@ -266,27 +238,6 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
     let thumbnailRequestLimiter = InFlightLimiter(limit: 16)
     /// 時刻指定サムネイルのキャッシュ上限を守る掃除係。
     let thumbnailCacheTrimmer = ThumbnailCacheTrimmer()
-    /// HTTP ワーカースレッドから Main スレッド処理を安全に呼び出すデッドロック防止ブリッジ。
-    let mainThreadBridge = MainThreadBridge()
-
-    /// PIN の一致とロックアウトを検証する。
-    /// PIN が無いリクエスト（ログイン前の初回アクセス等）は失敗としてカウントしない。
-    /// 渡された PIN をロックアウト込みで検証する（ログイン用）．空の PIN は失敗として数えない．
-    func verifyPIN(_ pin: String, for request: HttpRequest) -> Bool {
-        guard !pin.isEmpty else { return false }
-        return pinLockout.verify(pin: pin, expected: authSettingsBox.value.pin, ip: request.address ?? "unknown")
-    }
-
-    /// 認可レベルに応じて，リクエストが許可されるかを判定する（判定そのものは MediaServerKit の共通ロジック）．
-    func isAuthorized(_ request: HttpRequest, level: AuthLevel) -> Bool {
-        ServerAuthPolicy.authorize(
-            level: level,
-            settings: authSettingsBox.value,
-            presentedPIN: extractPIN(from: request),
-            ip: request.address ?? "unknown",
-            lockout: pinLockout
-        )
-    }
 
     /// アクセスログに残すパスから認証情報を取り除く。
     /// AsyncImage / AVPlayer はヘッダーを付けられないため、クライアントはメディア取得で PIN を
@@ -302,11 +253,7 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
         return base + "?" + masked
     }
 
-    func logAccess(_ request: HttpRequest, authorized: Bool) {
-        recordAccess(ip: request.address ?? "unknown", method: request.method, path: request.path, authorized: authorized)
-    }
-
-    /// アクセスログへ 1 件追加する．HTTP のどのスレッドからでも呼べる（Swifter / Hummingbird 共通）．
+    /// アクセスログへ 1 件追加する．HTTP のどのスレッドからでも呼べる．
     nonisolated func recordAccess(ip: String, method: String, path: String, authorized: Bool) {
         let sanitizedPath = Self.sanitizedLogPath(path)
         DispatchQueue.main.async { [weak self] in
@@ -320,40 +267,6 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
         }
     }
 
-    /// 認証チェック付きでルートハンドラを包む
-    func protected(_ handler: @escaping (HttpRequest) -> HttpResponse) -> (HttpRequest) -> HttpResponse {
-        return { [weak self] request in
-            guard let self = self else { return .internalServerError }
-            let ok = self.isAuthorized(request, level: .standard)
-            self.logAccess(request, authorized: ok)
-            if !ok {
-                let body = Array(#"{"error":"auth_required"}"#.utf8)
-                return ServerSecurityHeaders.secured(.raw(401, "Unauthorized",
-                            ["Content-Type": "application/json", "WWW-Authenticate": "PIN"],
-                            { try? $0.write(body) }))
-            }
-            return ServerSecurityHeaders.secured(handler(request))
-        }
-    }
-
-    /// 削除系（完全削除・アルバム削除・サーバー停止）専用の保護ラッパー。
-    /// 通常の認証に加え、「認証オフでも削除にはPINを要求」設定が有効なら
-    /// 認証オフの状態でもPINの一致を要求する（閲覧は自由・削除は保護、という運用のため）。
-    func protectedDestructive(_ handler: @escaping (HttpRequest) -> HttpResponse) -> (HttpRequest) -> HttpResponse {
-        return { [weak self] request in
-            guard let self = self else { return .internalServerError }
-            let ok = self.isAuthorized(request, level: .destructive)
-            self.logAccess(request, authorized: ok)
-            if !ok {
-                let body = Array(#"{"error":"auth_required"}"#.utf8)
-                return ServerSecurityHeaders.secured(.raw(401, "Unauthorized",
-                            ["Content-Type": "application/json", "WWW-Authenticate": "PIN"],
-                            { try? $0.write(body) }))
-            }
-            return ServerSecurityHeaders.secured(handler(request))
-        }
-    }
-
     /// 閲覧状態（再生位置・履歴・お気に入り）の保存に失敗しているときの理由．画面の警告バナーに出す．
     @Published var syncSaveFailureMessage: String?
 
@@ -363,42 +276,16 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
 
     // MARK: - Server Control
     func startServer() {
-        guard !server.operating, !hummingbirdEngine.isRunning else { return }
+        guard !hummingbirdEngine.isRunning else { return }
         guard dataManager?.isReadyForOperations == true else {
             statusMessage = "❌ ライブラリ保存先を利用できないため，サーバーを開始できません．"
             return
         }
 
-        let portToUse = in_port_t(targetPort)
-        mainThreadBridge.reset()
-
-        if Self.configuredServerEngine == .hummingbird {
-            startHummingbirdServer(port: Int(portToUse))
-            return
-        }
-
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self = self else { return }
-            do {
-                // priority のデフォルトは .background。これだと接続処理スレッドが
-                // 強くスロットリングされ、サムネイル生成などでワーカースレッドが埋まると
-                // 動画ストリーミングのリクエストにスレッドが割り当てられず固まってしまう
-                // （アルバムを開いた直後に同時再生が始まらない原因）。
-                // .userInitiated に上げてワーカースレッドを十分確保する。
-                try self.server.start(portToUse, forceIPv4: true, priority: .userInitiated)
-                let actualPort = try self.server.port()
-                DispatchQueue.main.async {
-                    self.completeServerStart(actualPort: Int(actualPort)) { self.server.stop() }
-                }
-            } catch {
-                DispatchQueue.main.async {
-                    self.statusMessage = "❌ 起動失敗: ポート \(portToUse) は既に使用されている可能性があります．"
-                }
-            }
-        }
+        startHummingbirdServer(port: Int(targetPort))
     }
 
-    /// Hummingbird 版サーバーを起動する（実験的）．
+    /// サーバーを起動する．
     private func startHummingbirdServer(port: Int) {
         guard let dataManager else { return }
         let dependencies = makeHummingbirdDependencies(dataManager: dataManager)
@@ -416,7 +303,7 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
         }
     }
 
-    /// Hummingbird 版に渡す依存．アプリの状態そのものではなく，スレッドセーフな値と関数だけを渡す．
+    /// ルートに渡す依存．アプリの状態そのものではなく，スレッドセーフな値と関数だけを渡す．
     private func makeHummingbirdDependencies(dataManager: LibraryViewModel) -> HBServerDependencies {
         dataManager.refreshHealthSnapshot()
         let startTime = snapshotServerStartTime
@@ -511,7 +398,7 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
     }
 
     /// Hummingbird 版のルートが使うライブラリ・同期・再生への入口．
-    /// 変更は，Swifter 版と同じく，メインスレッドで反映してから応答する．
+    /// 変更は，メインスレッドで反映してから応答する．
     private func makeHummingbirdLibraryServices(dataManager: LibraryViewModel) -> HBLibraryServices {
         let scanner = variantScanner
         let remote = remotePlaybackSession
@@ -633,9 +520,7 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
     @objc func stopServer() { stopServerInternal() }
 
     func stopServerInternal() {
-        mainThreadBridge.beginShutdown()
         netService?.stop(); netService = nil
-        server.stop()
         let engine = hummingbirdEngine
         Task { await engine.stop() }
         // 溜まっているアクセスログを書き終える（停止・終了の直前の分を失わない）
@@ -870,8 +755,6 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
 
     func netService(_ sender: NetService, didNotResolve errorDict: [String : NSNumber]) {
         self.statusMessage = "❌ Bonjour publish failed."
-        self.mainThreadBridge.beginShutdown()
-        self.server.stop()
         let engine = hummingbirdEngine
         Task { await engine.stop() }
     }
