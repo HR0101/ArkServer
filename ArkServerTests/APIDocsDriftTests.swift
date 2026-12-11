@@ -3,7 +3,7 @@ import Testing
 
 /// docs/api.md と，実装したルートのずれを検出する(#108)。
 ///
-/// 実装側は Swifter のルート登録(`server["/x"]`，`server.post["/x"]` など)をソースから拾い，
+/// 実装側は Hummingbird のルート登録(`router.get("x")`，`group.post("x")` など)をソースから拾い，
 /// ドキュメント側は docs/api.md の表から拾って突き合わせる。
 /// - ドキュメントにあるルートは，実装にある(タイプミスや，消したルートの書き残しを検出)
 /// - 実装にあるルートは，ドキュメントにあるか，下の「未記載の既知ルート」に入っている
@@ -11,7 +11,7 @@ import Testing
 /// - 「未記載の既知ルート」は，いまもドキュメントに無いものだけを残す
 ///   (ドキュメントに書いたら，一覧から外さないと失敗するので，一覧が古くならない)
 struct APIDocsDriftTests {
-  /// ルート 1 件。method は "*" ならすべてのメソッド(`server["/x"]`)。
+  /// ルート 1 件。パスは先頭を `/` にそろえる。
   private struct Route: Hashable, CustomStringConvertible {
     let method: String
     let path: String
@@ -29,26 +29,27 @@ struct APIDocsDriftTests {
 
   /// ルートを登録しているソース。ここに無い場所で登録を増やしたときは，足す。
   private static let routeSources = [
-    "ArkServer/Features/Server/Services/WebServerRoutes.swift",
-    "ArkServer/Features/Server/Services/WebServerSyncRoutes.swift",
-    "ArkServer/Features/Server/Services/WebServerSecurity.swift"
+    "ArkServer/Features/Server/Hummingbird/HummingbirdServerEngine.swift",
+    "ArkServer/Features/Server/Hummingbird/HBLibraryRoutes.swift",
+    "ArkServer/Features/Server/Hummingbird/HBMediaRoutes.swift"
   ]
 
   private static func read(_ relativePath: String) throws -> String {
     try String(contentsOf: repositoryRoot.appendingPathComponent(relativePath), encoding: .utf8)
   }
 
-  /// `server["/x"]` / `server.post["/x"]` の形の登録を拾う。
+  /// `router.get("x")` / `group.post("x")` の形の登録を拾う(router・group・standard・destructive のいずれか)。
   private static func implementedRoutes() throws -> Set<Route> {
-    let pattern = try NSRegularExpression(pattern: #"server(?:\.(get|post|put|delete|head))?\["([^"]+)"\]"#)
+    let pattern = try NSRegularExpression(pattern: #"\b(?:router|group|standard|destructive)\.(get|post|put|delete|head)\(\s*"([^"]+)""#)
     var routes = Set<Route>()
     for source in routeSources {
       let text = try read(source)
       let range = NSRange(text.startIndex..., in: text)
       for match in pattern.matches(in: text, range: range) {
-        let method = Range(match.range(at: 1), in: text).map { String(text[$0]).uppercased() } ?? "*"
-        guard let pathRange = Range(match.range(at: 2), in: text) else { continue }
-        routes.insert(Route(method: method, path: String(text[pathRange])))
+        guard let methodRange = Range(match.range(at: 1), in: text),
+              let pathRange = Range(match.range(at: 2), in: text) else { continue }
+        let path = String(text[pathRange])
+        routes.insert(Route(method: String(text[methodRange]).uppercased(), path: path.hasPrefix("/") ? path : "/" + path))
       }
     }
     return routes
@@ -69,17 +70,15 @@ struct APIDocsDriftTests {
     return routes
   }
 
-  /// ドキュメントの 1 行が，実装のどれかに当たるか。実装が「すべてのメソッド」なら，どのメソッドの記載も当たる。
+  /// ドキュメントの 1 行が，実装のどれかに当たるか。HEAD は GET と同じ経路で自動的に答えるので，GET があれば当たる。
   private static func isImplemented(_ documented: Route, in implemented: Set<Route>) -> Bool {
-    implemented.contains(documented) || implemented.contains(Route(method: "*", path: documented.path))
+    if documented.method == "HEAD" { return implemented.contains(Route(method: "GET", path: documented.path)) }
+    return implemented.contains(documented)
   }
 
-  /// 実装の 1 件が，ドキュメントに書かれているか。「すべてのメソッド」の実装は，同じパスの記載が 1 行でもあればよい。
+  /// 実装の 1 件が，ドキュメントに書かれているか。
   private static func isDocumented(_ implemented: Route, in documented: Set<Route>) -> Bool {
-    if implemented.method == "*" {
-      return documented.contains { $0.path == implemented.path }
-    }
-    return documented.contains(implemented)
+    documented.contains(implemented)
   }
 
   @Test func theParsersFindTheRoutesTheyAreMeantToFind() throws {
@@ -90,7 +89,8 @@ struct APIDocsDriftTests {
     #expect(documented.count >= 10)
     #expect(implemented.contains(Route(method: "POST", path: "/login")))
     #expect(implemented.contains(Route(method: "DELETE", path: "/video/:id/proxy")))
-    #expect(implemented.contains(Route(method: "*", path: "/video/:id")))
+    #expect(implemented.contains(Route(method: "GET", path: "/video/:id")))
+    #expect(implemented.contains(Route(method: "PUT", path: "/sync")))
     #expect(documented.contains(Route(method: "POST", path: "/login")))
     // クエリの付いた記載は，パスだけにそろえる
     #expect(documented.contains(Route(method: "GET", path: "/video/:id")))
