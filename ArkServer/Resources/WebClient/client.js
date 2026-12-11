@@ -1988,7 +1988,7 @@ function extensionOf(name) {
     return m ? m[1].toLowerCase() : '';
 }
 
-/// サーバーは Swifter がボディを丸ごとメモリに載せてから処理するため、
+/// サーバーは上限を超えるアップロードを断るので、
 /// 上限を超えるものは送る前に弾く（/server/status が上限を教えてくれる）。
 function ensureUploadLimit() {
     if (state.maxUploadBytes) return Promise.resolve(state.maxUploadBytes);

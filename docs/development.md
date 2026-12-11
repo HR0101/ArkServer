@@ -11,7 +11,7 @@
 - [テストの実行](#テストの実行)
 - [データの保存場所](#データの保存場所)
 - [ログ](#ログ)
-- [HTTP サーバーの実装（Hummingbird と Swifter）](#http-サーバーの実装hummingbird-と-swifter)
+- [HTTP サーバーの実装（Hummingbird 2）](#http-サーバーの実装hummingbird-2)
 - [ソース構成](#ソース構成)
 
 ## 動作環境
@@ -19,7 +19,7 @@
 - macOS 15.5 以降
 - Xcode（Swift / SwiftUI）
 - 依存パッケージ:
-  - 外部（SwiftPM）: [Swifter](https://github.com/httpswift/swifter) 1.5.0（`BSD-3-Clause`）
+  - 外部（SwiftPM）: [Hummingbird](https://github.com/hummingbird-project/hummingbird) 2.29.0（`Apache-2.0`，SwiftNIO など Swift Server 系のパッケージを含む），[GRDB.swift](https://github.com/groue/GRDB.swift) 7.12.1（`MIT`）．ライセンス全文は `ArkServer/Resources/THIRD_PARTY_LICENSES.txt`（`LicenseAttributionTests` が，`Package.resolved` の依存がすべて載っていることを確かめます）
   - ローカルパッケージ: `Packages/MediaServerKit`（セキュリティポリシー・リクエスト検証・サムネイル時刻パース），`Packages/VoiceSeparationKit`（倍音除去・成分分離・SoundAnalysis による発話区間検出）
 - App Sandbox: **無効**（`launchctl` / `pmset` / LaunchAgent 書き込みのため）．`ArkServer/ArkServer.entitlements` の定義は現在空（`<dict/>`）です．
 
@@ -112,7 +112,7 @@ log stream --level info --predicate 'subsystem == "hr.AllServerForMac"'
 
 ### アクセスログ（ファイル）
 
-HTTP サーバー（Swifter 版・Hummingbird 版のどちらも）は，1 リクエスト 1 行で `~/Library/Logs/ArkServer/access.log` に追記します．
+HTTP サーバーは，1 リクエスト 1 行で `~/Library/Logs/ArkServer/access.log` に追記します．
 
 ```text
 2026-12-10T11:30:37.782Z 192.168.0.5 GET /thumbnail/0F3A… 200 12ms
@@ -134,20 +134,14 @@ HTTP サーバー（Swifter 版・Hummingbird 版のどちらも）は，1 リ�
 - **診断バンドル**: メニュー「サーバー」→「診断バンドルを書き出す…」で ZIP を作ります．不具合の報告に添付するためのものです．中身は `report.txt`（アプリ・環境・ライブラリの件数・ストレージの使用量），`access.log`（直近 2,000 行），`update.log`（直近 500 行）だけです．IP の最後の 1 つ（IPv6 は全体），ホームのパス，`pin=` の値は伏せます．動画やアルバムの名前，PIN，接続先の URL は含めません．実装は `Features/Diagnostics/` と `MediaServerKit` の `Diagnostics.swift` です．
 - **`GET /healthz`**: 監視ツール向けです．PIN なしでは `{"status":"ok"}`（`ok` / `degraded` / `error`）だけを返し，有効な PIN（認証オフなら無条件）があれば，稼働時間・ライブラリの状態・ディスクの空きも返します．ライブラリを使えない（`error`）ときだけ 503 です．
 
-## HTTP サーバーの実装（Hummingbird と Swifter）
+## HTTP サーバーの実装（Hummingbird 2）
 
-ブラウザ UI と iPhone アプリ向けの HTTP サーバーは，**既定では Hummingbird 2 版**で動きます（#119）．従来の Swifter 版は，問題が出たときに戻れるよう残してあります．
+ブラウザ UI と iPhone アプリ向けの HTTP サーバーは [Hummingbird 2](https://github.com/hummingbird-project/hummingbird)（SwiftNIO 上）で動きます（#119）．以前の Swifter 版は，v1.0.7 で既定を Hummingbird 版にして問題が出ないことを確かめたあと，削除しました（設定 `serverEngine` と起動引数 `-serverEngine` も無くなりました．以前の版へ戻すときは，v1.0.6 以前のアプリを使います）．
 
-- **Swifter 版へ戻す**: 次のどちらかを設定して，サーバーを起動し直します．
-
-  ```bash
-  defaults write hr.AllServerForMac serverEngine swifter
-  ```
-
-  アプリの起動引数 `-serverEngine swifter` でも指定できます．既定に戻すときは，`defaults delete hr.AllServerForMac serverEngine` を実行します．
-- **値の読み方**: `swifter`（大文字小文字・前後の空白は問いません）のときだけ Swifter 版で，未設定・`hummingbird`・書き間違いなど，それ以外はすべて Hummingbird 版です．書き間違いで，意図せず古い版へ戻ることを避けるためです．
-- **今どちらで動いているか**: 診断バンドルの `serverEngine` に `hummingbird` か `swifter` が入ります．アクセスログと API の応答は，どちらの版でも同じ形式です（応答の `Server` ヘッダーだけ，Swifter 版は `Swifter 1.0`，Hummingbird 版は `ArkServer` です）．
-- **API の仕様は共通です**: ルートの一覧は [api.md](api.md) にあり，`APIDocsDriftTests` が Swifter 版の登録と突き合わせて，書き漏れを検出します．
+- **ルート**: `ArkServer/Features/Server/Hummingbird/` にあります（`HummingbirdServerEngine`: 土台・ログイン・認証なしのルート，`HBLibraryRoutes`: 軽い API，`HBMediaRoutes`: 動画・サムネイル・アップロード・削除）．セキュリティヘッダー，Host/Origin の検証，PIN 認証，アクセスログは `HBMiddleware`．
+- **共有ロジック**: 認可・検証・応答の組み立ては `ServerAPI` / `MediaAPI` / `LibraryAPI`（アプリ側）と `MediaServerKit`（パッケージ）にあり，HTTP の実装に依存しません．
+- **今どちらで動いているか**: 診断バンドルの `serverEngine` は，いつも `hummingbird` です（バンドルの形式を変えないために，項目は残してあります）．
+- **API の仕様**: ルートの一覧は [api.md](api.md) にあり，`APIDocsDriftTests` が Hummingbird のルート登録と突き合わせて，書き漏れを検出します．
 
 ## ソース構成
 
@@ -172,7 +166,7 @@ macOS アプリは機能単位の MVVM 構成に加え，ドメイン固有の�
 │       ├── Navigation/      # サイドバー遷移・レイアウト骨格
 │       ├── Playback/        # 通常/分割/同時/差分/巡回プレイヤー・PiP・リモコン
 │       ├── SceneExtraction/ # 動き・変化に基づくシーン抽出とクリップ書き出し
-│       ├── Server/          # HTTP サーバー（Swifter）・ルート・セキュリティ・同期
+│       ├── Server/          # HTTP サーバー（Hummingbird）・ルート・セキュリティ・同期
 │       ├── Settings/        # サイドバー式設定画面・リモートアクセス許可設定・ショートカット
 │       ├── Storage/         # ストレージ統計・プロキシ/サムネイルキャッシュ整理
 │       └── Updates/         # 自動アップデート・リリースノート表示
