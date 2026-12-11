@@ -6,6 +6,7 @@
     "allowJs": true,
     "checkJs": true,
     "strict": false,
+    "noImplicitAny": true,
     "noEmit": true,
     "lib": ["ES2020", "DOM", "DOM.Iterable"],
     "skipLibCheck": true,

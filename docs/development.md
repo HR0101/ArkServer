@@ -64,9 +64,9 @@ npm run typecheck
 今の対象は次の 2 つです．
 
 - `src/api_contracts.ts` と `types.d.ts`: TypeScript の `strict`（`tsconfig.json`）．
-- `client.js` 本体（約 3,600 行）: JavaScript のまま `checkJs`（`tsconfig.client.json`）．**`strict` ではありません**．型は JSDoc のコメントと，`el` の別名（`elInput` / `elSelect` / `elButton`）で付けています．どちらも実行時の動作は同じです．
+- `client.js` 本体（約 4,100 行）: JavaScript のまま `checkJs` と `noImplicitAny`（`tsconfig.client.json`）．**`strict` ではありません**．型は JSDoc のコメントと，`el` の別名（`elInput` / `elSelect` / `elButton`）で付けています．画面の状態（`state`）と，サーバーが返す動画・アルバム（`MediaItem` / `AlbumInfo`）も，JSDoc の `@typedef` で型を付けています．どちらも実行時の動作は同じです．
 
-`client.js` を `strict` で検査すると，まだ 672 件のエラーが出ます（`null` の可能性の指摘が約 300 件，引数の型が無い `any` の指摘が約 220 件）．
+`client.js` を `strict` で検査すると，まだ 351 件のエラーが出ます（`null` の可能性の指摘が約 290 件）．
 これを `any` や `@ts-ignore` で隠さずに減らし，`strict` に上げて `.ts` へ移す作業は，次の段階です．
 
 ## データの保存場所
