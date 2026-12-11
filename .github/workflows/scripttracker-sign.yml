@@ -120,7 +120,8 @@ jobs:
           INPUT_DIR="$RUNNER_TEMP/scripttracker-build"
           if [[ -f "$INPUT_DIR/unsigned.dmg" ]]; then
             hdiutil attach "$INPUT_DIR/unsigned.dmg" -readwrite -nobrowse -noautoopen \
-              -mountpoint "$RUNNER_TEMP/scripttracker"
+              -mountpoint "$RUNNER_TEMP/scripttracker-image"
+            ditto "$RUNNER_TEMP/scripttracker-image/ScriptTracker.app" "$RUNNER_TEMP/scripttracker/ScriptTracker.app"
           else
             ditto -x -k "$INPUT_DIR/unsigned.zip" "$RUNNER_TEMP/scripttracker"
           fi
@@ -197,7 +198,13 @@ jobs:
 
           WRITABLE_DMG="$RUNNER_TEMP/scripttracker-build/unsigned.dmg"
           if [[ -f "$WRITABLE_DMG" ]]; then
-            hdiutil detach "$RUNNER_TEMP/scripttracker"
+            MOUNT="$RUNNER_TEMP/scripttracker-image"
+            # Sign on the runner's filesystem, then copy the notarized bundle into the image.
+            mv "$MOUNT/ScriptTracker.app" "$RUNNER_TEMP/unsigned-ScriptTracker.app"
+            ditto "$APP" "$MOUNT/ScriptTracker.app"
+            codesign --verify --deep --strict "-R=$REQUIREMENT" "$MOUNT/ScriptTracker.app"
+            xcrun stapler validate "$MOUNT/ScriptTracker.app"
+            hdiutil detach "$MOUNT"
             DMG="$RUNNER_TEMP/ScriptTracker-${RUN_ID}-arm64.dmg"
             hdiutil convert "$WRITABLE_DMG" -format UDZO -o "$DMG"
             codesign --force --timestamp --keychain "$KEYCHAIN_PATH" \
@@ -209,7 +216,7 @@ jobs:
           fi
       - name: Detach the staging image on failure
         if: failure() || cancelled()
-        run: hdiutil detach "$RUNNER_TEMP/scripttracker" || true
+        run: hdiutil detach "$RUNNER_TEMP/scripttracker-image" || true
       - name: Attest the signed distribution files
         uses: actions/attest-build-provenance@v2
         with:
