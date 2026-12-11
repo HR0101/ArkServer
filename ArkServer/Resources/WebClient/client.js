@@ -37,6 +37,10 @@ var CHAPTER_MIN_DURATION = 20; // これより短い動画では出さない（�
 /** @typedef {{ on: boolean, at: number }} FavoriteMark */
 /** @typedef {{ on: boolean, t: number, at: number }} ShortsFavoriteMark */
 /** @typedef {{ id: string, at: number }} HistoryEntry */
+/** サーバー(GET /sync)から来る JSON。形は主張であって検証済みではないので，使う側で || 0 などの防御を残す。 */
+/** @typedef {{ progress?: Object<string, { t?: number, at?: number } | null>, favorites?: Object<string, { on?: boolean, at?: number } | null>, shortsFavs?: Object<string, { on?: boolean, t?: number, at?: number } | null>, historyRemoved?: Object<string, number>, history?: Array<{ id?: string, at?: number } | null> }} SyncDocWire */
+/** Mac の再生状態(GET /remote/playback)。これも検証前の形。 */
+/** @typedef {{ isAvailable?: boolean, duration?: unknown, currentTime?: unknown, isPlaying?: boolean, isMuted?: boolean, title?: unknown, canPlayPrevious?: boolean, canPlayNext?: boolean, volume?: unknown }} RemoteSnapshotWire */
 /** @typedef {{ id: string, t: number, at: number }} ShortsFavoriteEntry */
 /** @typedef {{ autoplay: boolean, repeat: string, shuffle: boolean, rate: number, volume: number, muted: boolean }} PlaybackSettings */
 
@@ -181,7 +185,7 @@ function elButton(id) { return /** @type {HTMLButtonElement} */ (document.getEle
 
 // ======================= ユーティリティ =======================
 /**
- * @param {*} s
+ * @param {unknown} s
  */
 function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
@@ -288,13 +292,14 @@ function rebuildShortsFavs() {
 /// これがないと「サーバーが空／取得失敗のときローカルが消える」を防げない。
 /// 規則はサーバー側 WebSyncStore.merge と同じ、キー単位の LWW（at の大きい方が勝つ）。
 /**
- * @param {*} remote
+ * @param {unknown} remote
  */
 function mergeSyncDoc(remote) {
     if (!remote || typeof remote !== 'object') return false;
+    var doc = /** @type {SyncDocWire} */ (remote);
     var changed = false, id, r, l, i, e;
 
-    var rp = remote.progress || {};
+    var rp = doc.progress || {};
     for (id in rp) {
         if (!syncHasOwn(rp, id)) continue;
         r = rp[id]; if (!r) continue;
@@ -305,7 +310,7 @@ function mergeSyncDoc(remote) {
         }
     }
 
-    var rf = remote.favorites || {};
+    var rf = doc.favorites || {};
     for (id in rf) {
         if (!syncHasOwn(rf, id)) continue;
         r = rf[id]; if (!r) continue;
@@ -316,7 +321,7 @@ function mergeSyncDoc(remote) {
         }
     }
 
-    var rs = remote.shortsFavs || {};
+    var rs = doc.shortsFavs || {};
     for (id in rs) {
         if (!syncHasOwn(rs, id)) continue;
         r = rs[id]; if (!r) continue;
@@ -327,7 +332,7 @@ function mergeSyncDoc(remote) {
         }
     }
 
-    var rr = remote.historyRemoved || {};
+    var rr = doc.historyRemoved || {};
     for (id in rr) {
         if (!syncHasOwn(rr, id)) continue;
         if (!syncHasOwn(state.historyRemoved, id) || (rr[id] || 0) > (state.historyRemoved[id] || 0)) {
@@ -337,7 +342,7 @@ function mergeSyncDoc(remote) {
     }
 
     // 履歴は id ごとの max(at) を集め，それより新しい削除記録がある項目を除外する。
-    var rh = remote.history || [];
+    var rh = doc.history || [];
     /** @type {Object<string, number>} */
     var best = {};
     var hChanged = changed;
@@ -488,7 +493,7 @@ function flushSyncBeacon() {
 // ======================= localStorage の小道具 =======================
 /**
  * @param {string} key
- * @param {*} fallback
+ * @param {unknown} fallback
  */
 function readJSON(key, fallback) {
     try {
@@ -498,7 +503,7 @@ function readJSON(key, fallback) {
 }
 /**
  * @param {string} key
- * @param {*} value
+ * @param {unknown} value
  */
 function writeJSON(key, value) {
     try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) {}
@@ -713,7 +718,9 @@ function refreshCardOverlays() {
 }
 
 /**
- * @param {any[]} arr
+ * @template T
+ * @param {T[]} arr
+ * @returns {T[]}
  */
 function shuffle(arr) {
     var a = arr.slice();
@@ -895,8 +902,10 @@ var REMOTE_VALUE_ACTIONS = ['seekTo', 'seekBy', 'setVolume'];
 function remoteClamp(n, lo, hi) { return Math.min(hi, Math.max(lo, n)); }
 
 /**
- * @param {*} n
- * @param {*} fallback
+ * @template T
+ * @param {unknown} n
+ * @param {T} fallback
+ * @returns {number | T}
  */
 function remoteFinite(n, fallback) {
     var x = Number(n);
@@ -920,7 +929,7 @@ function formatRemoteClock(seconds) {
 
 /// Mac の再生状態（GET /remote/playback の JSON）を，画面に出す値にする。
 /**
- * @param {*} snapshot
+ * @param {unknown} snapshot
  */
 function remoteView(snapshot) {
     var idle = {
@@ -928,22 +937,24 @@ function remoteView(snapshot) {
         isPlaying: false, playLabel: '再生', canPrevious: false, canNext: false,
         volumePercent: 100, muted: false, muteLabel: '消音'
     };
-    if (!snapshot || typeof snapshot !== 'object' || snapshot.isAvailable !== true) return idle;
-    var duration = Math.max(0, remoteFinite(snapshot.duration, 0));
-    var current = remoteClamp(remoteFinite(snapshot.currentTime, 0), 0, duration > 0 ? duration : Infinity);
-    var playing = snapshot.isPlaying === true;
-    var muted = snapshot.isMuted === true;
+    if (!snapshot || typeof snapshot !== 'object') return idle;
+    var snap = /** @type {RemoteSnapshotWire} */ (snapshot);
+    if (snap.isAvailable !== true) return idle;
+    var duration = Math.max(0, remoteFinite(snap.duration, 0));
+    var current = remoteClamp(remoteFinite(snap.currentTime, 0), 0, duration > 0 ? duration : Infinity);
+    var playing = snap.isPlaying === true;
+    var muted = snap.isMuted === true;
     return {
         available: true,
-        title: typeof snapshot.title === 'string' ? snapshot.title : '',
+        title: typeof snap.title === 'string' ? snap.title : '',
         position: formatRemoteClock(current),
         duration: formatRemoteClock(duration),
         seekValue: duration > 0 ? Math.round(current / duration * REMOTE_SEEK_SCALE) : 0,
         isPlaying: playing,
         playLabel: playing ? '一時停止' : '再生',
-        canPrevious: snapshot.canPlayPrevious === true,
-        canNext: snapshot.canPlayNext === true,
-        volumePercent: Math.round(remoteClamp(remoteFinite(snapshot.volume, 1), 0, 1) * 100),
+        canPrevious: snap.canPlayPrevious === true,
+        canNext: snap.canPlayNext === true,
+        volumePercent: Math.round(remoteClamp(remoteFinite(snap.volume, 1), 0, 1) * 100),
         muted: muted,
         muteLabel: muted ? '消音を解除' : '消音'
     };
@@ -952,7 +963,7 @@ function remoteView(snapshot) {
 /// シークバーの目盛り（0〜1000）を，動画の秒にする。長さが分からないときは null（送らない）。
 /**
  * @param {string} scaleValue
- * @param {number} duration
+ * @param {unknown} duration
  */
 function remoteSeekSeconds(scaleValue, duration) {
     var d = remoteFinite(duration, 0);
@@ -964,7 +975,7 @@ function remoteSeekSeconds(scaleValue, duration) {
 /// 値は，音量なら 0〜1 に，絶対位置なら 0 以上に丸める。
 /**
  * @param {string} action
- * @param {*} [value]
+ * @param {unknown} [value]
  */
 function remoteCommandBody(action, value) {
     if (REMOTE_ACTIONS.indexOf(action) < 0) return null;
@@ -982,7 +993,7 @@ function remoteCommandBody(action, value) {
 // （モーダルを開いている間だけ。画面が隠れている間は取らない）。
 var REMOTE_POLL_MS = 1000;
 var REMOTE_VOLUME_SEND_INTERVAL_MS = 150;
-/** @type {{ timer: ReturnType<typeof setTimeout> | null, dragging: string | null, snapshot: any, lastVolumeSent: number, inflight: boolean }} */
+/** @type {{ timer: ReturnType<typeof setTimeout> | null, dragging: string | null, snapshot: RemoteSnapshotWire | null, lastVolumeSent: number, inflight: boolean }} */
 var remote = { timer: null, dragging: null, snapshot: null, lastVolumeSent: 0, inflight: false };
 
 /**
@@ -996,10 +1007,10 @@ function remoteSetStatus(text, isError) {
 }
 
 /**
- * @param {*} snapshot
+ * @param {unknown} snapshot
  */
 function remoteRender(snapshot) {
-    remote.snapshot = snapshot;
+    remote.snapshot = /** @type {RemoteSnapshotWire | null} */ (snapshot);
     var v = remoteView(snapshot);
     el('remote-now').classList.toggle('disabled', !v.available);
     if (v.available) remoteSetStatus(v.isPlaying ? 'Mac で再生中' : 'Mac で一時停止中', false);
@@ -1018,7 +1029,7 @@ function remoteRender(snapshot) {
 }
 
 /**
- * @param {*} [e]
+ * @param {unknown} [e]
  */
 function remoteFailed(e) {
     if (e instanceof AuthError) { remoteCloseModal(); return; }   // ログイン画面が前面に出る
@@ -1037,7 +1048,7 @@ function remotePoll() {
 
 /**
  * @param {string} action
- * @param {*} [value]
+ * @param {unknown} [value]
  */
 function remoteSend(action, value) {
     var body = remoteCommandBody(action, value);
@@ -1158,7 +1169,7 @@ var conn = {
 };
 
 /**
- * @param {*} [e]
+ * @param {unknown} [e]
  */
 function failureInfo(e) {
     if (e instanceof ApiError) return describeFailure(e.kind, e.status);
@@ -1267,7 +1278,7 @@ function reloadMediaKeepingPosition(video) {
 /// 一覧の読み込みに失敗したときの表示。接続が切れているなら「待っています」，それ以外は原因と「再試行」を出す。
 /**
  * @param {HTMLElement} target
- * @param {*} [e]
+ * @param {unknown} [e]
  * @param {boolean} [asGridChild]
  */
 function showLoadFailure(target, e, asGridChild) {
@@ -1280,7 +1291,7 @@ function showLoadFailure(target, e, asGridChild) {
 
 /// 操作の失敗を知らせる。原因が分かるときは，その一言を添える。
 /**
- * @param {*} e
+ * @param {unknown} e
  * @param {string} message
  */
 function failToast(e, message) {
@@ -1491,7 +1502,7 @@ function openDeepLink(id) {
             if (j >= 0) openMedia('album', j, true);
             else toast('このメディアは見つかりませんでした');
         });
-    }).catch(function (/** @type {*} */ e) {
+    }).catch(function (/** @type {unknown} */ e) {
         if (!(e instanceof AuthError)) failToast(e, 'このメディアは見つかりませんでした');
     });
 }
@@ -2231,7 +2242,7 @@ function bulkRemove(mode) {
         body: JSON.stringify(body)
     }).then(function (response) {
         if (mode === 'systemTrash') return response.json();
-        return { movedVideoIDs: ids, failures: /** @type {any[]} */ ([]) };
+        return { movedVideoIDs: ids, failures: /** @type {unknown[]} */ ([]) };
     }).then(function (result) {
         var removedIDs = mode === 'systemTrash' ? result.movedVideoIDs : ids;
         if (result.failures && result.failures.length) {
@@ -2239,7 +2250,7 @@ function bulkRemove(mode) {
         } else {
             toast(removedIDs.length + ' 件を処理しました');
         }
-        var drop = function (/** @type {any[]} */ arr) {
+        var drop = function (/** @type {Array<{ id: string }>} */ arr) {
             for (var i = arr.length - 1; i >= 0; i--) if (removedIDs.indexOf(arr[i].id) >= 0) arr.splice(i, 1);
         };
         drop(state.albumRaw);
@@ -2374,7 +2385,7 @@ function ensureUploadLimit() {
  * @param {function(number): void} onProgress
  */
 function uploadOne(file, albumId, onProgress) {
-    return new Promise(function (/** @type {(value?: any) => void} */ resolve, reject) {
+    return new Promise(function (/** @type {(value?: unknown) => void} */ resolve, reject) {
         var xhr = new XMLHttpRequest();
         uploadXHR = xhr;
         xhr.open('POST', '/upload');
@@ -2424,7 +2435,7 @@ function startUpload(fileList) {
         el('upload-bar').classList.remove('hidden');
         var done = 0, failed = 0;
 
-        /** @returns {Promise<any>} */
+        /** @returns {Promise<void>} */
         var step = function () {
             if (uploadAborted || done + failed >= queue.length) return Promise.resolve();
             var file = queue[done + failed];
@@ -3201,7 +3212,7 @@ function restoreCurrentFromTrash() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ videoIds: [media.id] })
     }).then(function () {
-        var removeFrom = function (/** @type {any[]} */ items) {
+        var removeFrom = function (/** @type {Array<{ id: string }>} */ items) {
             for (var i = items.length - 1; i >= 0; i--) if (items[i].id === media.id) items.splice(i, 1);
         };
         removeFrom(state.trash);
@@ -3260,7 +3271,7 @@ function removeCurrent(mode) {
         body: JSON.stringify(body)
     }).then(function (response) {
         if (mode === 'systemTrash') return response.json();
-        return { movedVideoIDs: [media.id], failures: /** @type {any[]} */ ([]) };
+        return { movedVideoIDs: [media.id], failures: /** @type {unknown[]} */ ([]) };
     }).then(function (result) {
         if (mode === 'systemTrash' && result.movedVideoIDs.indexOf(media.id) < 0) {
             var reason = result.failures && result.failures.length ? result.failures[0].reason : '不明なエラー';
@@ -3268,7 +3279,7 @@ function removeCurrent(mode) {
             return;
         }
         toast(doneMsg);
-        var removeFrom = function (/** @type {any[]} */ arr) {
+        var removeFrom = function (/** @type {Array<{ id: string }>} */ arr) {
             for (var i = arr.length - 1; i >= 0; i--) if (arr[i].id === media.id) arr.splice(i, 1);
         };
         removeFrom(state.albumRaw); removeFrom(state.albumFiltered);
@@ -4066,7 +4077,7 @@ function bindKeyboard() {
  */
 function toggleFullscreen(node) {
     if (!document.fullscreenElement) {
-        var req = node.requestFullscreen || /** @type {any} */ (node).webkitRequestFullscreen;
+        var req = node.requestFullscreen || /** @type {HTMLElement & { webkitRequestFullscreen?: () => Promise<void> }} */ (node).webkitRequestFullscreen;
         if (req) req.call(node).catch(function () {});
     } else {
         var exit = document.exitFullscreen || document.webkitExitFullscreen;
@@ -4108,7 +4119,7 @@ state.syncDirty = true;                 // サーバーが空でも自分の分�
 var savedPlayback = readJSON(PLAYBACK_KEY, null);
 if (savedPlayback) {
     for (var pk in state.playback) {
-        if (Object.prototype.hasOwnProperty.call(savedPlayback, pk)) /** @type {any} */ (state.playback)[pk] = savedPlayback[pk];
+        if (Object.prototype.hasOwnProperty.call(savedPlayback, pk)) /** @type {Object<string, unknown>} */ (/** @type {unknown} */ (state.playback))[pk] = savedPlayback[pk];
     }
 }
 updatePlaybackButtons();
