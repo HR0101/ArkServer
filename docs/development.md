@@ -61,9 +61,13 @@ npm ci --ignore-scripts   # ロックファイルの版をそのまま入れる�
 npm run typecheck
 ```
 
-今の対象は `src/api_contracts.ts` と `types.d.ts` だけです．`client.js` 本体（約 3,600 行）はまだ検査していません．
-試しに `checkJs`（非 strict）で検査したところ 130 件のエラーが出ました．大半は DOM 要素の型（`getElementById` が返す `HTMLElement` に `.value` が無い，など）です．
-`client.js` を検査対象に加える作業は，この件数を `any` や `@ts-ignore` で隠さずに減らす，別の段階になります．
+今の対象は次の 2 つです．
+
+- `src/api_contracts.ts` と `types.d.ts`: TypeScript の `strict`（`tsconfig.json`）．
+- `client.js` 本体（約 3,600 行）: JavaScript のまま `checkJs`（`tsconfig.client.json`）．**`strict` ではありません**．型は JSDoc のコメントと，`el` の別名（`elInput` / `elSelect` / `elButton`）で付けています．どちらも実行時の動作は同じです．
+
+`client.js` を `strict` で検査すると，まだ 672 件のエラーが出ます（`null` の可能性の指摘が約 300 件，引数の型が無い `any` の指摘が約 220 件）．
+これを `any` や `@ts-ignore` で隠さずに減らし，`strict` に上げて `.ts` へ移す作業は，次の段階です．
 
 ## データの保存場所
 

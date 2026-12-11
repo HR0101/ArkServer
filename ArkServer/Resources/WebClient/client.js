@@ -72,6 +72,13 @@ var state = {
 var canHover = window.matchMedia('(hover: hover) and (pointer: fine)').matches;
 var isDesktop = function () { return window.innerWidth >= 901; };
 function el(id) { return document.getElementById(id); }
+// 型を絞って DOM を取り出す(動作は el と同じ。checkJs の型検査のための別名: #56 の段階 3)。
+/** @param {string} id @returns {HTMLInputElement} */
+function elInput(id) { return /** @type {HTMLInputElement} */ (document.getElementById(id)); }
+/** @param {string} id @returns {HTMLSelectElement} */
+function elSelect(id) { return /** @type {HTMLSelectElement} */ (document.getElementById(id)); }
+/** @param {string} id @returns {HTMLButtonElement} */
+function elButton(id) { return /** @type {HTMLButtonElement} */ (document.getElementById(id)); }
 
 // ======================= ユーティリティ =======================
 function esc(s) {
@@ -525,9 +532,9 @@ function refreshCardOverlays() {
 
         var v = findVideoByID(id);
         if (!v) continue;
-        var bar = nodes[i].querySelector('.watched');
+        var bar = /** @type {HTMLElement | null} */ (nodes[i].querySelector('.watched'));
         if (!isPartiallyWatched(v)) { if (bar) bar.remove(); continue; }
-        if (bar) bar.firstElementChild.style.width = (progressFor(v) * 100).toFixed(1) + '%';
+        if (bar) /** @type {HTMLElement} */ (bar.firstElementChild).style.width = (progressFor(v) * 100).toFixed(1) + '%';
         else nodes[i].insertAdjacentHTML('beforeend', watchedBarHTML(v));
     }
 }
@@ -555,7 +562,7 @@ function mediaURL(id, q) { return '/video/' + encodeURIComponent(id) + (q ? '?q=
 function thumbURL(id, original) { return '/thumbnail/' + encodeURIComponent(id) + (original ? '?original=true' : ''); }
 
 function toast(msg) {
-    var t = el('toast');
+    var t = /** @type {HTMLElement & {_timer?: number}} */ (el('toast'));
     t.textContent = msg;
     t.classList.add('show');
     clearTimeout(t._timer);
@@ -583,11 +590,11 @@ function imgTag(url, cls) {
 // load / error は泡のように上へ伝わらないので，捕捉段階（第3引数 true）で document に 1 つだけ置く。
 // HTML の属性（onload= など）に書くと，CSP でインラインのスクリプトを禁じたときに動かなくなる。
 document.addEventListener('load', function (e) {
-    var t = e.target;
+    var t = /** @type {HTMLImageElement | null} */ (e.target);
     if (t && t.tagName === 'IMG' && t.hasAttribute('data-thumb')) window.thumbLoaded(t);
 }, true);
 document.addEventListener('error', function (e) {
-    var t = e.target;
+    var t = /** @type {HTMLImageElement | null} */ (e.target);
     if (t && t.tagName === 'IMG' && t.hasAttribute('data-thumb')) window.thumbFailed(t);
 }, true);
 
@@ -749,13 +756,13 @@ function remoteRender(snapshot) {
     el('remote-title').textContent = v.title;
     el('remote-pos').textContent = v.position;
     el('remote-dur').textContent = v.duration;
-    if (remote.dragging !== 'seek') el('remote-seek').value = String(v.seekValue);
-    if (remote.dragging !== 'vol') el('remote-vol').value = String(v.volumePercent);
-    el('remote-seek').setAttribute('aria-valuetext', v.position + ' / ' + v.duration);
-    el('remote-vol').setAttribute('aria-valuetext', v.volumePercent + '%');
+    if (remote.dragging !== 'seek') elInput('remote-seek').value = String(v.seekValue);
+    if (remote.dragging !== 'vol') elInput('remote-vol').value = String(v.volumePercent);
+    elInput('remote-seek').setAttribute('aria-valuetext', v.position + ' / ' + v.duration);
+    elInput('remote-vol').setAttribute('aria-valuetext', v.volumePercent + '%');
     el('remote-play').textContent = v.playLabel;
-    el('remote-prev').disabled = !v.canPrevious;
-    el('remote-next').disabled = !v.canNext;
+    elButton('remote-prev').disabled = !v.canPrevious;
+    elButton('remote-next').disabled = !v.canNext;
     el('remote-mute').textContent = v.muteLabel;
 }
 
@@ -823,7 +830,7 @@ function macPlayCurrent() {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
     }).then(function () {
         // 手元でも鳴ったままだと二重になるので，ここでは止める
-        var local = document.querySelector('#main-media');
+        var local = /** @type {HTMLVideoElement} */ (document.querySelector('#main-media'));
         if (local && typeof local.pause === 'function') local.pause();
         toast('Mac で再生を始めました');
         remoteOpenModal();
@@ -840,35 +847,35 @@ function initRemote() {
     el('remote-modal').addEventListener('click', function (e) { if (e.target === el('remote-modal')) remoteCloseModal(); });
     el('mac-play-btn').addEventListener('click', macPlayCurrent);
     el('remote-play').addEventListener('click', function () { remoteSend('togglePlayback'); });
-    el('remote-prev').addEventListener('click', function () { remoteSend('previous'); });
-    el('remote-next').addEventListener('click', function () { remoteSend('next'); });
+    elButton('remote-prev').addEventListener('click', function () { remoteSend('previous'); });
+    elButton('remote-next').addEventListener('click', function () { remoteSend('next'); });
     el('remote-back').addEventListener('click', function () { remoteSend('seekBy', -REMOTE_SEEK_STEP_SECONDS); });
     el('remote-fwd').addEventListener('click', function () { remoteSend('seekBy', REMOTE_SEEK_STEP_SECONDS); });
     el('remote-mute').addEventListener('click', function () { remoteSend('toggleMute'); });
     el('remote-stop').addEventListener('click', function () { remoteSend('close'); });
 
     // シークバー：動かしている間は状態の取り直しで戻されないようにし，離したとき（change）に送る
-    el('remote-seek').addEventListener('input', function () {
+    elInput('remote-seek').addEventListener('input', function () {
         remote.dragging = 'seek';
-        var secs = remote.snapshot ? remoteSeekSeconds(el('remote-seek').value, remote.snapshot.duration) : null;
+        var secs = remote.snapshot ? remoteSeekSeconds(elInput('remote-seek').value, remote.snapshot.duration) : null;
         if (secs !== null) el('remote-pos').textContent = formatRemoteClock(secs);
     });
-    el('remote-seek').addEventListener('change', function () {
-        var secs = remote.snapshot ? remoteSeekSeconds(el('remote-seek').value, remote.snapshot.duration) : null;
+    elInput('remote-seek').addEventListener('change', function () {
+        var secs = remote.snapshot ? remoteSeekSeconds(elInput('remote-seek').value, remote.snapshot.duration) : null;
         remote.dragging = null;
         if (secs !== null) remoteSend('seekTo', secs);
     });
     // 音量：動かしている間も，間引いて送る（離したときに最終値を送る）
-    el('remote-vol').addEventListener('input', function () {
+    elInput('remote-vol').addEventListener('input', function () {
         remote.dragging = 'vol';
         var now = Date.now();
         if (now - remote.lastVolumeSent < REMOTE_VOLUME_SEND_INTERVAL_MS) return;
         remote.lastVolumeSent = now;
-        remoteSend('setVolume', Number(el('remote-vol').value) / 100);
+        remoteSend('setVolume', Number(elInput('remote-vol').value) / 100);
     });
-    el('remote-vol').addEventListener('change', function () {
+    elInput('remote-vol').addEventListener('change', function () {
         remote.dragging = null;
-        remoteSend('setVolume', Number(el('remote-vol').value) / 100);
+        remoteSend('setVolume', Number(elInput('remote-vol').value) / 100);
     });
     document.addEventListener('visibilitychange', function () {
         if (!document.hidden && el('remote-modal').classList.contains('open')) remotePoll();
@@ -897,7 +904,7 @@ function renderConnBanner() {
     if (conn.online) { banner.hidden = true; return; }
     var left = Math.max(0, Math.ceil((conn.nextAt - Date.now()) / 1000));
     el('conn-text').textContent = bannerMessage(left, conn.probing);
-    el('conn-retry').disabled = conn.probing;
+    elButton('conn-retry').disabled = conn.probing;
     banner.hidden = false;
 }
 
@@ -964,7 +971,7 @@ function recovered() {
 
 /// 復帰したときの後始末：止まっていた動画を続きから再開し，読み込みに失敗していた一覧を読み直す。
 function resumeAfterOutage() {
-    var video = document.querySelector('#main-media');
+    var video = /** @type {HTMLVideoElement} */ (document.querySelector('#main-media'));
     if (video && video.error && video.error.code === 2) reloadMediaKeepingPosition(video);
     var playerOpen = el('player-modal').classList.contains('open');
     if (conn.viewFailed && !playerOpen) {
@@ -1007,9 +1014,9 @@ function failToast(e, message) {
 }
 
 function bindConnection() {
-    el('conn-retry').addEventListener('click', function () { probeNow(); });
+    elButton('conn-retry').addEventListener('click', function () { probeNow(); });
     document.addEventListener('click', function (e) {
-        var t = e.target;
+        var t = /** @type {Element | null} */ (e.target);
         if (t && t.closest && t.closest('[data-retry]')) { conn.viewFailed = false; boot(true); }
     });
     window.addEventListener('online', function () { if (!conn.online) probeNow(); });
@@ -1025,10 +1032,10 @@ var pinSubmitted = false;
 function showLogin(wrongPin) {
     el('login-modal').classList.add('open');
     el('login-error').textContent = (wrongPin && pinSubmitted) ? 'PINが正しくありません。' : '';
-    setTimeout(function () { el('pin-input').focus(); }, 120);
+    setTimeout(function () { elInput('pin-input').focus(); }, 120);
 }
 function submitPIN() {
-    var val = el('pin-input').value.trim();
+    var val = elInput('pin-input').value.trim();
     if (!val) return;
     pinSubmitted = true;
     // サーバーが HttpOnly の Cookie を発行する。Cookie があれば <img> / <video> のリクエストにも自動で付く。
@@ -1036,7 +1043,7 @@ function submitPIN() {
     fetch('/login', { method: 'POST', headers: { 'X-Auth-PIN': val } }).then(function (res) {
         if (res.ok) {
             el('login-modal').classList.remove('open');
-            el('pin-input').value = '';
+            elInput('pin-input').value = '';
             boot(true);
         } else {
             showLogin(true);
@@ -1117,7 +1124,7 @@ function showTab(tab, push, keepAlbum) {
     for (var i = 0; i < panels.length; i++) {
         el('panel-' + panels[i]).classList.toggle('active', panels[i] === tab);
     }
-    var items = document.querySelectorAll('.nav-item');
+    var items = /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('.nav-item'));
     for (var j = 0; j < items.length; j++) {
         var isCurrent = items[j].dataset.tab === tab;
         items[j].classList.toggle('active', isCurrent);
@@ -1213,7 +1220,7 @@ function ensureHome() {
 }
 
 function applyHomeFilter() {
-    var q = el('global-search').value.trim().toLowerCase();
+    var q = elInput('global-search').value.trim().toLowerCase();
     state.homeFiltered = q
         ? state.homeAll.filter(function (v) { return v.filename.toLowerCase().indexOf(q) >= 0; })
         : state.homeAll.slice();
@@ -1246,7 +1253,7 @@ function ensureContinue() {
 }
 
 function renderContinue() {
-    var q = el('global-search').value.trim().toLowerCase();
+    var q = elInput('global-search').value.trim().toLowerCase();
     var items = [];
     for (var i = 0; i < state.allVideos.length; i++) {
         var v = state.allVideos[i];
@@ -1465,7 +1472,7 @@ function virtualAlbumCount(id) {
 function refreshVirtualCounts() {
     for (var i = 0; i < VIRTUAL_ALBUMS.length; i++) {
         var badge = el('albums-list').querySelector('.album-card[data-id="' + VIRTUAL_ALBUMS[i].id + '"] .album-count');
-        if (badge) badge.textContent = virtualAlbumCount(VIRTUAL_ALBUMS[i].id);
+        if (badge) badge.textContent = String(virtualAlbumCount(VIRTUAL_ALBUMS[i].id));
     }
 }
 
@@ -1537,14 +1544,14 @@ function renderAlbums() {
 
 // ======================= アルバムの作成 =======================
 function openCreateAlbum() {
-    el('create-name').value = '';
+    elInput('create-name').value = '';
     el('create-error').textContent = '';
     el('create-modal').classList.add('open');
-    setTimeout(function () { el('create-name').focus(); }, 100);
+    setTimeout(function () { elInput('create-name').focus(); }, 100);
 }
 
 function submitCreateAlbum() {
-    var name = el('create-name').value.trim();
+    var name = elInput('create-name').value.trim();
     if (!name) { el('create-error').textContent = '名前を入力してください。'; return; }
     // サーバーは ALL VIDEOS / ALL PHOTOS と同名を弾いて何も作らないので、手前で伝える
     if (name === 'ALL VIDEOS' || name === 'ALL PHOTOS') {
@@ -1554,18 +1561,18 @@ function submitCreateAlbum() {
     for (var i = 0; i < state.albums.length; i++) {
         if (state.albums[i].name === name) { el('create-error').textContent = '同じ名前のアルバムがあります。'; return; }
     }
-    el('create-ok').disabled = true;
+    elButton('create-ok').disabled = true;
     api('/albums/create', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: name, type: el('create-type').value })
+        body: JSON.stringify({ name: name, type: elSelect('create-type').value })
     }).then(function () {
         el('create-modal').classList.remove('open');
         toast('「' + name + '」を作成しました');
         return reloadAlbumList();
     }).catch(function (e) {
         if (!(e instanceof AuthError)) el('create-error').textContent = '作成に失敗しました。';
-    }).then(function () { el('create-ok').disabled = false; });
+    }).then(function () { elButton('create-ok').disabled = false; });
 }
 
 /// アルバム一覧を作り直す（作成・アップロード後に件数を合わせるため）
@@ -1665,8 +1672,8 @@ function deleteCurrentAlbum() {
 
 function filterAlbums() {
     if (state.currentAlbum) return;
-    var q = el('global-search').value.trim().toLowerCase();
-    var cards = el('albums-list').querySelectorAll('.album-card');
+    var q = elInput('global-search').value.trim().toLowerCase();
+    var cards = /** @type {NodeListOf<HTMLElement>} */ (el('albums-list').querySelectorAll('.album-card'));
     for (var i = 0; i < cards.length; i++) {
         cards[i].classList.toggle('hidden', !!q && cards[i].dataset.name.indexOf(q) < 0);
     }
@@ -1738,8 +1745,8 @@ var CHECK_ICON = '<div class="sel-check"><svg viewBox="0 0 24 24"><path d="M9 16
 function timeValue(iso) { var t = new Date(iso).getTime(); return isFinite(t) ? t : 0; }
 
 function renderAlbumGrid() {
-    var q = el('global-search').value.trim().toLowerCase();
-    var order = el('sort-select').value;
+    var q = elInput('global-search').value.trim().toLowerCase();
+    var order = elSelect('sort-select').value;
     var list = state.albumRaw.filter(function (v) { return !q || v.filename.toLowerCase().indexOf(q) >= 0; });
     var shot = function (v) { return timeValue(v.creationDate || v.importDate); };
     // 履歴とお気に入りは「記録した順」そのものが意味を持つので並べ替えない
@@ -1763,7 +1770,7 @@ function renderAlbumGrid() {
     }
     state.albumFiltered = list;
     el('detail-count').textContent = list.length + ' 件';
-    el('sort-select').classList.toggle('hidden', isVirtualAlbumID(state.currentAlbum ? state.currentAlbum.id : ''));
+    elSelect('sort-select').classList.toggle('hidden', isVirtualAlbumID(state.currentAlbum ? state.currentAlbum.id : ''));
 
     state.albumRendered = 0;
     el('media-grid').textContent = '';
@@ -2109,7 +2116,7 @@ function hidePlaybackError() {
     if (conversionTimer) { clearTimeout(conversionTimer); conversionTimer = null; }
     el('playback-error').classList.add('hidden');
     el('playback-error-progress').textContent = '';
-    el('convert-btn').disabled = false;
+    elButton('convert-btn').disabled = false;
     setPlaybackFailed(false);
 }
 
@@ -2137,7 +2144,7 @@ function showPlaybackError(media, video) {
 function prepareCurrentMedia() {
     var media = playlistFor(state.playerOrigin)[state.playerIndex];
     if (!media || isPhoto(media)) return;
-    var button = el('convert-btn');
+    var button = elButton('convert-btn');
     button.disabled = true;
     el('playback-error-progress').textContent = '変換を開始しています…';
 
@@ -2147,7 +2154,7 @@ function prepareCurrentMedia() {
             if (result.state === 'ready') {
                 conversionTimer = null;
                 state.quality = '1080p';
-                el('quality-select').value = '1080p';
+                elSelect('quality-select').value = '1080p';
                 hidePlaybackError();
                 changeQuality('1080p');
                 toast('変換が完了しました');
@@ -2201,7 +2208,7 @@ function openMedia(origin, index, push) {
     el('watch-title').title = media.filename;
     el('watch-sub').textContent = albumNameOf(media) + ' • ' + timeAgo(media.importDate) +
         (photo ? '' : ' • ' + formatDur(media.duration));
-    el('quality-select').classList.toggle('hidden', photo);
+    elSelect('quality-select').classList.toggle('hidden', photo);
     el('watch-shorts').classList.toggle('hidden', photo);
     el('mac-play-btn').classList.toggle('hidden', photo);
     el('manga-toggle').classList.toggle('hidden', !photo);
@@ -2253,7 +2260,7 @@ function openMedia(origin, index, push) {
         video.addEventListener('ratechange', function () {
             if (video.playbackRate <= 0) return;
             state.playback.rate = video.playbackRate;
-            el('rate-select').value = String(video.playbackRate);
+            elSelect('rate-select').value = String(video.playbackRate);
             savePlayback();
         });
         video.addEventListener('ended', function () { handleEnded(media, video); });
@@ -2320,8 +2327,8 @@ function loadChaptersInOrder(strip, token) {
         img.removeAttribute('data-src');
         var advanced = false;
         var advance = function () { if (!advanced) { advanced = true; startNext(); } };
-        img.onload = function () { thumbLoaded(img); advance(); };
-        img.onerror = function () { thumbFailed(img); advance(); };
+        img.onload = function () { window.thumbLoaded(img); advance(); };
+        img.onerror = function () { window.thumbFailed(img); advance(); };
         img.src = url;
     }
     startNext();
@@ -2342,7 +2349,7 @@ function updateActiveChapter(currentTime) {
 }
 
 function seekTo(seconds) {
-    var video = document.querySelector('#main-media');
+    var video = /** @type {HTMLVideoElement} */ (document.querySelector('#main-media'));
     if (!video || video.tagName !== 'VIDEO') return;
     video.currentTime = seconds;
     updateActiveChapter(seconds);
@@ -2464,7 +2471,7 @@ function updatePlaybackButtons() {
     var rp = el('repeat-btn');
     rp.textContent = REPEAT_LABEL[state.playback.repeat] || REPEAT_LABEL.off;
     rp.classList.toggle('on', state.playback.repeat !== 'off');
-    el('rate-select').value = String(state.playback.rate);
+    elSelect('rate-select').value = String(state.playback.rate);
 }
 
 function applyPlaybackToVideo(video) {
@@ -2548,7 +2555,7 @@ function downloadCurrentMedia() {
 
 function minimizePlayer() {
     var modal = el('player-modal');
-    var media = modal.querySelector('#main-media');
+    var media = /** @type {HTMLVideoElement} */ (modal.querySelector('#main-media'));
     if (!media || media.tagName !== 'VIDEO') return;
     state.isPlayerMini = true;
     modal.classList.add('mini');
@@ -2567,7 +2574,7 @@ function expandPlayer() {
 
 function closePlayer(useHistory) {
     var stage = el('stage');
-    var media = stage.querySelector('#main-media');
+    var media = /** @type {HTMLVideoElement} */ (stage.querySelector('#main-media'));
     hidePlaybackError();
     if (media) disposeMediaElement(media);
     // 閉じたあともサムネ読み込みが走り続けないよう、合図の番号を進めて打ち切る
@@ -2620,7 +2627,7 @@ function updateMangaButton() {
 function changeQuality(q) {
     state.quality = q;
     var media = playlistFor(state.playerOrigin)[state.playerIndex];
-    var video = document.querySelector('#main-media');
+    var video = /** @type {HTMLVideoElement} */ (document.querySelector('#main-media'));
     if (!media || isPhoto(media) || !video) return;
     hidePlaybackError();
     var t = video.currentTime, wasPlaying = !video.paused;
@@ -2657,7 +2664,7 @@ function formatDateTime(iso) {
 function showInfo() {
     var media = playlistFor(state.playerOrigin)[state.playerIndex];
     if (!media) return;
-    var node = document.querySelector('#main-media');
+    var node = /** @type {HTMLVideoElement & HTMLImageElement} */ (document.querySelector('#main-media'));
     var dims = '—';
     if (node) {
         if (node.videoWidth) dims = node.videoWidth + ' × ' + node.videoHeight;
@@ -2863,7 +2870,7 @@ function playShortAt(i) {
     if (!pool.length) return;
     state.shortsIndex = ((i % pool.length) + pool.length) % pool.length;
     var v = pool[state.shortsIndex];
-    var video = el('shorts-video');
+    var video = /** @type {HTMLVideoElement} */ (el('shorts-video'));
 
     state.shortsClipStart = (v.duration > SHORTS_CLIP) ? Math.random() * (v.duration - SHORTS_CLIP) : 0;
     state.shortsReady = false;
@@ -2883,7 +2890,7 @@ function playShortAt(i) {
 }
 
 function tryPlayShorts() {
-    var video = el('shorts-video');
+    var video = /** @type {HTMLVideoElement} */ (el('shorts-video'));
     var p = video.play();
     if (p && p.catch) {
         p.catch(function () {
@@ -2921,7 +2928,7 @@ function preloadNextShort() {
 
 /// いま再生しているクリップの長さ（秒）。まだ読めていなければ 0。
 function shortsClipLength() {
-    var video = el('shorts-video');
+    var video = /** @type {HTMLVideoElement} */ (el('shorts-video'));
     if (!video.duration || !isFinite(video.duration)) return 0;
     return Math.max(0.1, Math.min(SHORTS_CLIP, video.duration - state.shortsClipStart));
 }
@@ -2943,7 +2950,7 @@ function scrubShortsTo(pct, precise) {
     if (!precise && now - lastScrubSeek < 120) return;
     lastScrubSeek = now;
 
-    var video = el('shorts-video');
+    var video = /** @type {HTMLVideoElement} */ (el('shorts-video'));
     // 末尾ちょうどに合わせると自動送りが即発火してしまうので少し手前で止める
     var target = state.shortsClipStart + clipLen * Math.min(pct, 0.995);
     if (!precise && typeof video.fastSeek === 'function') {
@@ -2956,7 +2963,7 @@ function nextShort() { playShortAt(state.shortsIndex + 1); }
 function prevShort() { playShortAt(state.shortsIndex - 1); }
 
 function toggleShortsPlay() {
-    var video = el('shorts-video');
+    var video = /** @type {HTMLVideoElement} */ (el('shorts-video'));
     var zoom = el('shorts-zoom');
     if (zoom && !zoom.classList.contains('hidden')) { zoom.classList.add('hidden'); return; }
     if (video.paused) { tryPlayShorts(); }
@@ -2964,7 +2971,7 @@ function toggleShortsPlay() {
 }
 
 function pauseShorts() {
-    var video = el('shorts-video');
+    var video = /** @type {HTMLVideoElement} */ (el('shorts-video'));
     if (video && !video.paused) video.pause();
 }
 function resumeShorts() {
@@ -2978,7 +2985,7 @@ function resumeShorts() {
 var PHONE_ASPECT = 9 / 16;
 
 function applyShortsZoom() {
-    var video = el('shorts-video');
+    var video = /** @type {HTMLVideoElement} */ (el('shorts-video'));
     var frame = el('shorts-frame');
     var val = state.shortsZoom / 100;
     var videoAspect = (video.videoWidth && video.videoHeight) ? (video.videoWidth / video.videoHeight) : 0;
@@ -3054,7 +3061,7 @@ function renderShortsRail() {
 }
 
 function onRailAction(action) {
-    var video = el('shorts-video');
+    var video = /** @type {HTMLVideoElement} */ (el('shorts-video'));
     if (action === 'mute') {
         state.shortsMuted = !state.shortsMuted;
         localStorage.setItem('shortsMuted', String(state.shortsMuted));
@@ -3090,7 +3097,7 @@ function onRailAction(action) {
 
 // ======================= イベント配線 =======================
 function bindShortsMedia() {
-    var video = el('shorts-video');
+    var video = /** @type {HTMLVideoElement} */ (el('shorts-video'));
 
     video.addEventListener('loadedmetadata', function () {
         if (state.shortsClipStart > 0) {
@@ -3193,7 +3200,7 @@ function bindShortsMedia() {
     el('shorts-frame').appendChild(zoomBox);
     zoomBox.addEventListener('click', function (e) { e.stopPropagation(); });
     el('shorts-zoom-range').addEventListener('input', function () {
-        state.shortsZoom = parseInt(this.value, 10);
+        state.shortsZoom = parseInt(/** @type {HTMLInputElement} */ (this).value, 10);
         localStorage.setItem('shortsZoom', String(state.shortsZoom));
         applyShortsZoom();
         updateZoomHint();
@@ -3224,7 +3231,7 @@ function bindGlobal() {
     window.addEventListener('pagehide', function () { flushSyncBeacon(); });
 
     // ナビ
-    var items = document.querySelectorAll('.nav-item');
+    var items = /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('.nav-item'));
     for (var i = 0; i < items.length; i++) {
         (function (btn) {
             btn.addEventListener('click', function () {
@@ -3239,11 +3246,11 @@ function bindGlobal() {
     el('search-toggle').addEventListener('click', function () {
         var w = el('search-wrap');
         w.classList.toggle('open');
-        if (w.classList.contains('open')) el('global-search').focus();
+        if (w.classList.contains('open')) elInput('global-search').focus();
     });
 
     var searchTimer = null;
-    el('global-search').addEventListener('input', function () {
+    elInput('global-search').addEventListener('input', function () {
         clearTimeout(searchTimer);
         searchTimer = setTimeout(function () {
             if (state.tab === 'home') applyHomeFilter();
@@ -3279,7 +3286,7 @@ function bindGlobal() {
     });
 
     el('detail-back').addEventListener('click', function () { history.back(); });
-    el('sort-select').addEventListener('change', renderAlbumGrid);
+    elSelect('sort-select').addEventListener('change', renderAlbumGrid);
     el('rename-album-btn').addEventListener('click', renameCurrentAlbum);
     el('delete-album-btn').addEventListener('click', deleteCurrentAlbum);
     el('empty-trash-btn').addEventListener('click', emptyTrash);
@@ -3293,7 +3300,7 @@ function bindGlobal() {
 
     // 一覧のクリックはまとめて拾う（大量のカードにハンドラを付けない）
     document.addEventListener('click', function (e) {
-        var target = e.target.closest ? e.target.closest('[data-action], [data-rail]') : null;
+        var target = /** @type {Element} */ (e.target).closest ? /** @type {HTMLElement | null} */ (/** @type {Element} */ (e.target).closest('[data-action], [data-rail]')) : null;
         if (!target) return;
         if (target.dataset.rail) { onRailAction(target.dataset.rail); return; }
         var action = target.dataset.action;
@@ -3315,12 +3322,12 @@ function bindGlobal() {
     // Mac のホバープレビュー
     if (canHover) {
         el('home-feed').addEventListener('mouseover', function (e) {
-            var thumb = e.target.closest ? e.target.closest('.feed-thumb') : null;
+            var thumb = /** @type {Element} */ (e.target).closest ? /** @type {Element} */ (e.target).closest('.feed-thumb') : null;
             if (thumb && !thumb.querySelector('video')) attachPreview(thumb);
         });
         el('home-feed').addEventListener('mouseout', function (e) {
-            var thumb = e.target.closest ? e.target.closest('.feed-thumb') : null;
-            if (thumb && (!e.relatedTarget || !thumb.contains(e.relatedTarget))) clearPreview();
+            var thumb = /** @type {Element} */ (e.target).closest ? /** @type {Element} */ (e.target).closest('.feed-thumb') : null;
+            if (thumb && (!e.relatedTarget || !thumb.contains(/** @type {Node} */ (e.relatedTarget)))) clearPreview();
         });
     }
 
@@ -3328,10 +3335,10 @@ function bindGlobal() {
     el('stage-close').addEventListener('click', function () { closePlayer(state.isPlayerMini ? false : undefined); });
     el('stage-mini').addEventListener('click', minimizePlayer);
     el('stage-expand').addEventListener('click', expandPlayer);
-    el('convert-btn').addEventListener('click', prepareCurrentMedia);
+    elButton('convert-btn').addEventListener('click', prepareCurrentMedia);
     el('arrow-prev').addEventListener('click', function () { navMedia(-1); });
     el('arrow-next').addEventListener('click', function () { navMedia(1); });
-    el('quality-select').addEventListener('change', function () { changeQuality(this.value); });
+    elSelect('quality-select').addEventListener('change', function () { changeQuality(this.value); });
     el('trash-btn').addEventListener('click', function () { removeCurrent('standard'); });
     el('restore-btn').addEventListener('click', restoreCurrentFromTrash);
     el('purge-btn').addEventListener('click', function () { removeCurrent('complete'); });
@@ -3372,14 +3379,14 @@ function bindGlobal() {
         savePlayback(); updatePlaybackButtons();
         toast(state.playback.shuffle ? 'シャッフル: オン' : 'シャッフル: オフ');
     });
-    el('rate-select').addEventListener('change', function () {
+    elSelect('rate-select').addEventListener('change', function () {
         state.playback.rate = parseFloat(this.value) || 1;
         savePlayback();
-        var v = document.querySelector('#main-media');
+        var v = /** @type {HTMLVideoElement} */ (document.querySelector('#main-media'));
         if (v && v.tagName === 'VIDEO') v.playbackRate = state.playback.rate;
     });
     el('pip-btn').addEventListener('click', function () {
-        var v = document.querySelector('#main-media');
+        var v = /** @type {HTMLVideoElement} */ (document.querySelector('#main-media'));
         if (!v || v.tagName !== 'VIDEO') return;
         if (document.pictureInPictureElement) { document.exitPictureInPicture().catch(function () {}); return; }
         if (!v.requestPictureInPicture) { toast('この環境では使えません'); return; }
@@ -3405,8 +3412,8 @@ function bindGlobal() {
     // --- アップロード ---
     el('upload-btn').addEventListener('click', function () { el('file-input').click(); });
     el('file-input').addEventListener('change', function () {
-        startUpload(this.files);
-        this.value = '';   // 同じファイルを続けて選べるように空にしておく
+        startUpload(/** @type {HTMLInputElement} */ (this).files);
+        /** @type {HTMLInputElement} */ (this).value = '';   // 同じファイルを続けて選べるように空にしておく
     });
     el('upload-cancel').addEventListener('click', function () {
         uploadAborted = true;
@@ -3438,7 +3445,7 @@ function bindGlobal() {
 
     // --- アルバムの選択シート / 作成 ---
     el('picker-list').addEventListener('click', function (e) {
-        var btn = e.target.closest ? e.target.closest('[data-pick]') : null;
+        var btn = /** @type {Element} */ (e.target).closest ? /** @type {HTMLElement | null} */ (/** @type {Element} */ (e.target).closest('[data-pick]')) : null;
         if (!btn || !pickerChoice) return;
         for (var i = 0; i < state.albums.length; i++) {
             if (state.albums[i].id === btn.dataset.pick) { pickerChoice(state.albums[i]); return; }
@@ -3446,10 +3453,10 @@ function bindGlobal() {
     });
     el('picker-close').addEventListener('click', closeAlbumPicker);
     el('picker-modal').addEventListener('click', function (e) { if (e.target === this) closeAlbumPicker(); });
-    el('create-ok').addEventListener('click', submitCreateAlbum);
+    elButton('create-ok').addEventListener('click', submitCreateAlbum);
     el('create-cancel').addEventListener('click', function () { el('create-modal').classList.remove('open'); });
     el('create-modal').addEventListener('click', function (e) { if (e.target === this) this.classList.remove('open'); });
-    el('create-name').addEventListener('keydown', function (e) { if (e.key === 'Enter') submitCreateAlbum(); });
+    elInput('create-name').addEventListener('keydown', function (e) { if (e.key === 'Enter') submitCreateAlbum(); });
     el('bulk-trash').addEventListener('click', function () { bulkRemove('standard'); });
     el('bulk-purge').addEventListener('click', function () { bulkRemove('complete'); });
     el('bulk-system-trash').addEventListener('click', function () { bulkRemove('systemTrash'); });
@@ -3470,7 +3477,7 @@ function bindGlobal() {
 
     // ログイン
     el('login-btn').addEventListener('click', submitPIN);
-    el('pin-input').addEventListener('keydown', function (e) { if (e.key === 'Enter') submitPIN(); });
+    elInput('pin-input').addEventListener('keydown', function (e) { if (e.key === 'Enter') submitPIN(); });
 
     feedObserver.observe(el('home-sentinel'));
 }
@@ -3479,7 +3486,7 @@ function bindKeyboard() {
     // カードは div なので、Enter / Space で押せるようにする（Tab で辿れる）
     document.addEventListener('keydown', function (e) {
         if (e.key !== 'Enter' && e.key !== ' ') return;
-        var node = document.activeElement;
+        var node = /** @type {HTMLElement | null} */ (document.activeElement);
         if (!node || !node.dataset || !node.dataset.action) return;
         e.preventDefault();
         node.click();
@@ -3488,13 +3495,13 @@ function bindKeyboard() {
     document.addEventListener('keydown', function (e) {
         var tag = document.activeElement ? document.activeElement.tagName : '';
         if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
-            if (e.key === 'Escape') document.activeElement.blur();
+            if (e.key === 'Escape') /** @type {HTMLElement} */ (document.activeElement).blur();
             return;
         }
 
         var playerOpen = el('player-modal').classList.contains('open');
         if (playerOpen) {
-            var media = document.querySelector('#main-media');
+            var media = /** @type {HTMLVideoElement} */ (document.querySelector('#main-media'));
             var isVideo = media && media.tagName === 'VIDEO';
             if (e.key === 'Escape') { e.preventDefault(); closePlayer(state.isPlayerMini ? false : undefined); return; }
             if (!isVideo) {
@@ -3537,7 +3544,7 @@ function bindKeyboard() {
                 e.preventDefault();
                 var clipLen = shortsClipLength();
                 if (!clipLen) return;
-                var video = el('shorts-video');
+                var video = /** @type {HTMLVideoElement} */ (el('shorts-video'));
                 var elapsed = video.currentTime - state.shortsClipStart;
                 var step = e.key === 'ArrowRight' ? 5 : -5;
                 scrubShortsTo((elapsed + step) / clipLen, true);
@@ -3550,7 +3557,7 @@ function bindKeyboard() {
         if (e.key === '2') showTab('shorts');
         if (e.key === '3') showTab('continue');
         if (e.key === '4') showTab('albums');
-        if (e.key === '/') { e.preventDefault(); el('search-wrap').classList.add('open'); el('global-search').focus(); }
+        if (e.key === '/') { e.preventDefault(); el('search-wrap').classList.add('open'); elInput('global-search').focus(); }
     });
 }
 

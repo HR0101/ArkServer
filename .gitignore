@@ -26,4 +26,5 @@ ArkServer/Assets.xcassets/*
 !Tools/WebClientCheck/package.json
 !Tools/WebClientCheck/package-lock.json
 !Tools/WebClientCheck/tsconfig.json
+!Tools/WebClientCheck/tsconfig.client.json
 Tools/WebClientCheck/node_modules/
