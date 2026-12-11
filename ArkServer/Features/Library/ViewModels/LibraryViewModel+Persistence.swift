@@ -22,15 +22,16 @@ extension LibraryViewModel {
         let generation = saveGeneration
         let container = DataContainer(videos: videos, albums: albums, duplicateCheckStates: duplicateCheckStates, schemaVersion: Self.librarySchemaVersion)
         let url = dataFileURL
+        let written = writtenGeneration
 
         pendingSaveTask?.cancel()
         pendingSaveTask = Task.detached(priority: .utility) { [weak self] in
             try? await Task.sleep(nanoseconds: 250_000_000)
             guard !Task.isCancelled else { return }
             LibraryViewModel.saveQueue.async {
-                // より新しい世代が既に書かれていたら、この古いスナップショットは破棄する
-                guard generation > LibraryViewModel.lastWrittenSaveGeneration else { return }
-                LibraryViewModel.lastWrittenSaveGeneration = generation
+                // このライブラリで、より新しい世代が既に書かれていたら、この古いスナップショットは破棄する
+                guard generation > written.value else { return }
+                written.value = generation
                 let failure = LibraryViewModel.writeContainer(container, to: url)
                 Task { @MainActor in self?.recordSaveResult(failure) }
             }
@@ -72,11 +73,12 @@ extension LibraryViewModel {
         let generation = saveGeneration
         let container = DataContainer(videos: videos, albums: albums, duplicateCheckStates: duplicateCheckStates, schemaVersion: Self.librarySchemaVersion)
         let url = dataFileURL
+        let written = writtenGeneration
         // 同期実行: キューに残っている古い書き込みを先に流し切ったうえで、
         // 最新世代として書き込み、以降に紛れ込む古い世代の上書きを世代番号で防ぐ。
         LibraryViewModel.saveQueue.sync {
-            guard generation > LibraryViewModel.lastWrittenSaveGeneration else { return }
-            LibraryViewModel.lastWrittenSaveGeneration = generation
+            guard generation > written.value else { return }
+            written.value = generation
             _ = LibraryViewModel.writeContainer(container, to: url)
         }
     }
@@ -393,13 +395,11 @@ extension LibraryViewModel {
         let targetGeneration = saveGeneration
         let dataURL = dataFileURL
         let rootURL = appRootURL
+        let written = writtenGeneration
 
         let outcome: LibraryRestoreOutcome = try await Task.detached(priority: .userInitiated) {
             try LibraryViewModel.saveQueue.sync {
-                LibraryViewModel.lastWrittenSaveGeneration = max(
-                    LibraryViewModel.lastWrittenSaveGeneration,
-                    targetGeneration
-                )
+                written.value = max(written.value, targetGeneration)
                 return try LibraryBackupRestoreService.restore(
                     from: candidateURL,
                     dataFileURL: dataURL,

@@ -904,6 +904,8 @@ struct VideoPlayerView: View {
                 viewModel.playbackSliderEditingChanged(isEditing: isEditing)
             }
             .tint(.white.opacity(0.92))
+            .accessibilityLabel("再生位置")
+            .accessibilityValue("\(formatTime(viewModel.currentTime))、全体 \(formatTime(viewModel.duration))")
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { seekBarWidth = $0 }
             .onContinuousHover(coordinateSpace: .local) { phase in
                 handleSeekBarHover(phase)
