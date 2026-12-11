@@ -167,7 +167,10 @@ var isDesktop = function () { return window.innerWidth >= 901; };
 /**
  * @param {string} id
  */
-function el(id) { return document.getElementById(id); }
+/// id の要素は index.html に必ずある(ArkServerTests の WebClientElementIDTests が，el の引数に書いた id が
+/// index.html にあることを確かめる)。そのため null ではなく HTMLElement として扱う。
+/** @param {string} id @returns {HTMLElement} */
+function el(id) { return /** @type {HTMLElement} */ (document.getElementById(id)); }
 // 型を絞って DOM を取り出す(動作は el と同じ。checkJs の型検査のための別名: #56 の段階 3)。
 /** @param {string} id @returns {HTMLInputElement} */
 function elInput(id) { return /** @type {HTMLInputElement} */ (document.getElementById(id)); }
