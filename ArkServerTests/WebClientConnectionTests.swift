@@ -118,7 +118,8 @@ struct WebClientConnectionTests {
     let js = try Self.loadClientScript()
     let begin = try #require(js.range(of: "function bindConnection()"))
     let tail = String(js[begin.lowerBound...])
-    #expect(tail.contains("el('conn-retry').addEventListener('click'"))
+    // 型検査のため，ボタンは elButton で取り出している(#56 の段階 3)。動作は el と同じ。
+    #expect(tail.contains("elButton('conn-retry').addEventListener('click'"))
     let page = try WebClientResources.loadPage()
     let banner = try #require(page.range(of: "<div id=\"conn-banner\""))
     let line = String(page[banner.lowerBound...].prefix(while: { $0 != "\n" }))
