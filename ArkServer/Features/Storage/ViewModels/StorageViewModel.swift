@@ -1,18 +1,20 @@
-import Combine
 import Foundation
+import Observation
 
 /// ストレージ管理画面の状態と操作を提供するViewModelです．
 @MainActor
-final class StorageViewModel: ObservableObject {
-  @Published private(set) var usage: StorageUsage = .zero
-  @Published private(set) var isOptimizing = false
-  @Published private(set) var optimizationMessage = ""
-  @Published var isShowingResultAlert = false
-  @Published private(set) var resultMessage = ""
+@Observable
+final class StorageViewModel {
+  private(set) var usage: StorageUsage = .zero
+  private(set) var isOptimizing = false
+  private(set) var optimizationMessage = ""
+  var isShowingResultAlert = false
+  private(set) var resultMessage = ""
 
-  private let libraryViewModel: LibraryViewModel
-  private var refreshTask: Task<Void, Never>?
-  private var optimizationTask: Task<Void, Never>?
+  // 画面の表示には関係しないので，観測の対象から外す（外さないと，Task の付け替えのたびに再描画の判定が走る）．
+  @ObservationIgnored private let libraryViewModel: LibraryViewModel
+  @ObservationIgnored private var refreshTask: Task<Void, Never>?
+  @ObservationIgnored private var optimizationTask: Task<Void, Never>?
 
   init(libraryViewModel: LibraryViewModel) {
     self.libraryViewModel = libraryViewModel

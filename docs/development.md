@@ -184,7 +184,7 @@ macOS アプリは機能単位の MVVM 構成に加え，ドメイン固有の�
 | フォルダ | 役割 |
 |---|---|
 | `Models/` | 永続化データ，値オブジェクト，画面状態の型 |
-| `ViewModels/` | 画面状態とユーザー操作を扱う `ObservableObject` |
+| `ViewModels/` | 画面状態とユーザー操作を扱う `ObservableObject`（一部は `@Observable` に移行中．#109） |
 | `Views/` | SwiftUI による表示と入力イベントの受け渡し |
 | `Services/` | HTTP，ファイル I/O，メディア変換などの副作用 |
 | `Components/` | Feature 内だけで共有する小さな View や再生部品 |
