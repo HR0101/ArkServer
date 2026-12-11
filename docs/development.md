@@ -209,6 +209,7 @@ defaults delete hr.AllServerForMac libraryStore
 
 起動引数 `-libraryStore sqlite` でも切り替えられます．書き間違い（`sqlit` など）や未設定は，`library.json` のままです．
 
-- **今の `library.json` は，SQLite 版へ自動では移りません**（段階 3）．`library.json` があって `library.sqlite` が無いときは，読み込みが失敗になり，何も書き込みません（`library.json` は変更しません）．
+- **初めて SQLite 版にすると，`library.json` を `library.sqlite` へ複製します**．一時ファイルに書き，件数・ID・並びの一致を確かめてから本来の名前にします．`library.json` は消さず，書き換えません．壊れている `library.json` は，空の SQLite に置き換えず，読み込みを失敗にします．
+- **移行後の変更は SQLite にだけ保存され，`library.json` は移行時点のまま古くなります．** json に戻すと，その古い内容で開きます．
 - バックアップの世代管理（`library.backup*.json`）は，SQLite 版にはまだありません．
 - 手元の本物のライブラリで試す前に，使い捨ての置き場（環境変数 `ARKSERVER_DATA_PARENT`）で試してください．
