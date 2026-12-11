@@ -21,3 +21,10 @@ ArkServer/Assets.xcassets/*
 
 !ArkServer/Info.plist
 !ArkServer/ArkServer.entitlements
+
+# Web クライアントの型チェック用ツール(#56 の段階 2)。*.json を除外しているので，必要な設定だけ戻す。
+!Tools/WebClientCheck/package.json
+!Tools/WebClientCheck/package-lock.json
+!Tools/WebClientCheck/tsconfig.json
+!Tools/WebClientCheck/tsconfig.client.json
+Tools/WebClientCheck/node_modules/

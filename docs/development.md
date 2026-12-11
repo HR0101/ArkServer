@@ -49,6 +49,26 @@ swift test --package-path Packages/MediaServerKit
 swift test --package-path Packages/VoiceSeparationKit
 ```
 
+### Web クライアントの型チェック（#56 の段階 2）
+
+Web クライアントの型定義と境界バリデータ（`Tools/WebClientCheck/`）は，TypeScript の `strict` で型チェックします．
+TypeScript のバージョンは `package.json` で固定し，`package-lock.json` を追加してあります．CI でも同じコマンドを実行し，失敗すれば CI も失敗します．
+Node.js は開発と CI だけで使い，配布するアプリには含まれません（利用者の Mac に Node.js は要りません）．
+
+```bash
+cd Tools/WebClientCheck
+npm ci --ignore-scripts   # ロックファイルの版をそのまま入れる。スクリプトは実行しない
+npm run typecheck
+```
+
+今の対象は次の 2 つです．
+
+- `src/api_contracts.ts` と `types.d.ts`: TypeScript の `strict`（`tsconfig.json`）．
+- `client.js` 本体（約 3,600 行）: JavaScript のまま `checkJs`（`tsconfig.client.json`）．**`strict` ではありません**．型は JSDoc のコメントと，`el` の別名（`elInput` / `elSelect` / `elButton`）で付けています．どちらも実行時の動作は同じです．
+
+`client.js` を `strict` で検査すると，まだ 672 件のエラーが出ます（`null` の可能性の指摘が約 300 件，引数の型が無い `any` の指摘が約 220 件）．
+これを `any` や `@ts-ignore` で隠さずに減らし，`strict` に上げて `.ts` へ移す作業は，次の段階です．
+
 ## データの保存場所
 
 | 種類 | パス |

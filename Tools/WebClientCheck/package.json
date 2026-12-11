@@ -1,0 +1,11 @@
+{
+  "name": "arkserver-web-client-check",
+  "private": true,
+  "description": "Web クライアントの型定義と境界バリデータの型チェック専用（配布物には含まれない）",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.client.json"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}
