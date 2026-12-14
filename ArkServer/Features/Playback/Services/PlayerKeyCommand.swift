@@ -21,13 +21,16 @@ enum PlayerKeyCommand: Equatable {
   case toggleMute
   /// 音声ミキサー（同時再生だけ）の表示を切り替える．
   case toggleAudioConsole
+  /// そのプレイヤーだけのショートカット（差分切り替えの「次の差分」など）．実行はプレイヤーが決める．
+  case custom(MediaShortcutAction)
 }
 
 enum PlayerKeyCommandMapper {
   /// プレイヤーが受け付けるショートカットの動作と，その命令．
   /// プレイヤーごとに受け付ける動作が違う（±15 秒はスライドショーだけ，消音は同時再生だけ，など）ので，
   /// 判定する動作は呼び出し側が順番どおりに渡す．
-  static func command(for action: MediaShortcutAction) -> PlayerKeyCommand? {
+  /// 共通の意味が無い動作は `.custom` にして，プレイヤーに任せる．
+  static func command(for action: MediaShortcutAction) -> PlayerKeyCommand {
     switch action {
     case .videoPlayPause: return .playPause
     case .videoRandomSeek: return .randomSeek
@@ -38,7 +41,7 @@ enum PlayerKeyCommandMapper {
     case .videoSeekForward5: return .seek(by: 5)
     case .videoSeekForward10: return .seek(by: 10)
     case .videoSeekForward15: return .seek(by: 15)
-    default: return nil
+    default: return .custom(action)
     }
   }
 
@@ -46,6 +49,8 @@ enum PlayerKeyCommandMapper {
   ///
   /// 判定の順番は，各プレイヤーが書いていた順のまま:
   /// 「閉じる」のショートカット → 数字キー → Esc / `?` / Option+Space → `actions` の順．
+  /// （差分切り替えは Esc などを数字より先に見ていたが，当たるキーが重ならないので，結果は同じ．）
+  /// どれにも当たらなければ nil．プレイヤー独自の固定キー（差分の直接選択など）は，nil のあとにプレイヤーが見る．
   /// - Parameters:
   ///   - actions: このプレイヤーが受け付けるショートカットの動作（判定する順）．
   ///   - matches: その動作のショートカットに，このキーが当たるか（`MediaShortcutSettings.matches`）．
@@ -59,7 +64,8 @@ enum PlayerKeyCommandMapper {
   ) -> PlayerKeyCommand? {
     if matches(.videoClose) { return .close }
 
-    if let digit = key.character.wholeNumberValue {
+    // 0〜9 だけ（`wholeNumberValue` は「Ⅻ」などで 10 以上も返すため）．
+    if let digit = key.character.wholeNumberValue, (0...9).contains(digit) {
       return .jump(toFraction: Double(digit) / 10.0)
     }
     switch key {
@@ -76,7 +82,7 @@ enum PlayerKeyCommandMapper {
     }
 
     for action in actions where matches(action) {
-      if let command = command(for: action) { return command }
+      return command(for: action)
     }
     return nil
   }

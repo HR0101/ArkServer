@@ -102,6 +102,37 @@ struct PlayerKeyCommandTests {
     #expect(multiCommand("3") == .jump(toFraction: 0.3))
   }
 
+  // MARK: - 差分切り替え（独自の動作）
+
+  /// 差分切り替えと同じ受け付け方．設定で変えられる差分の操作を，再生／一時停止より先に見る．
+  private let variantActions: [MediaShortcutAction] = [
+    .variantNext, .variantPrevious, .variantRandom, .variantToggleAuto, .variantToggleDeleteMode, .variantMarkForDeletion,
+    .videoPlayPause, .videoSeekBack10, .videoSeekBack5, .videoSeekForward5, .videoSeekForward10,
+  ]
+
+  @Test("共通の意味が無い動作は .custom になり，渡した順で判定する")
+  func playerSpecificActionsBecomeCustom() {
+    #expect(command("n", actions: variantActions, hits: [.variantNext]) == .custom(.variantNext))
+    #expect(command("x", actions: variantActions, hits: [.variantMarkForDeletion]) == .custom(.variantMarkForDeletion))
+    #expect(
+      command(.space, actions: variantActions, hits: [.variantToggleAuto, .videoPlayPause]) == .custom(.variantToggleAuto),
+      "差分の操作は，再生／一時停止より先"
+    )
+    #expect(command("r", actions: variantActions, hits: [.videoRandomSeek]) == nil, "差分切り替えはランダムな位置を受け付けない")
+  }
+
+  @Test("ショートカットに当たらないキーは nil（差分の直接選択などはプレイヤーが見る）")
+  func unmatchedLettersAreLeftToThePlayer() {
+    #expect(command("q", actions: variantActions) == nil)
+    #expect(command("p", actions: variantActions) == nil)
+  }
+
+  @Test("数字キーは 0〜9 だけ．10 以上の数を持つ文字は位置の移動にしない")
+  func onlySingleDigitsJump() {
+    #expect(command("Ⅻ") == nil, "「Ⅻ」の wholeNumberValue は 12")
+    #expect(command("9") == .jump(toFraction: 0.9))
+  }
+
   @Test("どれにも当たらなければ nil（画面は .ignored を返す）")
   func unknownKeyIsIgnored() {
     #expect(command("q") == nil)

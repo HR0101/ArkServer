@@ -334,8 +334,8 @@ struct SplitVideoPlayerView: View {
             viewModel.seekAllToRandomTime()
         case .seek(let seconds):
             viewModel.seekAll(by: seconds)
-        case .toggleMute, .toggleAudioConsole:
-            // 分割再生は消音と音声ミキサーのキーを受け付けない（keyActions に無く，ミキサーのキーも渡していない）。
+        case .toggleMute, .toggleAudioConsole, .custom:
+            // 分割再生は消音・音声ミキサー・独自の動作を受け付けない（keyActions に無く，ミキサーのキーも渡していない）。
             return .ignored
         }
         return .handled
