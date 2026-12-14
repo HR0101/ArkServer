@@ -16,44 +16,87 @@ enum PlaybackActivityMonitor {
     statuses.contains { $0 != .paused }
   }
 
-  /// プレイヤーの再生状態（再生中か）の移り変わり．最初に今の状態を 1 回流し，その後は変わったときだけ流す．
+  /// 一時停止として知らせるまでに待つ時間の既定値．
+  ///
+  /// 同時再生（`SynchronizedPlayerGroup.startInSync`）は，シークや，ずれの補正・復帰のときに，全プレイヤーを
+  /// いったん止めてから揃えて走らせる．補正は操作なしでも起きるので，その一瞬で抑止を解くと，
+  /// 無操作の時間がスリープの設定を超えていた場合に，見ている最中に画面が消えうる．
+  /// そのため，再生中はすぐ知らせ，一時停止はしばらく続いてから知らせる（実際に止めたときの遅れは，この秒数だけ）．
+  static let defaultInactiveGrace: Duration = .seconds(10)
+
+  /// プレイヤーの再生状態（再生中か）の移り変わり．
+  /// 最初は「再生中」を流す（モードを開いたときのコーディネーターの想定と同じ．開いた直後は，読み込みや
+  /// 揃えて走らせる準備で止まっていることが多いため）．その後は変わったときだけ流し，
+  /// 再生中になったらすぐ，一時停止は `inactiveGrace` のあいだ続いたときだけ流す．
   /// 受け取りを止める（`for await` を抜ける，Task が取り消される）と，見張りもやめる．
   @MainActor
-  static func activity(of players: [AVPlayer]) -> AsyncStream<Bool> {
+  static func activity(
+    of players: [AVPlayer],
+    inactiveGrace: Duration = defaultInactiveGrace
+  ) -> AsyncStream<Bool> {
     AsyncStream { continuation in
-      let state = State(players: players)
-      continuation.yield(state.isActive)
+      let state = State(players: players, inactiveGrace: inactiveGrace) { continuation.yield($0) }
+      continuation.yield(state.reported)
+      // 最初から止まっていれば，猶予のあとで一時停止を知らせる。
+      state.refresh()
 
       let observations = players.map { player in
         player.observe(\.timeControlStatus, options: [.new]) { _, _ in
           // KVO はどのスレッドからでも届きうるので，判定はメインで行う。
-          Task { @MainActor in
-            if let changed = state.refresh() { continuation.yield(changed) }
-          }
+          Task { @MainActor in state.refresh() }
         }
       }
       continuation.onTermination = { _ in
         observations.forEach { $0.invalidate() }
+        Task { @MainActor in state.cancel() }
       }
     }
   }
 
-  /// 直前に知らせた状態を持ち，変わったときだけ新しい状態を返す．
+  /// 直前に知らせた状態を持ち，変わったときだけ知らせる．一時停止は，猶予のあいだ続いたときだけ知らせる．
   @MainActor
   private final class State {
     private let players: [AVPlayer]
-    private(set) var isActive: Bool
+    private let inactiveGrace: Duration
+    private let report: (Bool) -> Void
+    private(set) var reported: Bool
+    private var pendingInactive: Task<Void, Never>?
 
-    init(players: [AVPlayer]) {
+    init(players: [AVPlayer], inactiveGrace: Duration, report: @escaping (Bool) -> Void) {
       self.players = players
-      self.isActive = PlaybackActivityMonitor.isActive(players.map(\.timeControlStatus))
+      self.inactiveGrace = inactiveGrace
+      self.report = report
+      self.reported = true
     }
 
-    func refresh() -> Bool? {
-      let now = PlaybackActivityMonitor.isActive(players.map(\.timeControlStatus))
-      guard now != isActive else { return nil }
-      isActive = now
-      return now
+    private var isActiveNow: Bool {
+      PlaybackActivityMonitor.isActive(players.map(\.timeControlStatus))
+    }
+
+    func refresh() {
+      if isActiveNow {
+        pendingInactive?.cancel()
+        pendingInactive = nil
+        if !reported {
+          reported = true
+          report(true)
+        }
+      } else if reported, pendingInactive == nil {
+        pendingInactive = Task { @MainActor [weak self, inactiveGrace] in
+          try? await Task.sleep(for: inactiveGrace)
+          guard let self, !Task.isCancelled else { return }
+          self.pendingInactive = nil
+          // 猶予のあいだに再生へ戻っていれば，何も知らせない。
+          guard !self.isActiveNow, self.reported else { return }
+          self.reported = false
+          self.report(false)
+        }
+      }
+    }
+
+    func cancel() {
+      pendingInactive?.cancel()
+      pendingInactive = nil
     }
   }
 }

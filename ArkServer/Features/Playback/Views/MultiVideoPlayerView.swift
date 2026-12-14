@@ -162,6 +162,9 @@ struct MultiVideoPlayerView: View {
             isFocused = true
             chrome.reveal()
         }
+        // 一時停止したまま離席したときに画面が点きっぱなしにならないよう、実際の再生状態を
+        // コーディネーター（スリープ抑止の持ち主）へ伝える。揃え直しの一瞬の停止は，見張り側の猶予で知らせない（#110）。
+        .reportsPlaybackActivity(of: viewModel.players, to: coordinator)
         // コンソールのボタンやスライダーを押すとフォーカスがそちらへ移り、
         // 以降 .onKeyPress が効かなくなる。開閉のたびに本体へ戻しておく。
         .onChange(of: isAudioConsoleVisible) { _, visible in
