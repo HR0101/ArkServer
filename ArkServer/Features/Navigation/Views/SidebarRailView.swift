@@ -1,12 +1,17 @@
 import Combine
+import Observation
 import SwiftUI
 
 // MARK: - 件数
 
 /// レールのバッジに出す件数。ライブラリの全件を数えるので、描画のたびには数えず、
 /// データが変わったあと少し待って（まとめて）数え直す。
+///
+/// `@Observable` で、画面は `@State` で持つ（#109）。`@State` は画面を作り直すたびに初期値を作るので、
+/// `init` では何もしない（全件を数えたり、変更の購読を始めたりしない）。数え始めるのは、画面が出たときの `start()`（1 回だけ）。
 @MainActor
-final class RailCountsModel: ObservableObject {
+@Observable
+final class RailCountsModel {
     struct Counts: Equatable {
         var videos = 0
         var photos = 0
@@ -17,15 +22,20 @@ final class RailCountsModel: ObservableObject {
         var trash = 0
     }
 
-    @Published private(set) var counts = Counts()
+    private(set) var counts = Counts()
 
-    private let dataManager: LibraryViewModel
-    private let watchState: WatchStateStore
-    private var cancellable: AnyCancellable?
+    @ObservationIgnored private let dataManager: LibraryViewModel
+    @ObservationIgnored private let watchState: WatchStateStore
+    @ObservationIgnored private var cancellable: AnyCancellable?
 
     init(dataManager: LibraryViewModel, watchState: WatchStateStore) {
         self.dataManager = dataManager
         self.watchState = watchState
+    }
+
+    /// 数え始める。2 回目以降は何もしない（画面が出直しても、購読を重ねない）。
+    func start() {
+        guard cancellable == nil else { return }
         // 取り込みや視聴位置の更新は連続で起きるので、落ち着いてから1回だけ数える。
         cancellable = Publishers.Merge3(
             dataManager.$videos.map { _ in () },
@@ -87,7 +97,7 @@ final class RailCountsModel: ObservableObject {
 /// 以前はサイドバーの上半分を「ライブラリ」の行が占め、アルバムの一覧が下に押されていた。
 /// 行き先をここへ移すことで、サイドバーはアルバムの一覧に専念でき、サイドバーを隠してもレールは残る。
 struct SidebarRailView: View {
-    @StateObject private var countsModel: RailCountsModel
+    @State private var countsModel: RailCountsModel
     @Binding var selection: NavigationSelection?
     /// 「すべての動画」「すべての画像」は、システムアルバムの ID で指す。ライブラリの読み込み前は nil。
     let allVideosAlbumID: UUID?
@@ -106,7 +116,8 @@ struct SidebarRailView: View {
         onShowStorage: @escaping () -> Void,
         onShowPreferences: @escaping () -> Void
     ) {
-        _countsModel = StateObject(wrappedValue: RailCountsModel(dataManager: dataManager, watchState: watchState))
+        // 作るだけ（数えない）。数え始めるのは画面が出たとき（RailCountsModel.start）。
+        _countsModel = State(initialValue: RailCountsModel(dataManager: dataManager, watchState: watchState))
         _selection = selection
         self.allVideosAlbumID = allVideosAlbumID
         self.allPhotosAlbumID = allPhotosAlbumID
@@ -183,6 +194,7 @@ struct SidebarRailView: View {
         }
         .frame(width: Self.width)
         .frame(maxHeight: .infinity)
+        .onAppear { countsModel.start() }
     }
 }
 
