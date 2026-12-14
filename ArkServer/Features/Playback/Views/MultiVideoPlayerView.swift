@@ -438,18 +438,29 @@ struct MultiVideoPlayerView: View {
         .accessibilityLabel("再生速度")
     }
 
-    private func handleKeyPress(press: KeyPress) -> KeyPress.Result {
-        if MediaShortcutSettings.matches(.videoClose, press: press) {
-            coordinator.close()
-            return .handled
-        }
+    /// 同時再生が受け付けるショートカット（判定する順）。消音があり，±15 秒シークはない。
+    private static let keyActions: [MediaShortcutAction] = [
+        .videoPlayPause,
+        .videoToggleMute,
+        .videoRandomSeek,
+        .videoSeekBack10,
+        .videoSeekBack5,
+        .videoSeekForward5,
+        .videoSeekForward10,
+    ]
 
-        if let digit = press.key.character.wholeNumberValue {
-            viewModel.seekAll(toPercentage: Double(digit) / 10.0)
-            return .handled
+    /// キー入力の読み取りは共通の `PlayerKeyCommandMapper` で行い，ここでは命令の実行だけをする（#110）。
+    private func handleKeyPress(press: KeyPress) -> KeyPress.Result {
+        guard let command = PlayerKeyCommandMapper.command(
+            for: press, actions: Self.keyActions, handlesAudioConsoleKey: true
+        ) else {
+            return .ignored
         }
-        switch press.key {
+        switch command {
+        case .close:
+            coordinator.close()
         case .escape:
+            // ヘルプ → 音声ミキサー → プレイヤー の順に閉じる。
             if showShortcutHelp {
                 showShortcutHelp = false
             } else if isAudioConsoleVisible {
@@ -457,47 +468,22 @@ struct MultiVideoPlayerView: View {
             } else {
                 coordinator.close()
             }
-            return .handled
-        case "?":
+        case .toggleShortcutHelp:
             showShortcutHelp.toggle()
-            return .handled
-        case "m", "M" where press.modifiers.contains(.shift):
+        case .toggleAudioConsole:
             withAnimation(.easeOut(duration: 0.18)) { isAudioConsoleVisible.toggle() }
-            return .handled
-        case .space:
-            if press.modifiers.contains(.option) {
-                coordinator.close()
-                return .handled
-            }
-            break
-        default:
-            break
-        }
-
-        if MediaShortcutSettings.matches(.videoPlayPause, press: press) {
+        case .jump(let fraction):
+            viewModel.seekAll(toPercentage: fraction)
+        case .playPause:
             togglePlayPause()
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoToggleMute, press: press) {
+        case .toggleMute:
             viewModel.toggleMuteAllTiles()
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoRandomSeek, press: press) {
+        case .randomSeek:
             viewModel.seekAllToRandomTime()
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoSeekBack10, press: press) {
-            viewModel.seekAll(by: -10)
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoSeekBack5, press: press) {
-            viewModel.seekAll(by: -5)
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoSeekForward5, press: press) {
-            viewModel.seekAll(by: 5)
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoSeekForward10, press: press) {
-            viewModel.seekAll(by: 10)
-            return .handled
+        case .seek(let seconds):
+            viewModel.seekAll(by: seconds)
         }
-
-        return .ignored
+        return .handled
     }
 
     private func formatTime(_ time: Double) -> String {

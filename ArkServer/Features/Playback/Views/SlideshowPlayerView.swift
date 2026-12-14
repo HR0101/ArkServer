@@ -279,8 +279,8 @@ private struct SlideshowContentView: View {
             viewModel.seekToRandomTime()
         case .seek(let seconds):
             viewModel.seek(by: seconds)
-        case .toggleMute:
-            // スライドショーは消音のショートカットを受け付けない（keyActions に無い）。
+        case .toggleMute, .toggleAudioConsole:
+            // スライドショーは消音と音声ミキサーのキーを受け付けない（keyActions に無く，ミキサーのキーも渡していない）。
             return .ignored
         }
         return .handled
