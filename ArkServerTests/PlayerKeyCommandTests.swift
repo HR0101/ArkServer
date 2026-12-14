@@ -86,12 +86,13 @@ struct PlayerKeyCommandTests {
     #expect(command("M", modifiers: .shift) == nil, "分割再生などは，ミキサーのキーを渡さない")
   }
 
-  /// 元の `case "m", "M" where shift` は，`where` が "M" にしか掛からないので，
-  /// 修飾キーなしの `m` もミキサーになり，消音（既定キー M）より先に当たる．整理では，この動作をそのまま保つ（#110）．
-  @Test("今の動作: 修飾キーなしの m も音声ミキサーで，消音より先に当たる")
-  func plainMCurrentlyOpensAudioConsoleBeforeMute() {
-    #expect(multiCommand("m", hits: [.videoToggleMute]) == .toggleAudioConsole)
-    #expect(multiCommand("M", hits: [.videoToggleMute]) == .toggleMute, "⇧ なしの大文字 M は消音に届く")
+  /// 以前は `where` が "M" にしか掛からず，修飾キーなしの `m` でもミキサーが開き，消音に届かなかった．
+  @Test("修飾キーなしの M は消音．ミキサーは ⇧ を押しているときだけ")
+  func plainMTogglesMuteAndShiftMOpensAudioConsole() {
+    #expect(multiCommand("m", hits: [.videoToggleMute]) == .toggleMute)
+    #expect(multiCommand("M", hits: [.videoToggleMute]) == .toggleMute, "Caps Lock の大文字も消音")
+    #expect(multiCommand("M", modifiers: .shift, hits: [.videoToggleMute]) == .toggleAudioConsole, "⇧M は消音より先にミキサー")
+    #expect(multiCommand("m", modifiers: .shift) == .toggleAudioConsole)
   }
 
   @Test("同時再生の消音は，再生／一時停止の次，ランダムより前に判定する")
