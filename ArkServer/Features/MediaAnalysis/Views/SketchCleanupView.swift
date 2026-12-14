@@ -12,7 +12,7 @@ struct SketchCleanupView: View {
     /// 消したあとに一覧側の選択を片付けてもらうための通知。
     var onFinish: () -> Void = {}
 
-    @StateObject private var model = SketchCleanupViewModel()
+    @State private var model = SketchCleanupViewModel()
     @Environment(\.dismiss) private var dismiss
     @State private var showDeleteConfirmation = false
 
@@ -147,7 +147,7 @@ struct SketchCleanupView: View {
             HStack(spacing: 10) {
                 Text("きびしさ")
                     .font(.appCaption)
-                Slider(value: $model.threshold, in: 0.3...0.95)
+                Slider(value: Bindable(model).threshold, in: 0.3...0.95)
                     .frame(width: 200)
                     .accessibilityLabel("判定のきびしさ")
                     .accessibilityValue("\(Int(model.threshold * 100))パーセント")
@@ -157,7 +157,7 @@ struct SketchCleanupView: View {
                 FlatSegmentedControl(
                     options: Array(SketchCleanupViewModel.KindFilter.allCases),
                     title: { $0.displayName },
-                    selection: $model.kindFilter,
+                    selection: Bindable(model).kindFilter,
                     width: 240
                 )
                 Spacer()
