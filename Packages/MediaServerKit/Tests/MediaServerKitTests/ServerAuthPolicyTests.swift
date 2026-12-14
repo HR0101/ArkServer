@@ -55,11 +55,12 @@ final class ServerAuthPolicyTests: XCTestCase {
         XCTAssertEqual(pin, "111111")
     }
 
-    func testQueryPINIsRejectedAcrossAllRoutesAndBearerAuthorizationWorks() {
+    func testQueryPINIsAcceptedOnlyForMediaFetchesAndBearerAuthorizationWorks() {
         XCTAssertNil(ServerAuthPolicy.extractPIN(headerValue: nil, cookieHeader: nil, queryValue: "333333", method: "GET", path: "/albums"))
         XCTAssertNil(ServerAuthPolicy.extractPIN(headerValue: nil, cookieHeader: nil, queryValue: "333333", method: "POST", path: "/video/x"))
-        XCTAssertNil(ServerAuthPolicy.extractPIN(headerValue: nil, cookieHeader: nil, queryValue: "333333", method: "GET", path: "/video/x"))
-        XCTAssertNil(ServerAuthPolicy.extractPIN(headerValue: nil, cookieHeader: nil, queryValue: "333333", method: "GET", path: "/thumbnail/x"))
+        XCTAssertEqual(ServerAuthPolicy.extractPIN(headerValue: nil, cookieHeader: nil, queryValue: "333333", method: "GET", path: "/video/x"), "333333")
+        XCTAssertEqual(ServerAuthPolicy.extractPIN(headerValue: nil, cookieHeader: nil, queryValue: "333333", method: "GET", path: "/thumbnail/x"), "333333")
+        XCTAssertNil(ServerAuthPolicy.extractPIN(headerValue: nil, cookieHeader: nil, queryValue: "333333", method: "DELETE", path: "/video/x/proxy"))
         XCTAssertEqual(
             ServerAuthPolicy.extractPIN(headerValue: nil, authorizationHeader: "Bearer 444444", cookieHeader: nil, queryValue: "333333", method: "GET", path: "/video/x"),
             "444444"
