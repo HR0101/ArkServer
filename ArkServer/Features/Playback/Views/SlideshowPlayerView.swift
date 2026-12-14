@@ -235,6 +235,9 @@ private struct SlideshowContentView: View {
             chrome.cancel()
             viewModel.cleanup()
         }
+        // 一時停止したまま離席したときに画面が点きっぱなしにならないよう、実際の再生状態を
+        // コーディネーター（スリープ抑止の持ち主）へ伝える。AVKit 標準の操作で止めた場合も拾う（#110）。
+        .reportsPlaybackActivity(of: [viewModel.player], to: coordinator)
         .onKeyPress(phases: .down, action: handleKeyPress)
         .onChange(of: selectedChapterID) { _, newID in
             guard let newID = newID, let chapter = viewModel.chapters.first(where: { $0.id == newID }) else { return }
