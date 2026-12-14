@@ -1,28 +1,29 @@
 // ArkServer/Features/SceneExtraction/ViewModels/SceneExtractionViewModel.swift
 
 import AVFoundation
-import Combine
 import Foundation
+import Observation
 
 @MainActor
-final class SceneExtractionViewModel: ObservableObject {
-  @Published private(set) var videoDocument: VideoDocument?
-  @Published private(set) var currentTime = 0.0
-  @Published private(set) var isPlaying = false
-  @Published private(set) var isLoadingVideo = false
-  @Published var candidates: [CandidateSegment] = []
-  @Published var features: [FeatureVector] = []
-  @Published var selectedCandidateID: UUID?
-  @Published var isGroundTruthModeEnabled = false
-  @Published var settings = AnalysisSettings()
-  @Published var errorMessage: String?
-  @Published private(set) var analysisResult: VideoAnalysisResult?
-  @Published private(set) var analysisProgress: AnalysisProgress?
-  @Published private(set) var isAnalyzing = false
-  @Published private(set) var outputDirectoryURL: URL?
-  @Published private(set) var isExportingClip = false
-  @Published private(set) var isExportingDataset = false
-  @Published var lastOperationMessage: String?
+@Observable
+final class SceneExtractionViewModel {
+  private(set) var videoDocument: VideoDocument?
+  private(set) var currentTime = 0.0
+  private(set) var isPlaying = false
+  private(set) var isLoadingVideo = false
+  var candidates: [CandidateSegment] = []
+  var features: [FeatureVector] = []
+  var selectedCandidateID: UUID?
+  var isGroundTruthModeEnabled = false
+  var settings = AnalysisSettings()
+  var errorMessage: String?
+  private(set) var analysisResult: VideoAnalysisResult?
+  private(set) var analysisProgress: AnalysisProgress?
+  private(set) var isAnalyzing = false
+  private(set) var outputDirectoryURL: URL?
+  private(set) var isExportingClip = false
+  private(set) var isExportingDataset = false
+  var lastOperationMessage: String?
 
   let player = AVPlayer()
 
@@ -30,10 +31,11 @@ final class SceneExtractionViewModel: ObservableObject {
   private let analysisPipeline: VideoAnalysisPipeline
   private let clipExporter: ClipExporter
   private let datasetManager: DatasetManager
-  private var analysisTask: Task<Void, Never>?
-  private var exportTask: Task<Void, Never>?
-  private var previewRange: ClosedRange<Double>?
-  private var timeObserver: Any?
+  // 画面が読まない内部の状態は，変更を追跡しない（#109）．deinit からも触る．
+  @ObservationIgnored private var analysisTask: Task<Void, Never>?
+  @ObservationIgnored private var exportTask: Task<Void, Never>?
+  @ObservationIgnored private var previewRange: ClosedRange<Double>?
+  @ObservationIgnored private var timeObserver: Any?
   private let observerInterval = CMTime(value: 1, timescale: 20)
 
   init(
