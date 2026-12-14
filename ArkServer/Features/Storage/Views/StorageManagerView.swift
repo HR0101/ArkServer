@@ -2,12 +2,12 @@ import SwiftUI
 
 
 struct StorageManagerView: View {
-    @StateObject private var viewModel: StorageViewModel
+    @State private var viewModel: StorageViewModel
     @Environment(\.dismiss) var dismiss
 
     init(dataManager: LibraryViewModel) {
-        _viewModel = StateObject(
-            wrappedValue: StorageViewModel(libraryViewModel: dataManager)
+        _viewModel = State(
+            initialValue: StorageViewModel(libraryViewModel: dataManager)
         )
     }
 
@@ -101,7 +101,7 @@ struct StorageManagerView: View {
         .frame(width: 540, height: 660)
         .appSheet()
         .onAppear(perform: viewModel.refreshUsage)
-        .appAlert("クリーンアップ完了", isPresented: $viewModel.isShowingResultAlert) {
+        .appAlert("クリーンアップ完了", isPresented: Bindable(viewModel).isShowingResultAlert) {
             Button("OK", role: .cancel) { }
         } message: {
             Text(viewModel.resultMessage)
