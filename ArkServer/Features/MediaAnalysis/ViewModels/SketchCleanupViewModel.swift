@@ -1,30 +1,32 @@
-import Combine
 import Foundation
+import Observation
 
 @MainActor
-final class SketchCleanupViewModel: ObservableObject {
+@Observable
+final class SketchCleanupViewModel {
     struct Candidate: Identifiable {
         let item: VideoItem
         let judgement: SketchJudgement
         var id: UUID { item.id }
     }
 
-    @Published private(set) var isScanning = false
-    @Published private(set) var scannedCount = 0
-    @Published private(set) var totalCount = 0
+    private(set) var isScanning = false
+    private(set) var scannedCount = 0
+    private(set) var totalCount = 0
     /// 走査できたものすべて（スコア順）。表示はここから閾値で絞る。
-    @Published private(set) var candidates: [Candidate] = []
-    @Published private(set) var unreadableCount = 0
-    @Published var selectedIDs = Set<UUID>()
+    private(set) var candidates: [Candidate] = []
+    private(set) var unreadableCount = 0
+    var selectedIDs = Set<UUID>()
 
     /// 判定のきびしさ。これ以上のスコアだけを候補として見せる。
     /// 既定値は、白地の線画・鉛筆ラフ・トーン漫画が確実に入り、
     /// 単色（青ペン）の下描きも余裕を持って拾える位置に置いてある。
-    @Published var threshold: Double = 0.55 {
+    var threshold: Double = 0.55 {
         didSet { syncSelectionToThreshold() }
     }
 
-    private var scanTask: Task<Void, Never>?
+    // 画面に出さない内部の状態は，変更を追跡しない（#109）．
+    @ObservationIgnored private var scanTask: Task<Void, Never>?
 
     var progress: Double {
         totalCount == 0 ? 0 : Double(scannedCount) / Double(totalCount)
@@ -43,7 +45,7 @@ final class SketchCleanupViewModel: ObservableObject {
         }
     }
 
-    @Published var kindFilter: KindFilter = .all {
+    var kindFilter: KindFilter = .all {
         didSet { syncSelectionToThreshold() }
     }
 
