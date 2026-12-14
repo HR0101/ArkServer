@@ -1,16 +1,18 @@
-import Combine
 import Darwin
 import Foundation
+import Observation
 
 /// ダッシュボードに表示するシステム情報を監視するViewModelです．
-final class DashboardViewModel: ObservableObject {
-    @Published var cpuUsage: Double = 0.0
-    @Published var memoryUsage: Double = 0.0
-    @Published var cpuHistory: [CPUDataPoint] = []
+@Observable
+final class DashboardViewModel {
+    var cpuUsage: Double = 0.0
+    var memoryUsage: Double = 0.0
+    var cpuHistory: [CPUDataPoint] = []
 
-    private var timer: Timer?
-    private var previousInfo: host_cpu_load_info?
-    private var counter = 0
+    // 画面に出さない内部の状態は，変更を追跡しない（#109）．
+    @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private var previousInfo: host_cpu_load_info?
+    @ObservationIgnored private var counter = 0
 
     init() {
         for i in 0..<30 {
