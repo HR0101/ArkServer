@@ -137,7 +137,7 @@ private struct SlideshowChapterRow: View {
 
 /// 実際のプレイヤーと操作ロジックを持つView
 private struct SlideshowContentView: View {
-    @StateObject private var viewModel: SlideshowPlayerViewModel
+    @State private var viewModel: SlideshowPlayerViewModel
     @EnvironmentObject private var coordinator: PlaybackCoordinator
     @FocusState private var isFocused: Bool
 
@@ -152,7 +152,7 @@ private struct SlideshowContentView: View {
     private let triggerWidth: CGFloat = 20
 
     init(playerItem: AVPlayerItem, videos: [VideoItem], clipDurations: [TimeInterval], dataManager: LibraryViewModel) {
-        _viewModel = StateObject(wrappedValue: SlideshowPlayerViewModel(
+        _viewModel = State(initialValue: SlideshowPlayerViewModel(
             playerItem: playerItem, videos: videos, clipDurations: clipDurations, dataManager: dataManager
         ))
     }
@@ -222,6 +222,7 @@ private struct SlideshowContentView: View {
         .onAppear {
             isFocused = true
             chrome.reveal()
+            viewModel.start()
         }
         .onChange(of: showShortcutHelp) { _, shown in
             chrome.setHold(.overlayVisible, shown)
