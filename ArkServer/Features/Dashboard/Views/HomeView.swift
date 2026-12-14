@@ -9,7 +9,7 @@ struct HomeView: View {
     // @Observable の状態は，body の中で読んだ項目だけが追跡されるので，ラッパーは付けない（#109）。
     private let duplicateCheckStatus: DuplicateCheckStatus
     private let linkedFolderScanStatus: LinkedFolderScanStatus
-    @StateObject private var systemMonitor = DashboardViewModel()
+    @State private var systemMonitor = DashboardViewModel()
     @EnvironmentObject private var appSettings: AppSettings
 
     @State private var isShowingAccessLog = false
