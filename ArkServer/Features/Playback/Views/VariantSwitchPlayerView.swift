@@ -150,6 +150,15 @@ struct VariantSwitchPlayerView: View {
             chrome.cancel()
             viewModel.cleanup()
         }
+        // 一時停止したまま離席したときに画面が点きっぱなしにならないよう、実際の再生状態を
+        // コーディネーター（スリープ抑止の持ち主）へ伝える（#110）。
+        // 中身で揃える解析の間は，まだ再生していなくても画面を起こしておく（これまでと同じ）。
+        // 解析のあとや削除のあとにプレイヤーの組が作り直されると，見張り直す。
+        .reportsPlaybackActivity(
+            of: viewModel.players,
+            to: coordinator,
+            isPreparing: viewModel.isAligningByContent
+        )
     }
 
     // MARK: - 映像
