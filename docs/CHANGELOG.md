@@ -21,6 +21,7 @@
 
 ### 未リリース ログ・死活監視・診断の強化
 
+- **通常再生のファイルから，別の画面を分けました**（#110 の再生モードの段階 4 の 1 つ目）: `VideoPlayerView.swift`（1,932 行）に同居していた巡回メニュー（`LibraryTourMenu.swift`），ツアーのプレイヤー（`PlaybackTourView.swift`），場面の保存ボタン（`StockMomentButton.swift`）と，`VideoPlayerViewModel.swift`（1,562 行）に同居していた `PlaybackTourViewModel.swift` を，それぞれのファイルへ移しました．中身は 1 文字も変えていません（つなぎ直すと元のファイルと一致することを確認）．`VideoPlayerView.swift` は 1,323 行，`VideoPlayerViewModel.swift` は 1,348 行になりました．
 - **ログ出力を `OSLog` に統一**: `print` 29 件を用途別の `Logger`（`AppLog`）へ置き換え，リリースビルドでも Console.app で調査できるようにしました．`print` を足すとテストが失敗します．
 - **HTTP アクセスログをファイルに保存**: `~/Library/Logs/ArkServer/access.log` に 1 リクエスト 1 行で追記します（5 MiB × 3 世代でローテーション）．クエリ（`?pin=` を含む）とヘッダーは残さず，制御文字も無害化します．Swifter 版・Hummingbird 版の両方で記録します．
 - **死活監視用 `GET /healthz`**: PIN なしでは状態（`ok` / `degraded` / `error`）の 1 値だけを返し，有効な PIN（認証オフなら無条件）があれば，稼働時間・ライブラリの状態・ディスクの空きも返します．ライブラリを使えないときだけ 503 です．
