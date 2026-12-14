@@ -1,17 +1,24 @@
 import AVKit
-import Combine
 import Foundation
+import Observation
 
 @MainActor
-final class SlideshowPlayerViewModel: ObservableObject {
-    @Published var player: AVPlayer
-    @Published var chapters: [SlideshowChapter] = []
-    @Published var currentChapterID: UUID?
+@Observable
+final class SlideshowPlayerViewModel {
+    /// 画面に出すプレイヤー。作った時点では動画を持たず，`start()` で動画を渡して再生を始める。
+    /// （`@State` は画面を作り直すたびに ViewModel を作るので，init で再生を始めてはいけない。
+    /// 同じ `AVPlayerItem` は 1 つの `AVPlayer` にしか付けられない．）
+    @ObservationIgnored let player = AVPlayer()
+    var chapters: [SlideshowChapter] = []
+    var currentChapterID: UUID?
 
-    private var timeObserver: Any?
+    // 画面に出さない内部の状態は，変更を追跡しない（#109）．
+    @ObservationIgnored private let playerItem: AVPlayerItem
+    @ObservationIgnored private var timeObserver: Any?
+    @ObservationIgnored private var hasStarted = false
 
     init(playerItem: AVPlayerItem, videos: [VideoItem], clipDurations: [TimeInterval], dataManager: LibraryViewModel) {
-        self.player = AVPlayer(playerItem: playerItem)
+        self.playerItem = playerItem
 
         var accumulatedTime: TimeInterval = 0
         self.chapters = zip(videos, clipDurations).map { (video, duration) in
@@ -24,7 +31,14 @@ final class SlideshowPlayerViewModel: ObservableObject {
             accumulatedTime += duration
             return chapter
         }
+    }
 
+    /// 動画をプレイヤーに渡して，再生を始める。画面が出たときに 1 回だけ呼ぶ（2 回目以降は何もしない）。
+    func start() {
+        guard !hasStarted else { return }
+        hasStarted = true
+
+        player.replaceCurrentItem(with: playerItem)
         timeObserver = player.addPeriodicTimeObserver(
             forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main
         ) { [weak self] time in
@@ -32,8 +46,7 @@ final class SlideshowPlayerViewModel: ObservableObject {
                 self?.updateCurrentChapter(at: time.seconds)
             }
         }
-
-        self.player.play()
+        player.play()
     }
 
     func seek(to chapter: SlideshowChapter) {
