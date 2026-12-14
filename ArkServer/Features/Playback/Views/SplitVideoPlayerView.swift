@@ -98,6 +98,9 @@ struct SplitVideoPlayerView: View {
             isFocused = true
             chrome.reveal()
         }
+        // 一時停止したまま離席したときに画面が点きっぱなしにならないよう、
+        // 実際の再生状態をコーディネーター（スリープ抑止の持ち主）へ伝える（#110）。
+        .reportsPlaybackActivity(of: viewModel.players, to: coordinator)
         .onChange(of: showShortcutHelp) { _, shown in
             chrome.setHold(.overlayVisible, shown)
         }
