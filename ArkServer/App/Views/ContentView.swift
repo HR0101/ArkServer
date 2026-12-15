@@ -5,7 +5,7 @@ import SwiftUI
 struct ContentView: View {
     @StateObject private var viewModel: AppViewModel
     @ObservedObject private var dataManager: LibraryViewModel
-    @ObservedObject private var playbackCoordinator: PlaybackCoordinator
+    private let playbackCoordinator: PlaybackCoordinator
     /// アプリ全体の設定（@Observable．#109）。body で読んだ項目だけが追跡される。
     private let appSettings: AppSettings
     /// サイドバーの幅。UserDefaults に保存し、ドラッグまたはキーボード操作で可変にできる。
@@ -21,18 +21,14 @@ struct ContentView: View {
         let viewModel = AppViewModel()
         _viewModel = StateObject(wrappedValue: viewModel)
         _dataManager = ObservedObject(wrappedValue: viewModel.dataManager)
-        _playbackCoordinator = ObservedObject(
-            wrappedValue: viewModel.playbackCoordinator
-        )
+        self.playbackCoordinator = viewModel.playbackCoordinator
         self.appSettings = viewModel.appSettings
     }
 
     init(viewModel: AppViewModel) {
         _viewModel = StateObject(wrappedValue: viewModel)
         _dataManager = ObservedObject(wrappedValue: viewModel.dataManager)
-        _playbackCoordinator = ObservedObject(
-            wrappedValue: viewModel.playbackCoordinator
-        )
+        self.playbackCoordinator = viewModel.playbackCoordinator
         self.appSettings = viewModel.appSettings
     }
 
@@ -97,7 +93,7 @@ struct ContentView: View {
         .tint(NeomorphicTheme.accent)
         .toggleStyle(AppToggleStyle())
         .preferredColorScheme(appSettings.neomorphicDarkBase ? .dark : .light)
-        .environmentObject(playbackCoordinator)
+        .environment(playbackCoordinator)
         .environment(viewModel.remotePlaybackSession)
         .environment(appSettings)
         .environmentObject(viewModel.watchState)

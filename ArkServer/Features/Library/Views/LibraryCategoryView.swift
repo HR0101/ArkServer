@@ -16,8 +16,8 @@ struct LibraryCategoryView: View {
     @ObservedObject var dataManager: LibraryViewModel
     let onAnalyzeScenes: (VideoItem) -> Void
 
-    @EnvironmentObject private var coordinator: PlaybackCoordinator
     @Environment(AppSettings.self) private var appSettings
+    @Environment(PlaybackCoordinator.self) private var coordinator
     @EnvironmentObject private var watchState: WatchStateStore
 
     /// 選択・範囲選択の起点・キーボードのフォーカス（3 つのグリッド画面で共通の規則．#110）。

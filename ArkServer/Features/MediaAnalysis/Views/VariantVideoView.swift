@@ -19,7 +19,7 @@ struct VariantVideoView: View {
     /// 探索結果は `AppViewModel` が持つ。プレイヤーはこの画面の上へ重なり、
     /// 見つけたグループと選んだ組み合わせもこの View ごとそのまま残る。
     @Environment(VariantVideoViewModel.self) private var model
-    @EnvironmentObject private var coordinator: PlaybackCoordinator
+    @Environment(PlaybackCoordinator.self) private var coordinator
 
     /// サムネイルの一辺。広いウィンドウでは大きく見たいので、その場で変えられるようにする。
     @AppStorage("variantFinder.thumbnailSide") private var thumbnailSide: Double = 168

@@ -11,7 +11,7 @@ import AVFoundation
 struct SlideshowPlayerView: View {
     let videos: [VideoItem]
     let dataManager: LibraryViewModel
-    @EnvironmentObject private var coordinator: PlaybackCoordinator
+    @Environment(PlaybackCoordinator.self) private var coordinator
 
     private enum Phase {
         case setup
@@ -138,7 +138,7 @@ private struct SlideshowChapterRow: View {
 /// 実際のプレイヤーと操作ロジックを持つView
 private struct SlideshowContentView: View {
     @State private var viewModel: SlideshowPlayerViewModel
-    @EnvironmentObject private var coordinator: PlaybackCoordinator
+    @Environment(PlaybackCoordinator.self) private var coordinator
     @FocusState private var isFocused: Bool
 
     @State private var selectedChapterID: UUID?

@@ -15,7 +15,7 @@ struct FolderDetailView: View {
     let onAnalyzeScenes: (VideoItem) -> Void
 
     @Environment(AppSettings.self) private var appSettings
-    @EnvironmentObject private var coordinator: PlaybackCoordinator
+    @Environment(PlaybackCoordinator.self) private var coordinator
     @EnvironmentObject private var watchState: WatchStateStore
 
     /// このフォルダ直下のメディアの選択（3 つのグリッド画面で共通の規則．#110）。
