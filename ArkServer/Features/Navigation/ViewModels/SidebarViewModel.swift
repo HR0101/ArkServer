@@ -1,16 +1,18 @@
-import Combine
 import Foundation
+import Observation
 
 /// サイドバーのアルバム階層と件数計算を管理するViewModelです．
+/// `@Observable` なので，画面は body の中で読んだ項目の変更だけを受け取る（#109）．
 @MainActor
-final class SidebarViewModel: ObservableObject {
-  @Published private(set) var trashedMediaIDs: Set<UUID> = []
-  @Published private(set) var videoAlbumNodes: [SidebarAlbumNode] = []
-  @Published private(set) var photoAlbumNodes: [SidebarAlbumNode] = []
+@Observable
+final class SidebarViewModel {
+  private(set) var trashedMediaIDs: Set<UUID> = []
+  private(set) var videoAlbumNodes: [SidebarAlbumNode] = []
+  private(set) var photoAlbumNodes: [SidebarAlbumNode] = []
   /// 行ごとの要約（本数・合計時間・表紙）。アルバム行は album.id、フォルダ行は folderKey で引く。
   /// 描画のたびに全件を数え直さないよう、videos / albums が変わったときだけここで作る。
-  @Published private(set) var albumSummaries: [UUID: AlbumSummary] = [:]
-  @Published private(set) var folderSummaries: [String: AlbumSummary] = [:]
+  private(set) var albumSummaries: [UUID: AlbumSummary] = [:]
+  private(set) var folderSummaries: [String: AlbumSummary] = [:]
 
   /// 動画ツリーと画像ツリーで同名フォルダが両立しうるので、ツリーごとにキーを分ける
   /// （サイドバーのドロップ先・展開状態のキーと同じ書き方）。
