@@ -17,7 +17,7 @@ struct LibraryCategoryView: View {
     let onAnalyzeScenes: (VideoItem) -> Void
 
     @EnvironmentObject private var coordinator: PlaybackCoordinator
-    @EnvironmentObject private var appSettings: AppSettings
+    @Environment(AppSettings.self) private var appSettings
     @EnvironmentObject private var watchState: WatchStateStore
 
     @State private var selectedVideoIDs = Set<UUID>()

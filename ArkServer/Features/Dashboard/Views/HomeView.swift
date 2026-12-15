@@ -10,7 +10,7 @@ struct HomeView: View {
     private let duplicateCheckStatus: DuplicateCheckStatus
     private let linkedFolderScanStatus: LinkedFolderScanStatus
     @State private var systemMonitor = DashboardViewModel()
-    @EnvironmentObject private var appSettings: AppSettings
+    @Environment(AppSettings.self) private var appSettings
 
     @State private var isShowingAccessLog = false
     @State private var isShowingStorageManager = false

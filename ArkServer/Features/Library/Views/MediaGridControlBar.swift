@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 
 // MARK: - 共有グリッド設定バー（ソート/サムネ位置/タイトル/列数）
 struct MediaGridControlBar: View {
-    @EnvironmentObject private var appSettings: AppSettings
+    @Environment(AppSettings.self) private var appSettings
     /// 「サイズ」「最後に開いた日」等を選んだときにファイル属性キャッシュを最新化するためだけに参照する。
     /// 表示更新は監視しないので @ObservedObject ではなく素の参照にしている。
     let dataManager: LibraryViewModel
@@ -77,7 +77,7 @@ struct MediaGridControlBar: View {
             ))
           }
           Divider()
-          Toggle("逆順にする", isOn: $appSettings.sortReversed)
+          Toggle("逆順にする", isOn: Bindable(appSettings).sortReversed)
         } label: {
           Label(
             "並び順：\(appSettings.sortOrder.rawValue)\(appSettings.sortReversed ? "（逆順）" : "")",
@@ -101,9 +101,9 @@ struct MediaGridControlBar: View {
         .fixedSize()
         if appSettings.thumbnailOption == .custom {
           HStack(spacing: 4) {
-            AppNumberStepper(value: $appSettings.customThumbnailTime, in: 0...3600, step: 1) { EmptyView() }
+            AppNumberStepper(value: Bindable(appSettings).customThumbnailTime, in: 0...3600, step: 1) { EmptyView() }
               .labelsHidden()
-            TextField("秒", value: $appSettings.customThumbnailTime, formatter: Self.secondsFormatter)
+            TextField("秒", value: Bindable(appSettings).customThumbnailTime, formatter: Self.secondsFormatter)
               .frame(width: 46)
               .multilineTextAlignment(.trailing)
               .accessibilityLabel("サムネイルの秒数")
@@ -115,8 +115,8 @@ struct MediaGridControlBar: View {
 
     private var displayControls: some View {
       AppChoiceMenu {
-        Toggle("タイトルを表示", isOn: $appSettings.showTitles)
-        Toggle("インポート日を表示", isOn: $appSettings.showImportDates)
+        Toggle("タイトルを表示", isOn: Bindable(appSettings).showTitles)
+        Toggle("インポート日を表示", isOn: Bindable(appSettings).showImportDates)
       } label: {
         Label("表示項目", systemImage: "text.below.photo")
       }
@@ -129,7 +129,7 @@ struct MediaGridControlBar: View {
         Text("\(Int(appSettings.columnCount))列")
           .monospacedDigit()
           .fixedSize()
-        Slider(value: $appSettings.columnCount,
+        Slider(value: Bindable(appSettings).columnCount,
           in: Self.minimumColumnCount...Self.maximumColumnCount, step: 1)
           .frame(width: Self.columnSliderWidth)
           .accessibilityLabel("表示列数")

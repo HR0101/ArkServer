@@ -70,7 +70,7 @@ struct MacVideoThumbnailView: View {
     /// 動画の中央に再生ボタンを常時出すか。一覧のように大量に並ぶ場所では、全部に出るとうるさいので
     /// false にして、呼び出し側でホバー時だけ出す。
     var showsPlayGlyph: Bool = true
-    @EnvironmentObject private var appSettings: AppSettings
+    @Environment(AppSettings.self) private var appSettings
     @State private var thumbnail: NSImage?
 
     /// ディスクキャッシュの前段のプロセス共有メモリキャッシュ。

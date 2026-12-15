@@ -9,7 +9,7 @@ struct AlbumOverviewView: View {
     @ObservedObject var dataManager: LibraryViewModel
     @Binding var selection: NavigationSelection?
 
-    @EnvironmentObject private var appSettings: AppSettings
+    @Environment(AppSettings.self) private var appSettings
 
     enum Kind: String, CaseIterable, Identifiable {
         case all = "すべて"

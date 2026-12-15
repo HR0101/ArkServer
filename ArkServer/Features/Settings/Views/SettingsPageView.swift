@@ -9,7 +9,8 @@ struct SettingsPageView: View {
   let pane: SettingsPane
   @ObservedObject var dataManager: LibraryViewModel
   @ObservedObject var webServerManager: ServerViewModel
-  @ObservedObject var appSettings: AppSettings
+  /// @Observable（#109）。スイッチの束縛を作るので @Bindable で受け取る。
+  @Bindable var appSettings: AppSettings
 
   @AppStorage("thumbnailMemoryCacheLimit") private var thumbnailMemoryCacheLimit = 600
   @State private var showBackupRestoreWizard = false
