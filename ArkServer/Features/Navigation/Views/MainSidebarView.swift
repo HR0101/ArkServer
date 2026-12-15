@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 struct MainSidebarView: View {
     @StateObject private var viewModel = SidebarViewModel()
     let dataManager: LibraryViewModel
-    @ObservedObject var webServerManager: ServerViewModel
+    let webServerManager: ServerViewModel
     @EnvironmentObject var appSettings: AppSettings
     @Environment(WatchStateStore.self) private var watchState
     @Binding var selection: NavigationSelection?
