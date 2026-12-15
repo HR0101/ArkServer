@@ -87,14 +87,13 @@ enum PlayerKeyCommandMapper {
     return nil
   }
 
-  /// 音声ミキサーのキーか．
+  /// 音声ミキサーのキーか（⇧M だけ）．
   ///
-  /// 同時再生が元々書いていた `case "m", "M" where press.modifiers.contains(.shift)` と同じ判定にしている．
-  /// Swift では `where` が最後の `"M"` にしか掛からないため，**修飾キーなしの `m` もここに当たる**
-  /// （ヘルプの表記は「⇧M でミキサー，M で消音」だが，実際は `m` でもミキサーが開き，消音の既定キー `M` は届かない）．
-  /// この PR は整理だけなので動作を変えず，直すかどうかは別に決める．
+  /// 以前は `case "m", "M" where press.modifiers.contains(.shift)` と書いていた．Swift では `where` が最後の `"M"` にしか
+  /// 掛からないため，修飾キーなしの `m` でもミキサーが開き，消音（既定キー M）が届かなかった．
+  /// ヘルプの表記（M で消音，⇧M でミキサー）のとおり，⇧ を押しているときだけにする．
   static func isAudioConsoleKey(_ key: KeyEquivalent, modifiers: EventModifiers) -> Bool {
-    key == "m" || (key == "M" && modifiers.contains(.shift))
+    modifiers.contains(.shift) && (key == "m" || key == "M")
   }
 
   /// `KeyPress` から命令にする（画面で使う形）．
