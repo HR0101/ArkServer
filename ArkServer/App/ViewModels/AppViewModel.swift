@@ -1,23 +1,27 @@
 import Combine
 import Foundation
+import Observation
 
 /// アプリ全体で共有する機能別ViewModelを生成し，画面遷移を管理します．
 ///
 /// 各機能のViewModelはこの型が所有し，View側で直接生成しません．
 /// 子ViewModelは必要なViewが個別に監視し，ルート画面への一括通知は行いません．
+/// `@Observable`（#109）．起動時に `ArkServerApp` が 1 回だけ作り，`ContentView` へ渡す．
 @MainActor
-final class AppViewModel: ObservableObject {
-  @Published var selection: NavigationSelection? = .home
-  @Published var isShowingStorageManager = false
-  @Published var isShowingAccessLog = false
-  @Published var sceneExtractionNavigationError: String?
-  @Published private(set) var isServerRunning = false
-  @Published private(set) var currentServerURL: String?
+@Observable
+final class AppViewModel {
+  var selection: NavigationSelection? = .home
+  var isShowingStorageManager = false
+  var isShowingAccessLog = false
+  var sceneExtractionNavigationError: String?
+  private(set) var isServerRunning = false
+  private(set) var currentServerURL: String?
 
   let dataManager: LibraryViewModel
+  /// 遅延生成する子 ViewModel は，画面の描画中に初めて読まれることがあるので，追跡しない（#109）。
   /// 差分動画の探索結果。再生でライブラリ画面ごと差し替わっても、
   /// 見つけたグループと選んだ組み合わせを持ち越せるようここが持つ（初回アクセスまで遅延生成 #109）。
-  private var _variantFinder: VariantVideoViewModel?
+  @ObservationIgnored private var _variantFinder: VariantVideoViewModel?
   var variantFinder: VariantVideoViewModel {
     if let existing = _variantFinder { return existing }
     let created = VariantVideoViewModel()
@@ -36,7 +40,7 @@ final class AppViewModel: ObservableObject {
   /// 自動再生・リピート・シャッフル・再生速度（端末ごとの好みなので同期しない）。
   let playbackSettings = PlaybackSettings()
   /// シーン抽出画面の状態（画面を開くまで遅延生成 #109）。
-  private var _sceneExtraction: SceneExtractionViewModel?
+  @ObservationIgnored private var _sceneExtraction: SceneExtractionViewModel?
   var sceneExtraction: SceneExtractionViewModel {
     if let existing = _sceneExtraction { return existing }
     let created = SceneExtractionViewModel()
@@ -46,7 +50,7 @@ final class AppViewModel: ObservableObject {
   var isSceneExtractionLoaded: Bool { _sceneExtraction != nil }
 
   /// ミュージックビデオ作成の状態（画面を開くまで遅延生成 #109）。
-  private var _musicVideo: MusicVideoViewModel?
+  @ObservationIgnored private var _musicVideo: MusicVideoViewModel?
   var musicVideo: MusicVideoViewModel {
     if let existing = _musicVideo { return existing }
     let created = MusicVideoViewModel()
@@ -55,9 +59,9 @@ final class AppViewModel: ObservableObject {
   }
   var isMusicVideoLoaded: Bool { _musicVideo != nil }
 
-  private var cancellables = Set<AnyCancellable>()
-  private var sceneExtractionReturnSelection: NavigationSelection = .home
-  private var settingsRouting = SettingsRouting()
+  @ObservationIgnored private var cancellables = Set<AnyCancellable>()
+  @ObservationIgnored private var sceneExtractionReturnSelection: NavigationSelection = .home
+  @ObservationIgnored private var settingsRouting = SettingsRouting()
 
   convenience init() {
     self.init(

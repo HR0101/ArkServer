@@ -3,7 +3,8 @@ import SwiftUI
 
 // MARK: - メインビュー
 struct ContentView: View {
-    @StateObject private var viewModel: AppViewModel
+    /// アプリ全体の状態（@Observable．#109）。ArkServerApp が 1 回だけ作って渡す。画面の選択などの束縛を作るので @Bindable。
+    @Bindable private var viewModel: AppViewModel
     private let dataManager: LibraryViewModel
     private let playbackCoordinator: PlaybackCoordinator
     /// アプリ全体の設定（@Observable．#109）。body で読んだ項目だけが追跡される。
@@ -18,7 +19,7 @@ struct ContentView: View {
     }
 
     init(viewModel: AppViewModel) {
-        _viewModel = StateObject(wrappedValue: viewModel)
+        _viewModel = Bindable(viewModel)
         self.dataManager = viewModel.dataManager
         self.playbackCoordinator = viewModel.playbackCoordinator
         self.appSettings = viewModel.appSettings
