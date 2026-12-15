@@ -353,7 +353,7 @@ struct VideoPlayerView: View {
     @StateObject private var viewModel: VideoPlayerViewModel
     private let dataManager: LibraryViewModel
     @EnvironmentObject private var coordinator: PlaybackCoordinator
-    @EnvironmentObject private var remotePlaybackSession: RemotePlaybackSession
+    @Environment(RemotePlaybackSession.self) private var remotePlaybackSession
 
     @FocusState private var isViewFocused: Bool
     @State private var isSidebarVisible = false
