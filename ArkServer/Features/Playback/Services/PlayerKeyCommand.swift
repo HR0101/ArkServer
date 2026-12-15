@@ -19,6 +19,8 @@ enum PlayerKeyCommand: Equatable {
   /// 秒数だけシークする（負なら戻す）．
   case seek(by: Double)
   case toggleMute
+  /// 音声ミキサー（同時再生だけ）の表示を切り替える．
+  case toggleAudioConsole
 }
 
 enum PlayerKeyCommandMapper {
@@ -47,10 +49,12 @@ enum PlayerKeyCommandMapper {
   /// - Parameters:
   ///   - actions: このプレイヤーが受け付けるショートカットの動作（判定する順）．
   ///   - matches: その動作のショートカットに，このキーが当たるか（`MediaShortcutSettings.matches`）．
+  ///   - handlesAudioConsoleKey: 音声ミキサーのキーを受け付けるか（同時再生だけ）．
   static func command(
     key: KeyEquivalent,
     modifiers: EventModifiers,
     actions: [MediaShortcutAction],
+    handlesAudioConsoleKey: Bool = false,
     matches: (MediaShortcutAction) -> Bool
   ) -> PlayerKeyCommand? {
     if matches(.videoClose) { return .close }
@@ -63,6 +67,8 @@ enum PlayerKeyCommandMapper {
       return .escape
     case "?":
       return .toggleShortcutHelp
+    case _ where handlesAudioConsoleKey && isAudioConsoleKey(key, modifiers: modifiers):
+      return .toggleAudioConsole
     case .space where modifiers.contains(.option):
       return .close
     default:
@@ -75,9 +81,23 @@ enum PlayerKeyCommandMapper {
     return nil
   }
 
+  /// 音声ミキサーのキーか．
+  ///
+  /// 同時再生が元々書いていた `case "m", "M" where press.modifiers.contains(.shift)` と同じ判定にしている．
+  /// Swift では `where` が最後の `"M"` にしか掛からないため，**修飾キーなしの `m` もここに当たる**
+  /// （ヘルプの表記は「⇧M でミキサー，M で消音」だが，実際は `m` でもミキサーが開き，消音の既定キー `M` は届かない）．
+  /// この PR は整理だけなので動作を変えず，直すかどうかは別に決める．
+  static func isAudioConsoleKey(_ key: KeyEquivalent, modifiers: EventModifiers) -> Bool {
+    key == "m" || (key == "M" && modifiers.contains(.shift))
+  }
+
   /// `KeyPress` から命令にする（画面で使う形）．
-  static func command(for press: KeyPress, actions: [MediaShortcutAction]) -> PlayerKeyCommand? {
-    command(key: press.key, modifiers: press.modifiers, actions: actions) {
+  static func command(
+    for press: KeyPress,
+    actions: [MediaShortcutAction],
+    handlesAudioConsoleKey: Bool = false
+  ) -> PlayerKeyCommand? {
+    command(key: press.key, modifiers: press.modifiers, actions: actions, handlesAudioConsoleKey: handlesAudioConsoleKey) {
       MediaShortcutSettings.matches($0, press: press)
     }
   }
