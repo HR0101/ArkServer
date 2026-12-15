@@ -10,7 +10,7 @@ import AVKit
 // MARK: - View
 
 struct SplitVideoPlayerView: View {
-    @StateObject private var viewModel: SplitVideoPlayerViewModel
+    @State private var viewModel: SplitVideoPlayerViewModel
     @EnvironmentObject private var coordinator: PlaybackCoordinator
     @FocusState private var isFocused: Bool
     @State private var showShortcutHelp = false
@@ -27,7 +27,8 @@ struct SplitVideoPlayerView: View {
         let url = dataManager.fileURL(for: video) ?? URL(fileURLWithPath: "/dev/null")
         self.filename = video.originalFilename
         self.splitCount = splitCount
-        _viewModel = StateObject(wrappedValue: SplitVideoPlayerViewModel(url: url, splitCount: splitCount, duration: video.duration))
+        // 作るだけ（プレイヤーは作らない）。プレイヤーを作るのは画面が出たとき（start）。
+        _viewModel = State(initialValue: SplitVideoPlayerViewModel(url: url, splitCount: splitCount, duration: video.duration))
     }
 
     private var shortcutList: [(key: String, action: String)] {
@@ -94,6 +95,7 @@ struct SplitVideoPlayerView: View {
             return result
         }
         .onAppear {
+            viewModel.start()
             viewModel.playAll()
             isFocused = true
             chrome.reveal()
@@ -288,7 +290,7 @@ struct SplitVideoPlayerView: View {
                 .foregroundStyle(PlayerChrome.iconMuted)
                 .frame(minWidth: 44, alignment: .trailing)
             Slider(
-                value: $viewModel.commonCurrentTime,
+                value: Bindable(viewModel).commonCurrentTime,
                 in: 0...max(viewModel.commonDuration, 0.1)
             ) { isEditing in
                 viewModel.commonSliderEditingChanged(isEditing: isEditing)
