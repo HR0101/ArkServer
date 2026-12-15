@@ -50,8 +50,6 @@ final class VideoPlayerViewModel: ObservableObject {
     private var analyzedLoopVideoIDs = Set<UUID>()
     private var loopPlaybackRanges: [UUID: CMTimeRange] = [:]
     private var cancellables = Set<AnyCancellable>()
-    /// `cleanup()` で消さない購読（外部字幕の変更通知。このモデルの生きている間ずっと要る）。
-    private var subtitleObservers = Set<AnyCancellable>()
     private var preloadTasks: [UUID: Task<Void, Never>] = [:]
     private var assetCache: [UUID: AVURLAsset] = [:]
     private var isSliderEditing = false
@@ -154,10 +152,8 @@ final class VideoPlayerViewModel: ObservableObject {
         // 未設定なら従来どおり全体が収まる表示。
         self.fillsScreen = UserDefaults.standard.bool(forKey: Self.fillsScreenDefaultsKey)
         self.holdBoost.player = self
-        // 外部字幕の候補・選択が変わったら，このモデルを観ているビュー（再生設定メニュー）も描き直す。
-        externalSubtitles.objectWillChange
-            .sink { [weak self] _ in self?.objectWillChange.send() }
-            .store(in: &subtitleObservers)
+        // 外部字幕（ExternalSubtitleController）は @Observable なので，画面が読んだ項目だけが追跡される。
+        // 以前のように，このモデル全体の変更として送り直す必要はない（#109）。
     }
 
     func setupPlayer() {
