@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import Observation
 
 /// 再生行動（長押し早送り・通常再生・リピート）の種類（#143）。
 nonisolated enum EngagementSignal: String, Codable, Sendable {
@@ -63,11 +64,12 @@ nonisolated struct VideoHeatmapProfile: Codable, Equatable, Sendable {
 
 /// HoldBoost 履歴ヒートマップの集計・永続化ストア（#143）。
 @MainActor
-final class HoldBoostHeatmapStore: ObservableObject {
-  @Published private(set) var profiles: [UUID: VideoHeatmapProfile] = [:]
+@Observable
+final class HoldBoostHeatmapStore {
+  private(set) var profiles: [UUID: VideoHeatmapProfile] = [:]
 
-  private let fileURL: URL
-  private let persistenceEnabled: Bool
+  @ObservationIgnored private let fileURL: URL
+  @ObservationIgnored private let persistenceEnabled: Bool
 
   init(rootURL: URL, persistenceEnabled: Bool = true) {
     self.fileURL = rootURL.appendingPathComponent("holdboost_heatmaps.json")
