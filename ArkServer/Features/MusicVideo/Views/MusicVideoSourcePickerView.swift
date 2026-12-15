@@ -9,7 +9,7 @@ import SwiftUI
 /// 動画は、サムネイルを見ながら1本ずつ選べる。数百のアルバムや千本以上の動画から探せるよう、
 /// 検索・並べ替え・絞り込みを備える。
 struct MusicVideoSourcePickerView: View {
-  @ObservedObject var viewModel: MusicVideoViewModel
+  @Bindable var viewModel: MusicVideoViewModel
   @ObservedObject var dataManager: LibraryViewModel
   let close: () -> Void
 
