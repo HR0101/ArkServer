@@ -1,19 +1,22 @@
 import AVFoundation
 import Combine
 import Foundation
+import Observation
 
 /// 独立ウィンドウごとの再生状態・音量・ミュート・速度・ループを保持する ViewModel（#124）。
 /// 複数ウィンドウを開いても設定が干渉しないよう、グローバルの UserDefaults やメインプレイヤー状態には書き込まない。
+/// `@Observable` で，画面は `@State` で持つ（#109）。`init` では何もしない（プレイヤーを作るのは `setupPlayer()`）。
 @MainActor
-final class DetachedVideoPlayerViewModel: ObservableObject {
+@Observable
+final class DetachedVideoPlayerViewModel {
   let request: DetachedPlaybackRequest
-  private let registry: DetachedPlaybackRegistry
+  @ObservationIgnored private let registry: DetachedPlaybackRegistry
 
-  @Published private(set) var player: AVPlayer?
-  @Published var currentTime: Double = 0
-  @Published var duration: Double
-  @Published var isPlaying = false
-  @Published var volume: Float = 1.0 {
+  private(set) var player: AVPlayer?
+  var currentTime: Double = 0
+  var duration: Double
+  var isPlaying = false
+  var volume: Float = 1.0 {
     didSet {
       let clamped = min(max(volume, 0), 1)
       if volume != clamped {
@@ -23,24 +26,24 @@ final class DetachedVideoPlayerViewModel: ObservableObject {
       player?.volume = clamped
     }
   }
-  @Published var isMuted: Bool = false {
+  var isMuted: Bool = false {
     didSet {
       player?.isMuted = isMuted
     }
   }
-  @Published private(set) var playbackRate: Double = 1.0
-  @Published var isLoopEnabled: Bool = false
-  @Published var fillsScreen: Bool = false
+  private(set) var playbackRate: Double = 1.0
+  var isLoopEnabled: Bool = false
+  var fillsScreen: Bool = false
 
   var videoGravity: AVLayerVideoGravity {
     fillsScreen ? .resizeAspectFill : .resizeAspect
   }
 
-  private var timeObserver: Any?
-  private var observedPlayer: AVPlayer?
-  private var endObserver: NSObjectProtocol?
-  private var cancellables = Set<AnyCancellable>()
-  private var isRegistered = false
+  @ObservationIgnored private var timeObserver: Any?
+  @ObservationIgnored private var observedPlayer: AVPlayer?
+  @ObservationIgnored private var endObserver: NSObjectProtocol?
+  @ObservationIgnored private var cancellables = Set<AnyCancellable>()
+  @ObservationIgnored private var isRegistered = false
 
   init(
     request: DetachedPlaybackRequest,

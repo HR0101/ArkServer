@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import Observation
 import Testing
 @testable import ArkServer
 
@@ -107,5 +108,54 @@ struct DetachedVideoPlayerTests {
 
     vm2.cleanup()
     #expect(registry.activeCount == 0)
+  }
+
+  // MARK: - @Observable（#109）
+
+  private func makeRequest(path: String = "/tmp/no-such-detached-video.mp4") -> DetachedPlaybackRequest {
+    DetachedPlaybackRequest(id: UUID(), videoID: UUID(), title: "W", filePath: path, duration: 10, initialStartTime: nil)
+  }
+
+  @Test @MainActor
+  func creatingTheModelDoesNotCreateAPlayerOrRegister() {
+    let registry = DetachedPlaybackRegistry()
+    let viewModel = DetachedVideoPlayerViewModel(request: makeRequest(), registry: registry)
+    #expect(viewModel.player == nil, "@State が作り直しても，プレイヤーは作らない（作るのは setupPlayer）")
+    #expect(registry.activeCount == 0)
+  }
+
+  /// volume の didSet は，範囲外の値を自分自身へ入れ直して収める。@Observable でもそのまま働くこと。
+  @Test @MainActor
+  func volumeIsClampedByItsDidSet() {
+    let viewModel = DetachedVideoPlayerViewModel(request: makeRequest(), registry: DetachedPlaybackRegistry())
+    viewModel.volume = 1.7
+    #expect(viewModel.volume == 1.0)
+    viewModel.volume = -0.4
+    #expect(viewModel.volume == 0)
+    viewModel.volume = 0.3
+    #expect(viewModel.volume == 0.3)
+  }
+
+  @Test @MainActor
+  func controlChangesNotifyTheWindow() {
+    let viewModel = DetachedVideoPlayerViewModel(request: makeRequest(), registry: DetachedPlaybackRegistry())
+    let flag = ChangeFlag()
+    withObservationTracking {
+      _ = viewModel.volume
+      _ = viewModel.isMuted
+      _ = viewModel.isLoopEnabled
+      _ = viewModel.videoGravity
+    } onChange: {
+      flag.markChanged()
+    }
+    viewModel.toggleFillsScreen()
+    #expect(flag.isChanged, "拡大表示（videoGravity の元）の切り替えで，ウィンドウへ通知される")
+  }
+
+  private final class ChangeFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var changed = false
+    var isChanged: Bool { lock.withLock { changed } }
+    func markChanged() { lock.withLock { changed = true } }
   }
 }
