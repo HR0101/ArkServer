@@ -45,7 +45,7 @@ private struct PlayerCellView: View {
 }
 
 struct MultiVideoPlayerView: View {
-    @StateObject private var viewModel: MultiVideoPlayerViewModel
+    @State private var viewModel: MultiVideoPlayerViewModel
     @EnvironmentObject private var coordinator: PlaybackCoordinator
     @FocusState private var isFocused: Bool
     @State private var showShortcutHelp = false
@@ -59,7 +59,8 @@ struct MultiVideoPlayerView: View {
     private let videoCount: Int
 
     init(videos: [VideoItem], dataManager: LibraryViewModel) {
-        _viewModel = StateObject(wrappedValue: MultiVideoPlayerViewModel(videos: videos, dataManager: dataManager))
+        // 作るだけ（プレイヤーは作らない）。プレイヤーを画面へ出すのは画面が出たとき（start）。
+        _viewModel = State(initialValue: MultiVideoPlayerViewModel(videos: videos, dataManager: dataManager))
         self.videoCount = videos.count
     }
 
@@ -158,6 +159,7 @@ struct MultiVideoPlayerView: View {
             return result
         }
         .onAppear {
+            viewModel.start()
             viewModel.playAll()
             isFocused = true
             chrome.reveal()
@@ -359,7 +361,7 @@ struct MultiVideoPlayerView: View {
                 .font(.system(size: 12, weight: .medium).monospacedDigit())
                 .foregroundStyle(PlayerChrome.iconMuted)
                 .frame(minWidth: 44, alignment: .trailing)
-            Slider(value: $viewModel.commonCurrentTime, in: 0...max(viewModel.commonDuration, 0.1)) { isEditing in
+            Slider(value: Bindable(viewModel).commonCurrentTime, in: 0...max(viewModel.commonDuration, 0.1)) { isEditing in
                 viewModel.commonSliderEditingChanged(isEditing: isEditing)
             }
             .tint(.white.opacity(0.92))
