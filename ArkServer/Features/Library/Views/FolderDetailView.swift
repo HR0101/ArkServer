@@ -10,17 +10,17 @@ import SwiftUI
 struct FolderDetailView: View {
     let path: String
     let isPhoto: Bool
-    @ObservedObject var dataManager: LibraryViewModel
+    let dataManager: LibraryViewModel
     @Binding var selection: NavigationSelection?
     let onAnalyzeScenes: (VideoItem) -> Void
 
-    @EnvironmentObject private var appSettings: AppSettings
-    @EnvironmentObject private var coordinator: PlaybackCoordinator
-    @EnvironmentObject private var watchState: WatchStateStore
+    @Environment(AppSettings.self) private var appSettings
+    @Environment(PlaybackCoordinator.self) private var coordinator
+    @Environment(WatchStateStore.self) private var watchState
 
-    /// このフォルダ直下のメディアの選択。フォルダ画面はキーボード送りまでは持たず、
-    /// クリック（⌘で追加）だけの軽い選択にとどめる。
-    @State private var selectedMediaIDs = Set<UUID>()
+    /// このフォルダ直下のメディアの選択（3 つのグリッド画面で共通の規則．#110）。
+    /// フォルダ画面はキーボード送りまでは持たず、クリック（⌘で追加・⇧で範囲）だけの軽い選択にとどめる。
+    @State private var mediaSelection = MediaGridSelection()
     @State private var showMoveToNewAlbumAlert = false
     @State private var newAlbumNameForMove = ""
     @State private var pendingMoveVideoIDs: [UUID] = []
@@ -89,8 +89,8 @@ struct FolderDetailView: View {
             breadcrumb
         }
         .toolbar {
-            if selectedMediaIDs.count == 1,
-               let video = context.directMedia.first(where: { selectedMediaIDs.contains($0.id) }),
+            if mediaSelection.count == 1,
+               let video = context.directMedia.first(where: { mediaSelection.contains($0.id) }),
                video.mediaType == .video {
                 ToolbarItem(placement: .primaryAction) {
                     Button {
@@ -156,7 +156,7 @@ struct FolderDetailView: View {
             // 背景クリックで選択解除
             Color.clear
                 .contentShape(Rectangle())
-                .onTapGesture { selectedMediaIDs.removeAll() }
+                .onTapGesture { mediaSelection.clearSelectionAndAnchor() }
         )
     }
 
@@ -226,20 +226,12 @@ struct FolderDetailView: View {
         MediaGridItem(
             video: video,
             dataManager: dataManager,
-            isSelected: selectedMediaIDs.contains(video.id),
+            isSelected: mediaSelection.contains(video.id),
             showTitle: appSettings.showTitles,
             showImportDate: appSettings.showImportDates,
             showRemoveFromAlbum: ownAlbum != nil,
             onSingleTap: { flags in
-                if flags.contains(.command) {
-                    if selectedMediaIDs.contains(video.id) {
-                        selectedMediaIDs.remove(video.id)
-                    } else {
-                        selectedMediaIDs.insert(video.id)
-                    }
-                } else {
-                    selectedMediaIDs = [video.id]
-                }
+                mediaSelection.click(video.id, in: items.map(\.id), modifiers: flags)
             },
             onDoubleTap: { openFile(video, in: items) },
             onOpen: { openFile(video, in: items) },
@@ -248,30 +240,30 @@ struct FolderDetailView: View {
             onRemoveFromAlbum: {
                 guard let albumID = ownAlbum?.id else { return }
                 dataManager.removeVideosFromAlbum(videoIDs: targetIDs(for: video), albumID: albumID)
-                selectedMediaIDs.removeAll()
+                mediaSelection.clear()
             },
             onDelete: {
                 dataManager.deleteVideos(videoIDs: targetIDs(for: video))
-                selectedMediaIDs.removeAll()
+                mediaSelection.clear()
             },
             onToggleFavorite: {
                 dataManager.toggleFavorite(videoIDs: targetIDs(for: video))
             },
             onMoveToTrash: {
                 dataManager.moveToTrash(videoIDs: targetIDs(for: video))
-                selectedMediaIDs.removeAll()
+                mediaSelection.clear()
             },
             onMoveToSystemTrash: {
                 dataManager.moveMediaFilesToSystemTrash(
                     videoIDs: targetIDs(for: video)
                 )
-                selectedMediaIDs.removeAll()
+                mediaSelection.clear()
             },
             currentAlbumID: ownAlbum?.id,
             onMoveToAlbum: { targetID in
                 guard let albumID = ownAlbum?.id else { return }
                 dataManager.moveVideos(videoIDs: targetIDs(for: video), from: albumID, to: targetID)
-                selectedMediaIDs.removeAll()
+                mediaSelection.clear()
             },
             onMoveToNewAlbum: {
                 pendingMoveVideoIDs = targetIDs(for: video)
@@ -281,7 +273,7 @@ struct FolderDetailView: View {
             onAnalyzeScenes: video.mediaType == .video ? {
                 onAnalyzeScenes(video)
             } : nil,
-            affectedItems: items.filter { targetIDs(for: video).contains($0.id) }
+            affectedItems: mediaSelection.targetItems(for: video, in: items)
         )
         .id(video.id)
     }
@@ -291,7 +283,7 @@ struct FolderDetailView: View {
     /// 右クリックしたセルが選択に含まれていれば選択全体、含まれていなければそのセルだけを対象にする
     /// （アルバム詳細と同じ考え方。取り違えて選択全体を消してしまうのを防ぐ）。
     private func targetIDs(for video: VideoItem) -> [UUID] {
-        selectedMediaIDs.contains(video.id) ? Array(selectedMediaIDs) : [video.id]
+        mediaSelection.targetIDs(for: video.id)
     }
 
     private func open(_ entry: FolderEntry) {
@@ -330,7 +322,7 @@ struct FolderDetailView: View {
               let sourceAlbumID = ownAlbum?.id,
               let newAlbumID = dataManager.createAlbum(name: name, type: isPhoto ? .photo : .video) else { return }
         dataManager.moveVideos(videoIDs: videoIDs, from: sourceAlbumID, to: newAlbumID)
-        selectedMediaIDs.removeAll()
+        mediaSelection.clear()
     }
 }
 
@@ -567,7 +559,7 @@ struct CoverThumbnail: View {
     let item: VideoItem
     let dataManager: LibraryViewModel
 
-    @EnvironmentObject private var appSettings: AppSettings
+    @Environment(AppSettings.self) private var appSettings
     @State private var image: NSImage?
 
     var body: some View {

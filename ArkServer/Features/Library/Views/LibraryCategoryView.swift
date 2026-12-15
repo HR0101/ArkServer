@@ -13,23 +13,22 @@ struct LibraryCategoryView: View {
         case trash
     }
     let kind: Kind
-    @ObservedObject var dataManager: LibraryViewModel
+    let dataManager: LibraryViewModel
     let onAnalyzeScenes: (VideoItem) -> Void
 
-    @EnvironmentObject private var coordinator: PlaybackCoordinator
-    @EnvironmentObject private var appSettings: AppSettings
-    @EnvironmentObject private var watchState: WatchStateStore
+    @Environment(AppSettings.self) private var appSettings
+    @Environment(PlaybackCoordinator.self) private var coordinator
+    @Environment(WatchStateStore.self) private var watchState
 
-    @State private var selectedVideoIDs = Set<UUID>()
-    @State private var lastSelectedVideoID: UUID?
+    /// 選択・範囲選択の起点・キーボードのフォーカス（3 つのグリッド画面で共通の規則．#110）。
+    /// フォーカスはセル側の @FocusState ではなくただの状態として持つ
+    /// （SwiftUI 標準のフォーカス送りと矢印キーを取り合わないようにするため）。
+    @State private var selection = MediaGridSelection()
     @State private var searchText = ""
     @State private var showEmptyTrashAlert = false
     @State private var showMoveToNewAlbumAlert = false
     @State private var newAlbumNameForMove = ""
     @State private var pendingMoveVideoIDs: [UUID] = []
-    /// キーボードで今どのセルを指しているか。セル側の @FocusState ではなくただの状態として持つ
-    /// （SwiftUI 標準のフォーカス送りと矢印キーを取り合わないようにするため）。
-    @State private var focusedVideoID: UUID?
     /// 一覧を再生成したときに元の表示位置へ戻すため，上端付近の項目を記録する。
     @State private var scrollTargetMediaID: UUID?
     /// グリッドがキー入力を受け取れる状態か。フォーカスはグリッド全体で1つ。
@@ -108,12 +107,12 @@ struct LibraryCategoryView: View {
         return filtered.sorted(by: appSettings.sortOrder, reversed: appSettings.sortReversed, lastPlayed: watchState.lastPlayed) { dataManager.fileMetadata(for: $0) }
     }
     private var selectedVideoItems: [VideoItem] {
-        displayedItems.filter { selectedVideoIDs.contains($0.id) && $0.mediaType == .video }
+        selection.selectedItems(in: displayedItems).filter { $0.mediaType == .video }
     }
 
     /// 現在の選択すべて（表示順、画像も含む）。削除の確認で何を消すのか見せるために使う。
     private var selectedItems: [VideoItem] {
-        displayedItems.filter { selectedVideoIDs.contains($0.id) }
+        selection.selectedItems(in: displayedItems)
     }
 
     /// 実際に並べる列数。グリッドの組み立てと矢印キーの上下移動が必ず同じ値を見るように、
@@ -151,14 +150,14 @@ struct LibraryCategoryView: View {
         // displayedItems（フィルタ＋ソート）は1回の描画につき1回だけ計算し、toolbar/sheetも含めて使い回す。
         let items = displayedItems
         let videoItems = items.filter { $0.mediaType == .video }
-        let selectedItems = items.filter { selectedVideoIDs.contains($0.id) && $0.mediaType == .video }
+        let selectedItems = selection.selectedItems(in: items).filter { $0.mediaType == .video }
 
         return VStack(spacing: 0) {
             LibraryPageHeader(title: pageTitle, subtitle: pageSubtitle, count: items.count)
             ZStack {
                 Color.clear
                     .contentShape(Rectangle())
-                    .onTapGesture { selectedVideoIDs.removeAll(); lastSelectedVideoID = nil }
+                    .onTapGesture { selection.clearSelectionAndAnchor() }
 
                 if items.isEmpty {
                     emptyState
@@ -202,9 +201,9 @@ struct LibraryCategoryView: View {
                         }
                     }
                 }
-                if !selectedVideoIDs.isEmpty {
+                if !selection.isEmpty {
                     ToolbarItem(placement: .primaryAction) {
-                        Button { dataManager.restoreFromTrash(videoIDs: Array(selectedVideoIDs)); selectedVideoIDs.removeAll() } label: {
+                        Button { dataManager.restoreFromTrash(videoIDs: Array(selection.selectedIDs)); selection.clear() } label: {
                             Label("元に戻す", systemImage: "arrow.uturn.backward")
                         }
                     }
@@ -225,9 +224,9 @@ struct LibraryCategoryView: View {
                         }
                     }
                 }
-                if !selectedVideoIDs.isEmpty {
+                if !selection.isEmpty {
                     ToolbarItem(placement: .primaryAction) {
-                        Text("\(selectedVideoIDs.count)項目を選択中")
+                        Text("\(selection.count)項目を選択中")
                             .font(.appMicro)
                             .foregroundStyle(.secondary)
                     }
@@ -287,7 +286,7 @@ struct LibraryCategoryView: View {
                         .help("選択した動画を指定数で分割して同時再生")
                     }
                 }
-                if !selectedVideoIDs.isEmpty {
+                if !selection.isEmpty {
                     // 以前は右クリックメニューでしか一括削除できず、多数選択後の
                     // 操作先が分かりにくかったため、他画面と同じ削除ボタンをツールバーにも出す。
                     // 削除は必ず「ゴミ箱に入れる」か「完全に削除」かを確認してから実行する。
@@ -299,7 +298,7 @@ struct LibraryCategoryView: View {
                     }
                 }
             }
-            if !selectedVideoIDs.isEmpty {
+            if !selection.isEmpty {
                 ToolbarItem(placement: .primaryAction) {
                     Button(action: exportSelectedItems) {
                         Label("エクスポート", systemImage: "square.and.arrow.up")
@@ -322,7 +321,7 @@ struct LibraryCategoryView: View {
         .appConfirmationPanel("再生履歴を消去しますか？", isPresented: $showClearHistoryAlert, titleVisibility: .visible) {
             Button("消去", role: .destructive) {
                 watchState.clearHistory()
-                selectedVideoIDs.removeAll()
+                selection.clear()
             }
             Button("キャンセル", role: .cancel) {}
         } message: {
@@ -338,18 +337,18 @@ struct LibraryCategoryView: View {
                 items: self.selectedItems,
                 dataManager: dataManager,
                 onMoveToAppTrash: isTrash ? nil : {
-                    dataManager.moveToTrash(videoIDs: Array(selectedVideoIDs))
-                    selectedVideoIDs.removeAll()
+                    dataManager.moveToTrash(videoIDs: Array(selection.selectedIDs))
+                    selection.clear()
                 },
                 onDeleteCompletely: {
-                    dataManager.deleteVideos(videoIDs: Array(selectedVideoIDs))
-                    selectedVideoIDs.removeAll()
+                    dataManager.deleteVideos(videoIDs: Array(selection.selectedIDs))
+                    selection.clear()
                 },
                 onMoveToSystemTrash: {
                     dataManager.moveMediaFilesToSystemTrash(
-                        videoIDs: Array(selectedVideoIDs)
+                        videoIDs: Array(selection.selectedIDs)
                     )
-                    selectedVideoIDs.removeAll()
+                    selection.clear()
                 }
             )
         }
@@ -361,7 +360,7 @@ struct LibraryCategoryView: View {
                       let newID = dataManager.createAlbum(name: name, type: .mixed) else { return }
                 dataManager.addVideosToAlbum(videoIDs: pendingMoveVideoIDs, albumID: newID)
                 pendingMoveVideoIDs = []
-                selectedVideoIDs.removeAll()
+                selection.clear()
             }
             Button("キャンセル", role: .cancel) { pendingMoveVideoIDs = [] }
         } message: {
@@ -413,13 +412,12 @@ struct LibraryCategoryView: View {
                         MediaGridItem(
                             video: video,
                             dataManager: dataManager,
-                            isSelected: selectedVideoIDs.contains(video.id),
+                            isSelected: selection.contains(video.id),
                             showTitle: appSettings.showTitles,
                             showImportDate: appSettings.showImportDates,
                             showRemoveFromAlbum: false,
                             onSingleTap: { flags in
-                                handleSelection(for: video, in: items, flags: flags)
-                                focusedVideoID = video.id
+                                selection.click(video.id, in: items.map(\.id), modifiers: flags)
                                 // クリック後もそのまま矢印キーで送れるようにフォーカスを戻す。
                                 isGridFocused = true
                             },
@@ -431,18 +429,18 @@ struct LibraryCategoryView: View {
                             onDelete: { dataManager.deleteVideos(videoIDs: targetIDs(for: video)) },
                             isTrashView: isTrash,
                             onToggleFavorite: { dataManager.toggleFavorite(videoIDs: targetIDs(for: video)) },
-                            onMoveToTrash: { dataManager.moveToTrash(videoIDs: targetIDs(for: video)); selectedVideoIDs.removeAll() },
+                            onMoveToTrash: { dataManager.moveToTrash(videoIDs: targetIDs(for: video)); selection.clear() },
                             onMoveToSystemTrash: {
                                 dataManager.moveMediaFilesToSystemTrash(
                                     videoIDs: targetIDs(for: video)
                                 )
-                                selectedVideoIDs.removeAll()
+                                selection.clear()
                             },
-                            onRestore: { dataManager.restoreFromTrash(videoIDs: targetIDs(for: video)); selectedVideoIDs.removeAll() },
+                            onRestore: { dataManager.restoreFromTrash(videoIDs: targetIDs(for: video)); selection.clear() },
                             currentAlbumID: nil,
                             onMoveToAlbum: { targetID in
                                 dataManager.addVideosToAlbum(videoIDs: targetIDs(for: video), albumID: targetID)
-                                selectedVideoIDs.removeAll()
+                                selection.clear()
                             },
                             onMoveToNewAlbum: {
                                 pendingMoveVideoIDs = targetIDs(for: video)
@@ -452,7 +450,7 @@ struct LibraryCategoryView: View {
                             onAnalyzeScenes: !isTrash && video.mediaType == .video ? {
                                 onAnalyzeScenes(video)
                             } : nil,
-                            affectedItems: menuTargets(for: video, in: items),
+                            affectedItems: selection.targetItems(for: video, in: items),
                             onRemoveFromList: listRemoval(for: video)
                         )
                         .id(video.id)
@@ -466,7 +464,7 @@ struct LibraryCategoryView: View {
             // フォーカスはグリッド全体で1つだけ持つ。セルごとに .focusable() を付けると、
             // SwiftUI 標準の矢印キーによるフォーカス送りが自前の「index ± 列数」移動と同時に走り、
             // 1回の入力で二重に動いたり斜めに飛んだりする（列数によって挙動が変わって見える原因）。
-            // どのセルを指しているかは focusedVideoID（ただの @State）で持つ。
+            // どのセルを指しているかは selection.focusedID（ただの @State）で持つ。
             .focusable()
             .focusEffectDisabled()
             .focused($isGridFocused)
@@ -476,7 +474,7 @@ struct LibraryCategoryView: View {
             .onKeyPress(phases: .down) { press in handleKey(press, items: items, proxy: proxy) }
             .onAppear {
                 isGridFocused = true
-                if focusedVideoID == nil, let first = items.first { focusedVideoID = first.id }
+                if selection.focusedID == nil, let first = items.first { selection.focusedID = first.id }
             }
         }
     }
@@ -492,27 +490,7 @@ struct LibraryCategoryView: View {
     }
 
     private func targetIDs(for video: VideoItem) -> [UUID] {
-        if selectedVideoIDs.contains(video.id) && selectedVideoIDs.count > 1 { return Array(selectedVideoIDs) }
-        return [video.id]
-    }
-
-    /// `targetIDs` と同じ対象を、確認文へ出すために表示順の項目として返す。
-    private func menuTargets(for video: VideoItem, in items: [VideoItem]) -> [VideoItem] {
-        guard selectedVideoIDs.contains(video.id), selectedVideoIDs.count > 1 else { return [video] }
-        return items.filter { selectedVideoIDs.contains($0.id) }
-    }
-
-    private func handleSelection(for video: VideoItem, in videos: [VideoItem], flags: NSEvent.ModifierFlags) {
-        if flags.contains(.shift), let lastID = lastSelectedVideoID,
-           let lastIndex = videos.firstIndex(where: { $0.id == lastID }),
-           let currentIndex = videos.firstIndex(where: { $0.id == video.id }) {
-            let range = min(lastIndex, currentIndex)...max(lastIndex, currentIndex)
-            for id in videos[range].map({ $0.id }) { selectedVideoIDs.insert(id) }
-        } else if flags.contains(.command) {
-            if selectedVideoIDs.contains(video.id) { selectedVideoIDs.remove(video.id) } else { selectedVideoIDs.insert(video.id); lastSelectedVideoID = video.id }
-        } else {
-            selectedVideoIDs = [video.id]; lastSelectedVideoID = video.id
-        }
+        selection.targetIDs(for: video.id)
     }
 
     private func handleKey(_ press: KeyPress, items: [VideoItem], proxy: ScrollViewProxy) -> KeyPress.Result {
@@ -527,11 +505,7 @@ struct LibraryCategoryView: View {
             playFocused(items: items); return .handled
         }
 
-        guard let focused = focusedVideoID, items.contains(where: { $0.id == focused }) else {
-            let first = items[0].id
-            focusedVideoID = first; selectedVideoIDs = [first]; lastSelectedVideoID = first
-            return .handled
-        }
+        if selection.focusFirstIfNeeded(in: items) { return .handled }
 
         guard let direction = MediaGridNavigation.direction(for: press) else { return .ignored }
         return moveFocus(direction, items: items, proxy: proxy) != nil ? .handled : .ignored
@@ -545,16 +519,7 @@ struct LibraryCategoryView: View {
         items: [VideoItem],
         proxy: ScrollViewProxy
     ) -> VideoItem? {
-        guard let focused = focusedVideoID,
-              let index = items.firstIndex(where: { $0.id == focused }),
-              let next = MediaGridNavigation.nextIndex(
-                  from: index, direction: direction, columnCount: columnCount, itemCount: items.count
-              ) else { return nil }
-
-        let item = items[next]
-        focusedVideoID = item.id
-        selectedVideoIDs = [item.id]
-        lastSelectedVideoID = item.id
+        guard let item = selection.moveFocus(direction, in: items, columnCount: columnCount) else { return nil }
         withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(item.id, anchor: .center) }
         return item
     }
@@ -583,27 +548,27 @@ struct LibraryCategoryView: View {
             return .handled
         } else if MediaShortcutSettings.matches(.libraryDelete, press: press) {
             ensureSelectionForFocusedItem(in: items)
-            if !selectedVideoIDs.isEmpty { showBulkDeleteConfirmation = true }
+            if !selection.isEmpty { showBulkDeleteConfirmation = true }
             return .handled
         } else if MediaShortcutSettings.matches(.libraryMoveToTrash, press: press) {
             guard !isTrash else { return .handled }
             ensureSelectionForFocusedItem(in: items)
-            if !selectedVideoIDs.isEmpty {
-                dataManager.moveToTrash(videoIDs: Array(selectedVideoIDs))
-                selectedVideoIDs.removeAll()
+            if !selection.isEmpty {
+                dataManager.moveToTrash(videoIDs: Array(selection.selectedIDs))
+                selection.clear()
             }
             return .handled
         } else if MediaShortcutSettings.matches(.libraryRestoreFromTrash, press: press) {
             guard isTrash else { return .handled }
             ensureSelectionForFocusedItem(in: items)
-            if !selectedVideoIDs.isEmpty {
-                dataManager.restoreFromTrash(videoIDs: Array(selectedVideoIDs))
-                selectedVideoIDs.removeAll()
+            if !selection.isEmpty {
+                dataManager.restoreFromTrash(videoIDs: Array(selection.selectedIDs))
+                selection.clear()
             }
             return .handled
         } else if MediaShortcutSettings.matches(.libraryExport, press: press) {
             ensureSelectionForFocusedItem(in: items)
-            if !selectedVideoIDs.isEmpty { exportSelectedItems() }
+            if !selection.isEmpty { exportSelectedItems() }
             return .handled
         } else if MediaShortcutSettings.matches(.libraryRandomPlay, press: press) {
             guard !isTrash else { return .handled }
@@ -646,7 +611,7 @@ struct LibraryCategoryView: View {
         let selected = selectedVideoItems
         if selected.count > 1 {
             startMultiPlayback(selected)
-        } else if let focused = focusedVideoID, let item = items.first(where: { $0.id == focused }) {
+        } else if let focused = selection.focusedID, let item = items.first(where: { $0.id == focused }) {
             open(item)
         } else if let first = items.first {
             open(first)
@@ -654,13 +619,7 @@ struct LibraryCategoryView: View {
     }
 
     private func primaryTarget(in items: [VideoItem]) -> VideoItem? {
-        if let focused = focusedVideoID, let item = items.first(where: { $0.id == focused }) {
-            return item
-        }
-        if let selectedID = selectedVideoIDs.first, let item = items.first(where: { $0.id == selectedID }) {
-            return item
-        }
-        return items.first
+        selection.primaryTarget(in: items)
     }
 
     /// 選択中の動画を Finder と同じクイックルックパネルで開く（動画専用。画像は対象外）。
@@ -669,7 +628,7 @@ struct LibraryCategoryView: View {
     /// 大きなアルバムで Space を押すたびに数千回のファイルIOが走ってしまうから。
     private func quickLookFocusedVideo(in items: [VideoItem], proxy: ScrollViewProxy) {
         guard let target = primaryTarget(in: items), target.mediaType == .video else { return }
-        var candidates = selectedVideoIDs.count > 1 ? items.filter { selectedVideoIDs.contains($0.id) } : []
+        var candidates = selection.count > 1 ? items.filter { selection.contains($0.id) } : []
         if !candidates.contains(where: { $0.id == target.id }) { candidates = [target] }
 
         let targets = QuickLookPreviewController.previewTargets(in: candidates, focusedOn: target) {
@@ -687,10 +646,7 @@ struct LibraryCategoryView: View {
     }
 
     private func ensureSelectionForFocusedItem(in items: [VideoItem]) {
-        guard selectedVideoIDs.isEmpty, let item = primaryTarget(in: items) else { return }
-        selectedVideoIDs = [item.id]
-        lastSelectedVideoID = item.id
-        focusedVideoID = item.id
+        selection.ensureSelectionForPrimaryTarget(in: items)
     }
 
     @MainActor
@@ -706,18 +662,18 @@ struct LibraryCategoryView: View {
         await Task.yield()
 
         let availableIDs = Set(displayedItems.map(\.id))
-        selectedVideoIDs = state.selectedMediaIDs.intersection(availableIDs)
-        focusedVideoID = state.focusedMediaID.flatMap {
+        selection.selectedIDs = state.selectedMediaIDs.intersection(availableIDs)
+        selection.focusedID = state.focusedMediaID.flatMap {
             availableIDs.contains($0) ? $0 : nil
         }
-        lastSelectedVideoID = state.selectionAnchorMediaID.flatMap {
+        selection.anchorID = state.selectionAnchorMediaID.flatMap {
             availableIDs.contains($0) ? $0 : nil
         }
         isGridFocused = true
 
         let targetID = state.scrollTargetMediaID.flatMap {
             availableIDs.contains($0) ? $0 : nil
-        } ?? focusedVideoID
+        } ?? selection.focusedID
 
         if let targetID {
             for _ in 0..<3 {
@@ -732,10 +688,10 @@ struct LibraryCategoryView: View {
 
     private func rememberGridState(opening mediaID: UUID? = nil) {
         let restoredSelection: Set<UUID>
-        if let mediaID, !selectedVideoIDs.contains(mediaID) {
+        if let mediaID, !selection.contains(mediaID) {
             restoredSelection = [mediaID]
         } else {
-            restoredSelection = selectedVideoIDs
+            restoredSelection = selection.selectedIDs
         }
 
         let scope: PlaybackCoordinator.LibraryScope = categoryScope
@@ -743,9 +699,9 @@ struct LibraryCategoryView: View {
             PlaybackCoordinator.LibraryReturnState(
                 scope: scope,
                 selectedMediaIDs: restoredSelection,
-                focusedMediaID: mediaID ?? focusedVideoID,
-                selectionAnchorMediaID: mediaID ?? lastSelectedVideoID,
-                scrollTargetMediaID: scrollTargetMediaID ?? mediaID ?? focusedVideoID,
+                focusedMediaID: mediaID ?? selection.focusedID,
+                selectionAnchorMediaID: mediaID ?? selection.anchorID,
+                scrollTargetMediaID: scrollTargetMediaID ?? mediaID ?? selection.focusedID,
                 searchText: searchText
             )
         )
@@ -789,8 +745,8 @@ struct LibraryCategoryView: View {
     /// 選択した項目のコピーを指定フォルダへ書き出す（元ファイルが失われた場合の安全弁）。
     private func exportSelectedItems() {
         // runModal はネストしたイベントループを回すため、パネル表示中もタイマーやHTTP起因の
-        // 状態変更で selectedVideoIDs が変わりうる。対象はパネルを開く「前」に確定させる。
-        let ids = Array(selectedVideoIDs)
+        // 状態変更で選択が変わりうる。対象はパネルを開く「前」に確定させる。
+        let ids = Array(selection.selectedIDs)
         guard !ids.isEmpty else { return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
@@ -821,7 +777,7 @@ struct LibraryCategoryView: View {
         if isHistory {
             return ("履歴から削除", {
                 watchState.removeHistory(videoIDs: targetIDs(for: video))
-                selectedVideoIDs.removeAll()
+                selection.clear()
             })
         }
         if isContinueWatching {
@@ -830,7 +786,7 @@ struct LibraryCategoryView: View {
             return ("続きを見るから外す", {
                 for id in targetIDs(for: video) { watchState.markFinished(videoID: id) }
                 watchState.publishPendingChanges()
-                selectedVideoIDs.removeAll()
+                selection.clear()
             })
         }
         return nil

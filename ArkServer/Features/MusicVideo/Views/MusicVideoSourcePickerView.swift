@@ -9,8 +9,8 @@ import SwiftUI
 /// 動画は、サムネイルを見ながら1本ずつ選べる。数百のアルバムや千本以上の動画から探せるよう、
 /// 検索・並べ替え・絞り込みを備える。
 struct MusicVideoSourcePickerView: View {
-  @ObservedObject var viewModel: MusicVideoViewModel
-  @ObservedObject var dataManager: LibraryViewModel
+  @Bindable var viewModel: MusicVideoViewModel
+  let dataManager: LibraryViewModel
   let close: () -> Void
 
   /// 右に出す動画の範囲。
@@ -551,7 +551,7 @@ struct MusicVideoSourcePickerView: View {
 private struct MusicVideoSourceThumbnail: View {
   let video: VideoItem
   let dataManager: LibraryViewModel
-  @EnvironmentObject private var appSettings: AppSettings
+  @Environment(AppSettings.self) private var appSettings
   @State private var image: NSImage?
 
   var body: some View {

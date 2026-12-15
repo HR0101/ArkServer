@@ -3,10 +3,12 @@ import SwiftUI
 
 // MARK: - メインビュー
 struct ContentView: View {
-    @StateObject private var viewModel: AppViewModel
-    @ObservedObject private var dataManager: LibraryViewModel
-    @ObservedObject private var playbackCoordinator: PlaybackCoordinator
-    @ObservedObject private var appSettings: AppSettings
+    /// アプリ全体の状態（@Observable．#109）。ArkServerApp が 1 回だけ作って渡す。画面の選択などの束縛を作るので @Bindable。
+    @Bindable private var viewModel: AppViewModel
+    private let dataManager: LibraryViewModel
+    private let playbackCoordinator: PlaybackCoordinator
+    /// アプリ全体の設定（@Observable．#109）。body で読んだ項目だけが追跡される。
+    private let appSettings: AppSettings
     /// サイドバーの幅。UserDefaults に保存し、ドラッグまたはキーボード操作で可変にできる。
     @AppStorage(SidebarLayoutMetrics.widthDefaultsKey) private var storedSidebarWidth: Double = Double(SidebarLayoutMetrics.defaultWidth)
     @State private var sidebarDragStartWidth: CGFloat?
@@ -16,23 +18,11 @@ struct ContentView: View {
         SidebarLayoutMetrics.clampedWidth(CGFloat(storedSidebarWidth))
     }
 
-    init() {
-        let viewModel = AppViewModel()
-        _viewModel = StateObject(wrappedValue: viewModel)
-        _dataManager = ObservedObject(wrappedValue: viewModel.dataManager)
-        _playbackCoordinator = ObservedObject(
-            wrappedValue: viewModel.playbackCoordinator
-        )
-        _appSettings = ObservedObject(wrappedValue: viewModel.appSettings)
-    }
-
     init(viewModel: AppViewModel) {
-        _viewModel = StateObject(wrappedValue: viewModel)
-        _dataManager = ObservedObject(wrappedValue: viewModel.dataManager)
-        _playbackCoordinator = ObservedObject(
-            wrappedValue: viewModel.playbackCoordinator
-        )
-        _appSettings = ObservedObject(wrappedValue: viewModel.appSettings)
+        _viewModel = Bindable(viewModel)
+        self.dataManager = viewModel.dataManager
+        self.playbackCoordinator = viewModel.playbackCoordinator
+        self.appSettings = viewModel.appSettings
     }
 
     var body: some View {
@@ -96,10 +86,10 @@ struct ContentView: View {
         .tint(NeomorphicTheme.accent)
         .toggleStyle(AppToggleStyle())
         .preferredColorScheme(appSettings.neomorphicDarkBase ? .dark : .light)
-        .environmentObject(playbackCoordinator)
-        .environmentObject(viewModel.remotePlaybackSession)
-        .environmentObject(appSettings)
-        .environmentObject(viewModel.watchState)
+        .environment(playbackCoordinator)
+        .environment(viewModel.remotePlaybackSession)
+        .environment(appSettings)
+        .environment(viewModel.watchState)
         .focusedSceneValue(
             \.appMenuContext,
             dataManager.isStorageReady ? appMenuContext : nil
@@ -188,7 +178,7 @@ struct ContentView: View {
                     : .normal,
                 onClose: playbackCoordinator.closeVariantFinder
             )
-            .environmentObject(viewModel.variantFinder)
+            .environment(viewModel.variantFinder)
             .appSheet()
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(
@@ -521,8 +511,8 @@ struct ContentView: View {
 
 /// 保存先・保存結果の警告バナー．保存に失敗したときと，読み取り専用で開いているときに，画面の上部へ出す．
 private struct StorageStatusBanners: View {
-    @ObservedObject var library: LibraryViewModel
-    @ObservedObject var server: ServerViewModel
+    let library: LibraryViewModel
+    let server: ServerViewModel
 
     var body: some View {
         VStack(spacing: 8) {

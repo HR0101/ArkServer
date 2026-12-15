@@ -269,25 +269,24 @@ extension LibraryViewModel {
     ///
     /// 以前は Mac 本体の `library.json`（`VideoItem.isFavorite`）と，ブラウザ・iOS の `websync.json` の 2 か所に
     /// 持ち，双方向に同期していた。置き場を `websync.json` のひとつにしたので，同期は無い。
-    /// - 置き場が変わると，この画面側(`objectWillChange`)へ知らせ，一覧が描き直される。
+    /// - 置き場（WatchStateStore）もこのクラスも @Observable なので（#109），お気に入りを読む画面は，
+    ///   置き場の変化を直接追跡する（以前のように，この画面側へ送り直す必要はない）。
     /// - 旧版が `library.json` に残したお気に入りは，ライブラリを読み終えた時点で 1 回だけ置き場へ移す。
     func attachFavoriteStore(_ store: WatchStateStore) {
         favoriteStore = store
         favoriteObservers.removeAll()
 
-        store.$favorites
-            .dropFirst()
-            .sink { [weak self] _ in self?.objectWillChange.send() }
-            .store(in: &favoriteObservers)
-
-        $videos
-            .filter { !$0.isEmpty }
-            .first()
-            .sink { [weak self] _ in
-                // videos の通知を受けている最中に videos を書き換えると入れ子の送信になる。次のループへ送る。
-                Task { @MainActor [weak self] in self?.migrateLegacyFavorites() }
-            }
-            .store(in: &favoriteObservers)
+        // ライブラリを読み終えた（videos が空でなくなった）時点で 1 回だけ移す。
+        // 見張りは videos が書き換わったあと（次のループ）で呼ぶので，入れ子の書き換えにはならない。
+        var hasMigrated = false
+        ObservationChangeWatcher.watch { [weak self] in
+            _ = self?.videos
+        } onChange: { [weak self] in
+            guard let self, !hasMigrated, !self.videos.isEmpty else { return }
+            hasMigrated = true
+            self.migrateLegacyFavorites()
+        }
+        .store(in: &favoriteObservers)
     }
 
     /// 旧版の `library.json` に残るお気に入りを，置き場へ移す(1 回だけ)。

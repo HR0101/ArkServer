@@ -4,7 +4,8 @@ import SwiftUI
 
 /// 曲の横に置く、試聴の再生/停止ボタン。再生中は、まわりに進み具合を出す。
 struct MusicPreviewButton: View {
-  @ObservedObject var preview: MusicPreviewPlayer
+  /// 試聴（@Observable．#109）。
+  let preview: MusicPreviewPlayer
   let url: URL
   let action: () -> Void
 

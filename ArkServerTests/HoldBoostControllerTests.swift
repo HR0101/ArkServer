@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import Testing
 @testable import ArkServer
 
@@ -189,6 +190,34 @@ struct HoldBoostControllerTests {
         #expect(fixture.player.calls == [.begin(2.0), .end(restoresPause: false)])
         #expect(fixture.controller.activeBoostRate == nil)
         #expect(fixture.announcements.messages.last == "元の速度に戻りました")
+    }
+
+    /// 「2x ▶▶」の表示（HoldBoostIndicatorOverlay）は倍率だけを読む．@Observable に移しても，
+    /// 長押しの始まりと終わりで表示へ通知されること（#109）．
+    @Test func boostRateChangesNotifyTheIndicator() async throws {
+        defer { cleanUp() }
+        let fixture = try makeFixture()
+        fixture.player.baseRateForHoldBoost = 1.0
+
+        let started = ChangeFlag()
+        withObservationTracking { _ = fixture.controller.activeBoostRate } onChange: { started.markChanged() }
+        fixture.controller.handleKeyDown(isRepeat: false)
+        await advance(fixture.clock, by: .milliseconds(300))
+        #expect(fixture.controller.activeBoostRate == 2.0)
+        #expect(started.isChanged, "長押しで速くなったら，表示へ通知される")
+
+        let ended = ChangeFlag()
+        withObservationTracking { _ = fixture.controller.activeBoostRate } onChange: { ended.markChanged() }
+        fixture.controller.handleKeyUp()
+        #expect(fixture.controller.activeBoostRate == nil)
+        #expect(ended.isChanged, "離したら，表示へ通知される")
+    }
+
+    private final class ChangeFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var changed = false
+        var isChanged: Bool { lock.withLock { changed } }
+        func markChanged() { lock.withLock { changed = true } }
     }
 
     @Test func longPressWhilePausedReturnsToPause() async throws {

@@ -3,7 +3,7 @@ import SwiftUI
 
 /// バックアップ世代一覧の確認、現在との差分比較、復元前退避付き復元を順番に進める対話型ウィザード。
 struct BackupRestoreWizardView: View {
-    @ObservedObject var dataManager: LibraryViewModel
+    let dataManager: LibraryViewModel
     @Environment(\.dismiss) private var dismiss
 
     enum Step {

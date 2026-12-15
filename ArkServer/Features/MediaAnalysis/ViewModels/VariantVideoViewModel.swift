@@ -1,5 +1,5 @@
-import Combine
 import Foundation
+import Observation
 
 private struct VariantPartialMatchInput: Sendable {
     let id: UUID
@@ -15,7 +15,8 @@ private struct VariantPartialMatchRecord: Sendable {
 }
 
 @MainActor
-final class VariantVideoViewModel: ObservableObject {
+@Observable
+final class VariantVideoViewModel {
     enum ScanPhase: Equatable {
         case idle
         case extractingFrames
@@ -48,22 +49,22 @@ final class VariantVideoViewModel: ObservableObject {
         var selectedItems: [VideoItem] { items.filter { selectedIDs.contains($0.id) } }
     }
 
-    @Published private(set) var isScanning = false
-    @Published private(set) var scannedCount = 0
-    @Published private(set) var totalCount = 0
-    @Published private(set) var groups: [Group] = []
+    private(set) var isScanning = false
+    private(set) var scannedCount = 0
+    private(set) var totalCount = 0
+    private(set) var groups: [Group] = []
     /// 尺は揃っていたのに指紋を作れなかった本数（フレームを起こせないファイル）。
-    @Published private(set) var unreadableCount = 0
+    private(set) var unreadableCount = 0
     /// 前回までに作った指紋をそのまま使えた本数（＝フレームを起こし直さずに済んだ本数）。
-    @Published private(set) var reusedCount = 0
-    @Published private(set) var searchMode: SearchMode = .normal
-    @Published private(set) var scanPhase: ScanPhase = .idle
-    @Published private(set) var comparedPairCount = 0
-    @Published private(set) var totalPairCount = 0
+    private(set) var reusedCount = 0
+    private(set) var searchMode: SearchMode = .normal
+    private(set) var scanPhase: ScanPhase = .idle
+    private(set) var comparedPairCount = 0
+    private(set) var totalPairCount = 0
 
     /// 尺の一致とみなす幅（秒）。差分書き出しは同じタイムラインから出すのでフレーム単位で揃うが、
     /// 書き出し設定が違うと末尾が数フレームずれることがあるので、少しだけ余裕を持たせる。
-    @Published var durationTolerance: Double = 0.2 {
+    var durationTolerance: Double = 0.2 {
         didSet { rescanIfIdle() }
     }
 
@@ -71,7 +72,7 @@ final class VariantVideoViewModel: ObservableObject {
     /// 実測では、衣装・状態だけが違うものは 2〜9、
     /// 同じ動きでもキャラが違えば 14〜19、まったく別の動画なら 26 以上に開く。
     /// 既定の 10 はその谷間に置いている。
-    @Published var maxAverageDistance: Double = 10 {
+    var maxAverageDistance: Double = 10 {
         didSet { rebuildGroups() }
     }
 
@@ -79,31 +80,32 @@ final class VariantVideoViewModel: ObservableObject {
     /// 名前は「無関係かどうか」はよく言い当てるが「別キャラかどうか」は言い当てられないので、
     /// 実測のフレーム距離の隔たり（差分 2〜9 / 別キャラ 14〜19）を名前だけで埋められない
     /// 大きさに既定を置いている。詳しくは `TitleSimilarity`。
-    @Published var titleInfluence: Double = 4 {
+    var titleInfluence: Double = 4 {
         didSet { rebuildGroups() }
     }
 
     /// 強制差分候補として扱う最小の尺差．通常差分と同じ動画を重複表示しないために使う．
-    @Published var minimumPartialDurationDifference: Double = 5 {
+    var minimumPartialDurationDifference: Double = 5 {
         didSet {
             guard !isScanning else { return }
             rebuildGroups()
         }
     }
 
+    // ここから下の内部の状態は，画面が読まないので，変更を追跡しない（#109）．
     /// 指紋は尺のしきい値を変えても使い回せるので、項目ごとに取っておく。
-    private var fingerprints: [UUID: VariantVideoDetector.Fingerprint] = [:]
+    @ObservationIgnored private var fingerprints: [UUID: VariantVideoDetector.Fingerprint] = [:]
     /// 強制差分候補用の，動画全体を2秒間隔で読んだ時間列指紋．
-    private var partialSignatures: [UUID: [PerceptualHash]] = [:]
-    private var buckets: [[VideoItem]] = []
-    private var scanTask: Task<Void, Never>?
-    private var partialMatchTask: Task<Void, Never>?
-    private var lastScanInput: ScanInput?
+    @ObservationIgnored private var partialSignatures: [UUID: [PerceptualHash]] = [:]
+    @ObservationIgnored private var buckets: [[VideoItem]] = []
+    @ObservationIgnored private var scanTask: Task<Void, Never>?
+    @ObservationIgnored private var partialMatchTask: Task<Void, Never>?
+    @ObservationIgnored private var lastScanInput: ScanInput?
     /// 最後まで探し終えた顔ぶれ。同じものを渡されたら結果をそのまま見せる。
     /// 途中で中止したときは埋めないので、次に開いたときに続きから進む。
-    private var completedScanKeys: [SearchMode: [UUID]] = [:]
+    @ObservationIgnored private var completedScanKeys: [SearchMode: [UUID]] = [:]
     /// 前回までに作った指紋の保存先。画面を閉じて再生して戻ってきても作り直さずに済ませる。
-    private var signatureStore: VariantSignatureStore?
+    @ObservationIgnored private var signatureStore: VariantSignatureStore?
 
     private struct ScanInput {
         var items: [VideoItem]

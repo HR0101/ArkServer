@@ -1,24 +1,41 @@
 import AVKit
-import Combine
 import Foundation
+import Observation
 
+/// 複数の動画を同時に流す。
+///
+/// `@Observable` で，画面は `@State` で持つ（#109）。`@State` は画面を作り直すたびに初期値を作るので，
+/// `init` ではプレイヤー（`SynchronizedPlayerGroup`）を作らない。プレイヤーの組は初めて使うときに作り，
+/// 画面へ出す `players` は，画面が出たときの `start()` で入れる。
 @MainActor
-final class MultiVideoPlayerViewModel: ObservableObject {
-    @Published var players: [AVPlayer] = []
-    @Published var commonCurrentTime: Double = 0
-    @Published var commonDuration: Double = 1.0
-    @Published private(set) var playbackRate: Double = 1.0
-    @Published private(set) var isAligningAudio = false
-    @Published private(set) var audioAlignmentOffsets: [Double]?
-    @Published private(set) var audioAlignmentNotice: String?
+@Observable
+final class MultiVideoPlayerViewModel {
+    private(set) var players: [AVPlayer] = []
+    var commonCurrentTime: Double = 0
+    var commonDuration: Double = 1.0
+    private(set) var playbackRate: Double = 1.0
+    private(set) var isAligningAudio = false
+    private(set) var audioAlignmentOffsets: [Double]?
+    private(set) var audioAlignmentNotice: String?
+    /// 再生・一時停止・一時的な速度を切り替えた回数。`isPlaying` が読むので，切り替えると画面が描き直される。
+    /// （再生状態はプレイヤーの組の中にあって追跡できないので，以前は `objectWillChange.send()` で描き直させていた。）
+    private var playbackStateRevision = 0
 
     let holdBoost: HoldBoostController
 
     /// 再生位置合わせ・一斉スタートの面倒はここが見る（差分切り替え再生と共通）。
-    private let group: SynchronizedPlayerGroup
-    private let sourceURLs: [URL]
-    private var isSliderEditing = false
-    private var audioAlignmentTask: Task<Void, Never>?
+    /// 初めて使うときに作る（作るとプレイヤーが動画の数だけできるので，`init` では作らない）。
+    @ObservationIgnored private var createdGroup: SynchronizedPlayerGroup?
+    private var group: SynchronizedPlayerGroup {
+        if let createdGroup { return createdGroup }
+        let made = makeGroup()
+        createdGroup = made
+        return made
+    }
+    @ObservationIgnored private let sourceURLs: [URL]
+    @ObservationIgnored private var isSliderEditing = false
+    @ObservationIgnored private var audioAlignmentTask: Task<Void, Never>?
+    @ObservationIgnored private var hasStarted = false
 
     /// タイル1枚ぶんの音声設定。並びは `players` と同じ＝画面の配置と同じ。
     struct TileAudio: Identifiable {
@@ -30,9 +47,9 @@ final class MultiVideoPlayerViewModel: ObservableObject {
         var pan: Float
     }
 
-    @Published var tileAudio: [TileAudio] = []
+    var tileAudio: [TileAudio] = []
     /// 処理タップへ値を渡す箱。`tileAudio` と同じ並び。
-    private var tapSettings: [AudioTapSettings] = []
+    @ObservationIgnored private var tapSettings: [AudioTapSettings] = []
 
     init(videos: [VideoItem], dataManager: LibraryViewModel, holdBoost: HoldBoostController? = nil) {
         self.holdBoost = holdBoost ?? HoldBoostController()
@@ -42,10 +59,8 @@ final class MultiVideoPlayerViewModel: ObservableObject {
         }
 
         self.sourceURLs = playable.map(\.1)
-        self.group = SynchronizedPlayerGroup(urls: self.sourceURLs)
-        self.players = group.players
 
-        let defaultPans = MultiPlayerLayout.defaultPans(for: players.count)
+        let defaultPans = MultiPlayerLayout.defaultPans(for: playable.count)
         self.tileAudio = playable.enumerated().map { index, entry in
             TileAudio(
                 id: index,
@@ -61,6 +76,20 @@ final class MultiVideoPlayerViewModel: ObservableObject {
             return settings
         }
 
+        self.holdBoost.player = self
+    }
+
+    /// 画面が出たときに 1 回だけ呼ぶ。プレイヤーの組を用意し，画面へ出す。
+    func start() {
+        guard !hasStarted else { return }
+        hasStarted = true
+        players = group.players
+    }
+
+    /// プレイヤーの組を作り，時間・尺の追従と，音声の処理タップを付ける。
+    /// 画面の描画中に初めて使われることもあるので，ここでは画面が読む値（`players` など）を書き換えない。
+    private func makeGroup() -> SynchronizedPlayerGroup {
+        let group = SynchronizedPlayerGroup(urls: sourceURLs)
         group.onDurationUpdate = { [weak self] duration in
             self?.commonDuration = duration
         }
@@ -68,13 +97,13 @@ final class MultiVideoPlayerViewModel: ObservableObject {
             guard let self, !self.isSliderEditing else { return }
             self.commonCurrentTime = time
         }
-        attachAudioProcessing()
-        self.holdBoost.player = self
+        attachAudioProcessing(to: group.players)
+        return group
     }
 
     /// 各プレイヤーの音声トラックに処理タップを挟む。
     /// トラックの読み込みは非同期なので、再生開始を待たせないように後から差し込む。
-    private func attachAudioProcessing() {
+    private func attachAudioProcessing(to players: [AVPlayer]) {
         for (index, player) in players.enumerated() {
             guard let item = player.currentItem, index < tapSettings.count else { continue }
             let settings = tapSettings[index]
@@ -132,7 +161,10 @@ final class MultiVideoPlayerViewModel: ObservableObject {
         }
     }
 
-    var isPlaying: Bool { group.isPlaying }
+    var isPlaying: Bool {
+        _ = playbackStateRevision
+        return group.isPlaying
+    }
 
     func setPlaybackRate(_ rate: Double) {
         group.setPlaybackRate(rate)
@@ -140,13 +172,13 @@ final class MultiVideoPlayerViewModel: ObservableObject {
     }
 
     func playAll() {
-        objectWillChange.send()
+        playbackStateRevision += 1
         group.play()
     }
 
     func pauseAll() {
         holdBoost.interrupt(.playbackPausedExternally)
-        objectWillChange.send()
+        playbackStateRevision += 1
         group.pause()
     }
 
@@ -206,7 +238,8 @@ final class MultiVideoPlayerViewModel: ObservableObject {
         audioAlignmentTask?.cancel()
         audioAlignmentTask = nil
         holdBoost.reset()
-        group.cleanup()
+        // 一度も作っていなければ，片付けのためだけに作らない。
+        createdGroup?.cleanup()
         players.removeAll()
     }
 }
@@ -225,12 +258,12 @@ extension MultiVideoPlayerViewModel: HoldBoostPlayer {
     }
 
     func beginTemporaryRate(_ rate: Double) {
-        objectWillChange.send()
+        playbackStateRevision += 1
         group.beginTemporaryRate(rate)
     }
 
     func endTemporaryRate(restoresPause: Bool) {
-        objectWillChange.send()
+        playbackStateRevision += 1
         group.endTemporaryRate(restoresPause: restoresPause)
     }
 }

@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import Observation
 
 /// Mac アプリ本体の「視聴位置」と「再生履歴」。
 ///
@@ -9,22 +10,25 @@ import Foundation
 ///
 /// 表示用の辞書（`progress` / `lastPlayed`）を再生のたびに更新すると、
 /// ミニプレイヤーで裏に出している一覧が数秒おきに全再描画されてしまう。
-/// そのため書き込みは即座に保管庫へ送りつつ、`@Published` への反映は
+/// そのため書き込みは即座に保管庫へ送りつつ、表示用の値への反映は
 /// 動画の切り替え・一時停止・プレイヤーを閉じた時など区切りの良い所でだけ行う。
+/// （`@Observable`．#109。保管庫の最新値などの内部の値は `@ObservationIgnored` にして，
+/// 区切りの良い所で写す表示用の値だけが画面へ通知されるようにしている。）
 @MainActor
-final class WatchStateStore: ObservableObject {
+@Observable
+final class WatchStateStore {
 
     /// 一覧のサムネイルに出す視聴済みバー用（秒）。
-    @Published private(set) var progress: [UUID: Double] = [:]
+    private(set) var progress: [UUID: Double] = [:]
     /// 「最後に再生した日時」での並べ替え用。
-    @Published private(set) var lastPlayed: [UUID: Date] = [:]
+    private(set) var lastPlayed: [UUID: Date] = [:]
     /// 再生履歴の並び（新しい順）。「再生履歴」アルバムはこの順番そのものが中身なので、
     /// 描画のたびに辞書を並べ替えずに済むよう、区切りの良い所で作り直して持っておく。
-    @Published private(set) var historyOrder: [UUID] = []
+    private(set) var historyOrder: [UUID] = []
     /// クライアント共有のお気に入り。**保管庫が知っている項目だけ**が入る
     /// （値が false のもの＝「外した」記録も含む）。知らない項目は欠損として扱い、
     /// 勝手に「お気に入りではない」と決めつけない。
-    @Published private(set) var favorites: [UUID: Bool] = [:]
+    private(set) var favorites: [UUID: Bool] = [:]
 
     /// 途中再開とみなす下限。数秒しか観ていない動画で毎回途中から始まるのを避ける。
     private let minimumResumeSeconds: Double = 5
@@ -35,15 +39,15 @@ final class WatchStateStore: ObservableObject {
     /// 前回の記録位置からこれ未満しか動いていなければ書かない（秒）。
     private let recordMinimumDeltaSeconds: Double = 2
 
-    private let store: WebSyncStore
+    @ObservationIgnored private let store: WebSyncStore
     /// 保管庫の最新値。`@Published` はここから区切りの良い所で写す。
-    private var liveProgress: [UUID: Double] = [:]
-    private var liveLastPlayed: [UUID: Date] = [:]
+    @ObservationIgnored private var liveProgress: [UUID: Double] = [:]
+    @ObservationIgnored private var liveLastPlayed: [UUID: Date] = [:]
     /// 表示用の辞書へまだ反映していない書き込みがあるか。
-    private var hasUnpublishedChanges = false
+    @ObservationIgnored private var hasUnpublishedChanges = false
     /// 動画ごとの最後に保管庫へ書いた時刻（間引き用）。
-    private var lastRecordedAt: [UUID: Date] = [:]
-    private var externalChangeObserver: NSObjectProtocol?
+    @ObservationIgnored private var lastRecordedAt: [UUID: Date] = [:]
+    @ObservationIgnored private var externalChangeObserver: NSObjectProtocol?
 
     init(store: WebSyncStore) {
         self.store = store

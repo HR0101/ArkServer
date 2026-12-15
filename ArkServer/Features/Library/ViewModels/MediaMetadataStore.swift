@@ -1,16 +1,18 @@
 import Combine
 import Foundation
+import Observation
 
 /// 動画のタグ・5段階星評価・スマートアルバム定義を `WebSyncStore`（`websync.json`）経由で
 /// 双方向同期・管理するストア（#121）。
 @MainActor
-final class MediaMetadataStore: ObservableObject {
-  @Published private(set) var tagsByVideoID: [UUID: [String]] = [:]
-  @Published private(set) var ratingsByVideoID: [UUID: Int] = [:]
-  @Published private(set) var smartAlbums: [SmartAlbumRule] = []
+@Observable
+final class MediaMetadataStore {
+  private(set) var tagsByVideoID: [UUID: [String]] = [:]
+  private(set) var ratingsByVideoID: [UUID: Int] = [:]
+  private(set) var smartAlbums: [SmartAlbumRule] = []
 
-  private let store: WebSyncStore
-  private var externalChangeObserver: NSObjectProtocol?
+  @ObservationIgnored private let store: WebSyncStore
+  @ObservationIgnored private var externalChangeObserver: NSObjectProtocol?
 
   init(store: WebSyncStore) {
     self.store = store

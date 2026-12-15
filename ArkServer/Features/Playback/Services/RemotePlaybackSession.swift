@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import Observation
 
 struct RemotePlaybackSnapshot: Codable, Sendable {
   let isAvailable: Bool
@@ -50,13 +51,15 @@ struct RemotePlaybackOpenRequest: Codable, Sendable {
   let albumID: String?
 }
 
+/// `@Observable`（#109）．画面へは `.environment` で渡す．画面が読む値は無い（つなぐ・外すだけ）．
 @MainActor
-final class RemotePlaybackSession: ObservableObject {
+@Observable
+final class RemotePlaybackSession {
   nonisolated let snapshot = LockedBox(RemotePlaybackSnapshot.idle)
 
-  private weak var activeViewModel: VideoPlayerViewModel?
-  private weak var playbackCoordinator: PlaybackCoordinator?
-  private var subscriptions = Set<AnyCancellable>()
+  @ObservationIgnored private weak var activeViewModel: VideoPlayerViewModel?
+  @ObservationIgnored private weak var playbackCoordinator: PlaybackCoordinator?
+  @ObservationIgnored private var subscriptions = Set<AnyCancellable>()
 
   init(playbackCoordinator: PlaybackCoordinator) {
     self.playbackCoordinator = playbackCoordinator
@@ -66,24 +69,21 @@ final class RemotePlaybackSession: ObservableObject {
     activeViewModel = viewModel
     subscriptions.removeAll()
 
-    viewModel.$currentVideo
-      .sink { [weak self] _ in self?.refreshSnapshot() }
-      .store(in: &subscriptions)
-    viewModel.$currentTime
-      .sink { [weak self] _ in self?.refreshSnapshot() }
-      .store(in: &subscriptions)
-    viewModel.$duration
-      .sink { [weak self] _ in self?.refreshSnapshot() }
-      .store(in: &subscriptions)
-    viewModel.$isPlaybackPlaying
-      .sink { [weak self] _ in self?.refreshSnapshot() }
-      .store(in: &subscriptions)
-    viewModel.$volume
-      .sink { [weak self] _ in self?.refreshSnapshot() }
-      .store(in: &subscriptions)
-    viewModel.$isMuted
-      .sink { [weak self] _ in self?.refreshSnapshot() }
-      .store(in: &subscriptions)
+    // VideoPlayerViewModel は @Observable（#109）。リモコンに出す値のどれかが変わるたびに，
+    // 書き換わったあとの値で写しを作り直す（以前の @Published の購読は，書き換えの直前の値を読んでいた）。
+    // 再生画面は弱参照で持つ（閉じた画面を，この見張りが持ち続けないように）。
+    ObservationChangeWatcher.watch { [weak viewModel] in
+      guard let viewModel else { return }
+      _ = viewModel.currentVideo
+      _ = viewModel.currentTime
+      _ = viewModel.duration
+      _ = viewModel.isPlaybackPlaying
+      _ = viewModel.volume
+      _ = viewModel.isMuted
+    } onChange: { [weak self] in
+      self?.refreshSnapshot()
+    }
+    .store(in: &subscriptions)
 
     refreshSnapshot()
   }

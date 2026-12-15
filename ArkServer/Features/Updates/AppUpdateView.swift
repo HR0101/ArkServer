@@ -2,7 +2,8 @@ import AppKit
 import SwiftUI
 
 struct AppUpdateView: View {
-    @ObservedObject var updater: AppUpdater
+    /// @Observable（#109）。body で読んだ値だけが追跡される。
+    let updater: AppUpdater
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -483,7 +484,8 @@ private struct UpdateAccentButtonStyle: ButtonStyle {
 }
 
 struct UpdateSettingsSection: View {
-    @ObservedObject private var updater = AppUpdater.shared
+    /// 自動確認のスイッチの束縛を作るので @Bindable で持つ（#109）。
+    @Bindable private var updater = AppUpdater.shared
     var body: some View {
         SettingsSection(title: "バージョン") {
             SettingsGroup {
@@ -530,7 +532,8 @@ struct UpdateSettingsSection: View {
 
 /// Observes update availability independently of the library and playback views.
 struct AppUpdateAvailabilityButton: View {
-    @ObservedObject private var updater = AppUpdater.shared
+    /// @Observable（#109）。body で読んだ値だけが追跡される。
+    private let updater = AppUpdater.shared
 
     var body: some View {
         if case .available(let release) = updater.state {

@@ -4,6 +4,9 @@ on:
   push:
     branches:
       - main
+    paths-ignore:
+      - '.github/workflows/scripttracker-sign.yml'
+      - '.github/workflows/release.yml'
     tags:
       - 'v*.*.*'
   workflow_dispatch:

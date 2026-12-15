@@ -4,7 +4,8 @@ import SwiftUI
 ///
 /// コントローラーだけを監視する小さなビューに分け，表示の切り替えで再生画面全体を描き直さないようにする．
 struct HoldBoostIndicatorOverlay: View {
-    @ObservedObject var controller: HoldBoostController
+    /// @Observable（#109）。body で読んだ倍率だけが追跡される。
+    let controller: HoldBoostController
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// 出し入れのフェード時間（秒）．

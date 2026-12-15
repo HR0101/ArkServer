@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import Observation
 import SwiftUI
 
 // MARK: - 操作系の自動的な出し入れ
@@ -14,8 +15,12 @@ import SwiftUI
 // 通常再生（`VideoPlayerView`）だけはこれを使っていない。あちらは同じ表示条件で
 // 関連動画パネルやサムネイル帯まで出し分けており、素直にこの形へ収まらないため、
 // 先に入れた自前の実装をそのまま残してある（振る舞いと 2.5 秒という間隔は揃えてある）。
+//
+// `@Observable` で，各プレイヤーは `@State` で持つ（#109）。`@State` は画面を作り直すたびに初期値を作るが，
+// 残るのは最初の 1 つだけ。作り直しで生まれた分は，すぐ捨てられ，時計と購読は弱参照なので何もしない。
 @MainActor
-final class PlayerChromeController: ObservableObject {
+@Observable
+final class PlayerChromeController {
     /// 出したままにしておく理由。1つでも立っていれば引っ込めない。
     struct Hold: OptionSet, Sendable {
         let rawValue: Int
@@ -32,19 +37,25 @@ final class PlayerChromeController: ObservableObject {
     nonisolated static let autoHideSeconds: Double = 2.5
 
     /// 最近カーソルが動いたか。
-    @Published private(set) var isActive = true
+    private(set) var isActive = true
     /// 手動で出しっぱなしに固定しているか。
-    @Published private(set) var isPinned = false
-    @Published private(set) var holds: Hold = []
+    private(set) var isPinned = false
+    private(set) var holds: Hold = []
+    /// 支援技術の有効・無効が切り替わった回数。`isShown` が読むので，切り替わると画面が描き直される。
+    /// （支援技術の状態は追跡できない関数で読むので，以前は `objectWillChange.send()` で描き直させていた。）
+    private var assistiveStateRevision = 0
 
     /// 中身の出し分けはこれを見る。
     /// VoiceOver などの支援技術が使われている間は、ポインタを動かさずに操作するので、常に出しておく（#26）。
-    var isShown: Bool { isPinned || !holds.isEmpty || isActive || isAssistiveActive() }
+    var isShown: Bool {
+        _ = assistiveStateRevision
+        return isPinned || !holds.isEmpty || isActive || isAssistiveActive()
+    }
 
-    private var hideTask: Task<Void, Never>?
+    @ObservationIgnored private var hideTask: Task<Void, Never>?
     /// 支援技術（VoiceOver・スイッチコントロール）が使われているか。テストでは差し替える。
-    private let isAssistiveActive: @MainActor () -> Bool
-    private var assistiveObservation: AnyCancellable?
+    @ObservationIgnored private let isAssistiveActive: @MainActor () -> Bool
+    @ObservationIgnored private var assistiveObservation: AnyCancellable?
 
     /// 作った時点で引っ込めるまでの時計を動かし始める。
     /// 呼び出し側の `reveal()` 待ちにすると、それを書き忘れたプレイヤーで
@@ -64,7 +75,7 @@ final class PlayerChromeController: ObservableObject {
 
     /// 支援技術の有効・無効が切り替わった。有効になったら出し、無効になったら引っ込める時計を測り直す。
     func assistiveStateChanged() {
-        objectWillChange.send()
+        assistiveStateRevision += 1
         if isAssistiveActive() { reveal() } else { scheduleHide() }
     }
 

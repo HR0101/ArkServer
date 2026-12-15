@@ -49,8 +49,8 @@ public enum ServerAuthPolicy {
         return lockout.verify(pin: presentedPIN, expected: settings.pin, ip: ip)
     }
 
-    /// リクエストから PIN を取り出す．優先順位は `X-Auth-PIN` ヘッダ → `Authorization: Bearer <PIN>` → `HttpOnly` Cookie．
-    /// クエリパラメータ `?pin=` は #95 により全ルートで廃止済み（後方互換のため引数 `queryValue` は無視する）．
+    /// リクエストから PIN を取り出す．優先順位は `X-Auth-PIN` ヘッダ → `Authorization: Bearer <PIN>` → `?pin=`（メディア取得のみ）→ `HttpOnly` Cookie．
+    /// `?pin=` は，配布済みの iPhone アプリとの互換のため，`RequestGuard.allowsPINInQuery` が許す経路だけで受け付ける（#95 の段階 1）．
     public static func extractPIN(
         headerValue: String?,
         authorizationHeader: String? = nil,
@@ -63,7 +63,9 @@ public enum ServerAuthPolicy {
         if let bearerPIN = extractBearerToken(from: authorizationHeader) {
             return bearerPIN
         }
-        _ = (queryValue, method, path)
+        if RequestGuard.allowsPINInQuery(method: method, path: path), let queryValue, !queryValue.isEmpty {
+            return queryValue
+        }
         if let cookieHeader {
             for part in cookieHeader.split(separator: ";") {
                 let pair = part.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }

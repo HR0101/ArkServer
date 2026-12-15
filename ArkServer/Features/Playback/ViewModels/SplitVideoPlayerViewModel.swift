@@ -1,24 +1,33 @@
 import AVKit
-import Combine
 import Foundation
+import Observation
 
+/// 1 本の動画を N 分割して同時に流す。
+///
+/// `@Observable` で，画面は `@State` で持つ（#109）。`@State` は画面を作り直すたびに初期値を作るので，
+/// `init` ではプレイヤーを作らない（作り直しのたびに N 個の `AVPlayer` を作らないため）。
+/// プレイヤーを作るのは，画面が出たときの `start()`（1 回だけ）。
 @MainActor
-final class SplitVideoPlayerViewModel: ObservableObject {
-    @Published var players: [AVPlayer] = []
-    @Published var commonCurrentTime: Double = 0   // リードプレイヤー基準の再生位置
-    @Published var commonDuration: Double = 1.0     // 各セグメントの長さ
-    @Published var totalDuration: Double = 1.0      // 元動画の全体長
+@Observable
+final class SplitVideoPlayerViewModel {
+    private(set) var players: [AVPlayer] = []
+    var commonCurrentTime: Double = 0   // リードプレイヤー基準の再生位置
+    var commonDuration: Double = 1.0     // 各セグメントの長さ
+    var totalDuration: Double = 1.0      // 元動画の全体長
 
     let splitCount: Int
-    private let segmentDuration: Double
-    private let segmentOffsets: [Double]            // 各セグメントの開始秒
-    private var leadPlayer: AVPlayer?
-    private var leadObserver: Any?
-    private var isSliderEditing = false
-    private var boundaryObservers: [Any] = []
+    @ObservationIgnored private let url: URL
+    @ObservationIgnored private let segmentDuration: Double
+    @ObservationIgnored private let segmentOffsets: [Double]            // 各セグメントの開始秒
+    @ObservationIgnored private var leadPlayer: AVPlayer?
+    @ObservationIgnored private var leadObserver: Any?
+    @ObservationIgnored private var isSliderEditing = false
+    @ObservationIgnored private var boundaryObservers: [Any] = []
+    @ObservationIgnored private var hasStarted = false
 
     /// video: ローカルファイルURL, splitCount: 分割数 (2〜9), duration: 動画の尺(秒)
     init(url: URL, splitCount: Int, duration: TimeInterval) {
+        self.url = url
         self.splitCount = min(max(splitCount, 2), 9)
 
         let effectiveDuration = duration > 0 ? duration : 1.0
@@ -28,19 +37,20 @@ final class SplitVideoPlayerViewModel: ObservableObject {
         self.segmentDuration = segLen
         self.commonDuration = segLen
 
-        var offsets: [Double] = []
-        var pls: [AVPlayer] = []
-        for i in 0..<self.splitCount {
-            let offset = segLen * Double(i)
-            offsets.append(offset)
+        self.segmentOffsets = (0..<self.splitCount).map { segLen * Double($0) }
+    }
+
+    /// プレイヤーを作り，各区間の先頭へ合わせ，時間の追従と区間末尾のループを付ける。
+    /// 2 回目以降は何もしない（後片付けのあとも作り直さない。以前の作りと同じ）。
+    func start() {
+        guard !hasStarted else { return }
+        hasStarted = true
+        players = segmentOffsets.map { offset in
             let player = AVPlayer(url: url)
             player.seek(to: CMTime(seconds: offset, preferredTimescale: 600),
                         toleranceBefore: .zero, toleranceAfter: .zero)
-            pls.append(player)
+            return player
         }
-        self.segmentOffsets = offsets
-        self.players = pls
-
         setupLeadObserver()
         setupBoundaryObservers()
     }

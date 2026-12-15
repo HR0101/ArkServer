@@ -100,7 +100,7 @@ PIN 認証が有効なときは，**次の 5 ルートを除く全エンドポ�
 ## 認証とセキュリティ
 
 - **PIN の渡し方**：ヘッダ `X-Auth-PIN` を基本とします．Web UI は `POST /login` で発行される Cookie `pin`（`HttpOnly; SameSite=Strict`）を使います．
-- **`?pin=` クエリ**：ヘッダを付けられない画像・動画の取得に限り，`GET /thumbnail/:id` と `GET /video/:id` でだけ受け付けます．その他の API では無効です（URL は履歴やログに残りうるため）．
+- **`?pin=` クエリ**：ヘッダを付けられない画像・動画の取得に限り，`GET /thumbnail/:id` と `GET /video/:id` でだけ受け付けます．その他の API では無効です（URL は履歴やログに残りうるため）．配布済みの iPhone アプリとの互換のための経過措置で，本番の iPhone アプリが Cookie 認証の版になったのを確かめてから，別のリリースで全廃します（#95）．
 - **削除系の認可（`protectedDestructive`）**：`POST /server/shutdown`，`DELETE /albums/:id`，`POST /albums/delete`，`POST /deleteVideos`，`POST /deleteVideosCompletely`，`POST /moveVideosToSystemTrash`，`DELETE /trash`，`DELETE /video/:id/proxy` は，PIN 認証がオフでも，設定「認証オフでも削除操作にはPINを要求」がオンなら PIN を求めます．
 - **Host の検証（DNS Rebinding 対策）**：`Host` ヘッダが IP アドレス，`localhost`，ドットを含まない名前，`*.local`，この Mac のホスト名のいずれかでないと `403`（`forbidden_host`）を返します．Tailscale（MagicDNS）や Cloudflare Tunnel などの独自ホスト名で接続する場合は，Mac アプリの「設定 ＞ サーバー保護 ＞ リモートアクセス」から追加するか，ターミナルで次のように登録します（カンマ区切り・設定後はサーバー再起動が必要）．詳しくは[リモートアクセスガイド](remote-access.md)を参照してください．
 

@@ -228,7 +228,8 @@ defaults delete hr.AllServerForMac libraryStore
 
 - **初めて SQLite 版にすると，`library.json` を `library.sqlite` へ複製します**．一時ファイルに書き，件数・ID・並びの一致を確かめてから本来の名前にします．`library.json` は消さず，書き換えません．壊れている `library.json` は，空の SQLite に置き換えず，読み込みを失敗にします．
 - **移行後の変更は SQLite にだけ保存され，`library.json` は移行時点のまま古くなります．** json に戻すと，その古い内容で開きます．
-- バックアップの世代管理（`library.backup*.json`）は，SQLite 版にはまだありません．
+- **移行の直前に，`library.json` を `library.pre-sqlite.json` へ複製して残します**（最初の移行のときだけ．上書きしません）．json に戻して古い内容で上書きしてしまったときも，移行時点の内容をここから戻せます．
+- **バックアップの世代管理**: 読み込みに成功するたびに，その時点の内容を `library.backup.sqlite`（`.2`，`.3` まで 3 世代）に残します（`library.json` の `library.backup*.json` と同じ考え方．空のライブラリは，既にバックアップがあれば残しません）．`library.sqlite` が壊れていて，読めるバックアップがあれば，壊れたファイルを `library.corrupted-〇〇.sqlite` に退避して，新しい世代から順に戻します．読めるバックアップが無ければ，何も動かさずに止まります．
 - 手元の本物のライブラリで試す前に，使い捨ての置き場（環境変数 `ARKSERVER_DATA_PARENT`）で試してください．
 
 ## 本番のユーザーがいる状態での変更の出し方

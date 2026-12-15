@@ -3,7 +3,8 @@
 import SwiftUI
 
 struct AnalysisPlayerView: View {
-  @ObservedObject var viewModel: SceneExtractionViewModel
+  /// AppViewModel が持つ状態（#109）．body で読んだ項目だけが追跡される．
+  let viewModel: SceneExtractionViewModel
 
   private let seekInterval = 5.0
   private let playerCornerRadius: CGFloat = 10

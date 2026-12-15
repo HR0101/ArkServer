@@ -45,13 +45,13 @@ private struct PlayerCellView: View {
 }
 
 struct MultiVideoPlayerView: View {
-    @StateObject private var viewModel: MultiVideoPlayerViewModel
-    @EnvironmentObject private var coordinator: PlaybackCoordinator
+    @State private var viewModel: MultiVideoPlayerViewModel
+    @Environment(PlaybackCoordinator.self) private var coordinator
     @FocusState private var isFocused: Bool
     @State private var showShortcutHelp = false
     @State private var isAudioConsoleVisible = false
     /// 操作系の出し入れ（他のプレイヤーと共通）。
-    @StateObject private var chrome = PlayerChromeController()
+    @State private var chrome = PlayerChromeController()
     /// 一時停止中は操作系を出したままにしたいが、`viewModel.isPlaying` は
     /// 実際に走り出すまで真にならない。押した側の意思をこちらで持っておく。
     @State private var isPlayIntended = true
@@ -59,7 +59,8 @@ struct MultiVideoPlayerView: View {
     private let videoCount: Int
 
     init(videos: [VideoItem], dataManager: LibraryViewModel) {
-        _viewModel = StateObject(wrappedValue: MultiVideoPlayerViewModel(videos: videos, dataManager: dataManager))
+        // 作るだけ（プレイヤーは作らない）。プレイヤーを画面へ出すのは画面が出たとき（start）。
+        _viewModel = State(initialValue: MultiVideoPlayerViewModel(videos: videos, dataManager: dataManager))
         self.videoCount = videos.count
     }
 
@@ -158,10 +159,14 @@ struct MultiVideoPlayerView: View {
             return result
         }
         .onAppear {
+            viewModel.start()
             viewModel.playAll()
             isFocused = true
             chrome.reveal()
         }
+        // 一時停止したまま離席したときに画面が点きっぱなしにならないよう、実際の再生状態を
+        // コーディネーター（スリープ抑止の持ち主）へ伝える。揃え直しの一瞬の停止は，見張り側の猶予で知らせない（#110）。
+        .reportsPlaybackActivity(of: viewModel.players, to: coordinator)
         // コンソールのボタンやスライダーを押すとフォーカスがそちらへ移り、
         // 以降 .onKeyPress が効かなくなる。開閉のたびに本体へ戻しておく。
         .onChange(of: isAudioConsoleVisible) { _, visible in
@@ -359,7 +364,7 @@ struct MultiVideoPlayerView: View {
                 .font(.system(size: 12, weight: .medium).monospacedDigit())
                 .foregroundStyle(PlayerChrome.iconMuted)
                 .frame(minWidth: 44, alignment: .trailing)
-            Slider(value: $viewModel.commonCurrentTime, in: 0...max(viewModel.commonDuration, 0.1)) { isEditing in
+            Slider(value: Bindable(viewModel).commonCurrentTime, in: 0...max(viewModel.commonDuration, 0.1)) { isEditing in
                 viewModel.commonSliderEditingChanged(isEditing: isEditing)
             }
             .tint(.white.opacity(0.92))
@@ -438,18 +443,29 @@ struct MultiVideoPlayerView: View {
         .accessibilityLabel("再生速度")
     }
 
-    private func handleKeyPress(press: KeyPress) -> KeyPress.Result {
-        if MediaShortcutSettings.matches(.videoClose, press: press) {
-            coordinator.close()
-            return .handled
-        }
+    /// 同時再生が受け付けるショートカット（判定する順）。消音があり，±15 秒シークはない。
+    private static let keyActions: [MediaShortcutAction] = [
+        .videoPlayPause,
+        .videoToggleMute,
+        .videoRandomSeek,
+        .videoSeekBack10,
+        .videoSeekBack5,
+        .videoSeekForward5,
+        .videoSeekForward10,
+    ]
 
-        if let digit = press.key.character.wholeNumberValue {
-            viewModel.seekAll(toPercentage: Double(digit) / 10.0)
-            return .handled
+    /// キー入力の読み取りは共通の `PlayerKeyCommandMapper` で行い，ここでは命令の実行だけをする（#110）。
+    private func handleKeyPress(press: KeyPress) -> KeyPress.Result {
+        guard let command = PlayerKeyCommandMapper.command(
+            for: press, actions: Self.keyActions, handlesAudioConsoleKey: true
+        ) else {
+            return .ignored
         }
-        switch press.key {
+        switch command {
+        case .close:
+            coordinator.close()
         case .escape:
+            // ヘルプ → 音声ミキサー → プレイヤー の順に閉じる。
             if showShortcutHelp {
                 showShortcutHelp = false
             } else if isAudioConsoleVisible {
@@ -457,47 +473,25 @@ struct MultiVideoPlayerView: View {
             } else {
                 coordinator.close()
             }
-            return .handled
-        case "?":
+        case .toggleShortcutHelp:
             showShortcutHelp.toggle()
-            return .handled
-        case "m", "M" where press.modifiers.contains(.shift):
+        case .toggleAudioConsole:
             withAnimation(.easeOut(duration: 0.18)) { isAudioConsoleVisible.toggle() }
-            return .handled
-        case .space:
-            if press.modifiers.contains(.option) {
-                coordinator.close()
-                return .handled
-            }
-            break
-        default:
-            break
-        }
-
-        if MediaShortcutSettings.matches(.videoPlayPause, press: press) {
+        case .jump(let fraction):
+            viewModel.seekAll(toPercentage: fraction)
+        case .playPause:
             togglePlayPause()
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoToggleMute, press: press) {
+        case .toggleMute:
             viewModel.toggleMuteAllTiles()
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoRandomSeek, press: press) {
+        case .randomSeek:
             viewModel.seekAllToRandomTime()
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoSeekBack10, press: press) {
-            viewModel.seekAll(by: -10)
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoSeekBack5, press: press) {
-            viewModel.seekAll(by: -5)
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoSeekForward5, press: press) {
-            viewModel.seekAll(by: 5)
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoSeekForward10, press: press) {
-            viewModel.seekAll(by: 10)
-            return .handled
+        case .seek(let seconds):
+            viewModel.seekAll(by: seconds)
+        case .custom:
+            // 同時再生に独自の動作は無い（keyActions に無い）。
+            return .ignored
         }
-
-        return .ignored
+        return .handled
     }
 
     private func formatTime(_ time: Double) -> String {
