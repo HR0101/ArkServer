@@ -304,54 +304,41 @@ struct SplitVideoPlayerView: View {
     }
 
     // MARK: - キーボード
-    private func handleKeyPress(press: KeyPress) -> KeyPress.Result {
-        if MediaShortcutSettings.matches(.videoClose, press: press) {
-            coordinator.close()
-            return .handled
-        }
+    /// 分割再生が受け付けるショートカット（判定する順）。±15 秒シークと消音はない。
+    private static let keyActions: [MediaShortcutAction] = [
+        .videoPlayPause,
+        .videoRandomSeek,
+        .videoSeekBack10,
+        .videoSeekBack5,
+        .videoSeekForward5,
+        .videoSeekForward10,
+    ]
 
-        if let digit = press.key.character.wholeNumberValue {
-            viewModel.seekAll(toPercentage: Double(digit) / 10.0)
-            return .handled
+    /// キー入力の読み取りは共通の `PlayerKeyCommandMapper` で行い，ここでは命令の実行だけをする（#110）。
+    private func handleKeyPress(press: KeyPress) -> KeyPress.Result {
+        guard let command = PlayerKeyCommandMapper.command(for: press, actions: Self.keyActions) else {
+            return .ignored
         }
-        switch press.key {
+        switch command {
+        case .close:
+            coordinator.close()
         case .escape:
             if showShortcutHelp { showShortcutHelp = false } else { coordinator.close() }
-            return .handled
-        case "?":
+        case .toggleShortcutHelp:
             showShortcutHelp.toggle()
-            return .handled
-        case .space:
-            if press.modifiers.contains(.option) {
-                coordinator.close()
-                return .handled
-            }
-            break
-        default:
-            break
-        }
-
-        if MediaShortcutSettings.matches(.videoPlayPause, press: press) {
+        case .jump(let fraction):
+            viewModel.seekAll(toPercentage: fraction)
+        case .playPause:
             togglePlayPause()
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoRandomSeek, press: press) {
+        case .randomSeek:
             viewModel.seekAllToRandomTime()
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoSeekBack10, press: press) {
-            viewModel.seekAll(by: -10)
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoSeekBack5, press: press) {
-            viewModel.seekAll(by: -5)
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoSeekForward5, press: press) {
-            viewModel.seekAll(by: 5)
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoSeekForward10, press: press) {
-            viewModel.seekAll(by: 10)
-            return .handled
+        case .seek(let seconds):
+            viewModel.seekAll(by: seconds)
+        case .toggleMute:
+            // 分割再生は消音のショートカットを受け付けない（keyActions に無い）。
+            return .ignored
         }
-
-        return .ignored
+        return .handled
     }
 
     private func formatTime(_ time: Double) -> String {
