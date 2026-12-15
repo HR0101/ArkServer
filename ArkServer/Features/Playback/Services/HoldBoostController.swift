@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import Foundation
+import Observation
 
 /// 長押しで速く再生する機能が操作する再生側の窓口．
 /// 再生エンジンを差し替えても，これに準拠させれば判定ロジックはそのまま使える．
@@ -25,19 +26,22 @@ protocol HoldBoostPlayer: AnyObject {
 /// - 閾値のタイマーは注入した `Clock` で測る．テストでは時間を手で進められる時計を渡す．
 /// - タイマーは `Task` で動かし，キーを離したときや割り込みで `cancel()` する．
 ///   MainActor 上で動くので，目覚めた後に `Task.isCancelled` を見れば取り消しとの前後関係は崩れない．
+///
+/// `@Observable`（#109）．再生側の ViewModel が持ち，表示（`HoldBoostIndicatorOverlay`）は body で読んだ倍率だけを追跡する．
 @MainActor
-final class HoldBoostController: ObservableObject {
+@Observable
+final class HoldBoostController {
     /// 一時的な速度で再生している間の倍率．インジケーターの表示に使う．
-    @Published private(set) var activeBoostRate: Double?
+    private(set) var activeBoostRate: Double?
 
     /// 操作対象．再生側がこのコントローラーを持つので，循環参照にならないよう弱参照にする．
-    weak var player: (any HoldBoostPlayer)?
+    @ObservationIgnored weak var player: (any HoldBoostPlayer)?
 
-    private var machine = HoldBoostStateMachine()
-    private let settings: HoldBoostSettings
-    private let clock: any Clock<Duration>
-    private let announce: @MainActor (String) -> Void
-    private var timerTask: Task<Void, Never>?
+    @ObservationIgnored private var machine = HoldBoostStateMachine()
+    @ObservationIgnored private let settings: HoldBoostSettings
+    @ObservationIgnored private let clock: any Clock<Duration>
+    @ObservationIgnored private let announce: @MainActor (String) -> Void
+    @ObservationIgnored private var timerTask: Task<Void, Never>?
 
     /// 既定値はデフォルト引数ではなく本体で作る（デフォルト引数は呼び出し側の非分離の文脈で評価されるため）．
     init(
