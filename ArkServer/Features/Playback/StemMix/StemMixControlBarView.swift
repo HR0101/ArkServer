@@ -5,7 +5,8 @@ struct StemMixControlBarView: View {
   @Binding var levels: StemFaderLevels
   @Binding var autoFocusEnabled: Bool
   @Binding var crossSplitMode: StemCrossSplitMode
-  @ObservedObject var livingPause: LivingPauseController
+  /// @Observable（#109）。トグルの束縛を作るので @Bindable で受け取る。
+  @Bindable var livingPause: LivingPauseController
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
