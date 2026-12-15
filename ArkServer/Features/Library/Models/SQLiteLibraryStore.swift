@@ -10,13 +10,21 @@ import OSLog
 /// 一時ファイルに書き，件数・ID・並びが元と一致することを確かめてから，本来の名前に変える．一致しなければ，一時ファイルを捨てて失敗にする．
 /// **`library.json` は消さず，書き換えもしません**（いつでも `libraryStore` を json に戻せる）．
 /// 移行後は，保存は SQLite にだけ行くので，`library.json` は移行時点の内容のまま古くなります．
-/// バックアップの世代管理（`library.backup*.json`）は，SQLite 版にはまだありません．
+/// 移行の直前に，`library.json` を `library.pre-sqlite.json` へ別名で複製して残します（最初の 1 回だけ．上書きしない）．
+///
+/// バックアップの世代管理（`library.json` の `library.backup*.json` と同じ考え方）:
+/// - 読み込みに成功するたびに，その時点の内容を `library.backup.sqlite` → `.2` → `.3` の 3 世代で残す．
+///   空のライブラリは，既にバックアップがあれば残さない（良いバックアップを空で押し出さないため）．
+/// - `library.sqlite` が壊れていて，読めるバックアップがあれば，壊れたファイルを `library.corrupted-〇〇.sqlite` へ退避し，
+///   新しい世代から順にバックアップを戻して `.recovered` を返す．読めるバックアップが無ければ，何も動かさずに失敗にする．
 ///
 /// 保存の形:
 /// - 行ごとに，`VideoItem` / `Album` を JSON（`library.json` と同じ符号化）の 1 列として持つ．取り出す項目（名前など）は別の列にも置く．
 /// - 保存は 1 つのトランザクション．変わった行だけを書き換え，無くなった行を消す（差分更新）．途中で失敗したら，全体が元に戻る．
 nonisolated final class SQLiteLibraryStore: LibraryStore, @unchecked Sendable {
   static let databaseFileName = "library.sqlite"
+  /// 移行の直前に残す `library.json` の複製．
+  static let preMigrationSnapshotFileName = "library.pre-sqlite.json"
   /// スキーマ（テーブル構成）の世代．`DataContainer.schemaVersion`（データ形式の世代）とは別．
   static let databaseSchemaVersion = 1
 
@@ -69,9 +77,13 @@ nonisolated final class SQLiteLibraryStore: LibraryStore, @unchecked Sendable {
           reason: "SQLite ライブラリのテーブル構成は v\(storedVersion) で，このアプリが対応する v\(Self.databaseSchemaVersion) より新しいため，内容を読めません．"
         ))
       }
+      rotateBackups(isEmpty: container.videos.isEmpty)
       return .loaded(LibraryViewModel.prepareLoadedContainer(container))
     } catch {
       Self.log.error("library.sqlite を読み込めませんでした: \(error.localizedDescription, privacy: .public)")
+      if Self.isCorruption(error), let recovered = recoverFromBackups() {
+        return .recovered(LibraryViewModel.prepareLoadedContainer(recovered))
+      }
       return .failed(LibraryLoadFailure(
         kind: Self.isCorruption(error) ? .corrupted : .unreadable,
         filePath: databaseURL.path,
@@ -120,6 +132,7 @@ nonisolated final class SQLiteLibraryStore: LibraryStore, @unchecked Sendable {
     let temporaryURL = databaseURL.appendingPathExtension("migrating")
     Self.removeDatabaseFiles(at: temporaryURL)
     do {
+      try preserveLegacyJSONBeforeMigration()
       try Self.writeMigrationFile(source, to: temporaryURL)
       try Self.verifyMigrationFile(at: temporaryURL, matches: source)
       // 検証に通ってから，本来の名前にする（途中の失敗で，半端な library.sqlite を残さない）．
@@ -136,6 +149,108 @@ nonisolated final class SQLiteLibraryStore: LibraryStore, @unchecked Sendable {
     }
     // 移行したものを，そのまま使う（読み直さない）．
     return legacyResult
+  }
+
+  /// 移行の直前に，`library.json` を別名で複製して残す（#120）．
+  ///
+  /// 移行後は `library.json` が古くなり，`libraryStore` を json に戻すと上書きされうるため，移行時点の内容を別に取っておく．
+  /// 既にあれば上書きしない（最初の移行の時点のものを残す）．複製できなければ，移行しない．
+  private func preserveLegacyJSONBeforeMigration() throws {
+    let snapshotURL = databaseURL.deletingLastPathComponent().appendingPathComponent(Self.preMigrationSnapshotFileName)
+    guard !FileManager.default.fileExists(atPath: snapshotURL.path) else { return }
+    try FileManager.default.copyItem(at: legacyJSONURL, to: snapshotURL)
+  }
+
+  // MARK: - バックアップの世代管理
+
+  /// バックアップの 3 世代（新しい順）．
+  static func backupGenerationURLs(for databaseURL: URL) -> [URL] {
+    let folder = databaseURL.deletingLastPathComponent()
+    return [
+      folder.appendingPathComponent("library.backup.sqlite"),
+      folder.appendingPathComponent("library.backup.2.sqlite"),
+      folder.appendingPathComponent("library.backup.3.sqlite"),
+    ]
+  }
+
+  private var backupURLs: [URL] { Self.backupGenerationURLs(for: databaseURL) }
+
+  /// 今の内容を，バックアップの最新の世代として残し，古い世代を 1 つずつ送る．
+  ///
+  /// `VACUUM INTO` で，WAL の内容も含めた 1 ファイルの複製を一時ファイルに作ってから送るので，
+  /// 複製に失敗しても，既存のバックアップは動かさない．失敗は読み込みを止めない（ログだけ残す）．
+  private func rotateBackups(isEmpty: Bool) {
+    let fileManager = FileManager.default
+    let urls = backupURLs
+    // 空のライブラリで，良いバックアップを押し出さない（library.json と同じ規則）．
+    if isEmpty, fileManager.fileExists(atPath: urls[0].path) { return }
+
+    let temporaryURL = urls[0].appendingPathExtension("writing")
+    Self.removeDatabaseFiles(at: temporaryURL)
+    do {
+      let queue = try openQueue()
+      try queue.writeWithoutTransaction { db in
+        try db.execute(sql: "VACUUM INTO ?", arguments: [temporaryURL.path])
+      }
+      try? fileManager.removeItem(at: urls[2])
+      if fileManager.fileExists(atPath: urls[1].path) { try fileManager.moveItem(at: urls[1], to: urls[2]) }
+      if fileManager.fileExists(atPath: urls[0].path) { try fileManager.moveItem(at: urls[0], to: urls[1]) }
+      try fileManager.moveItem(at: temporaryURL, to: urls[0])
+    } catch {
+      Self.removeDatabaseFiles(at: temporaryURL)
+      Self.log.error("library.sqlite のバックアップを作れませんでした: \(error.localizedDescription, privacy: .public)")
+    }
+  }
+
+  /// 壊れた `library.sqlite` を，読めるバックアップで置き換える．読めるバックアップが無ければ，何も動かさずに nil を返す．
+  private func recoverFromBackups() -> DataContainer? {
+    let fileManager = FileManager.default
+    for backupURL in backupURLs where fileManager.fileExists(atPath: backupURL.path) {
+      guard let container = Self.readBackup(at: backupURL) else { continue }
+
+      // 読めるバックアップが見つかってから，壊れたファイルを退避する（どれも読めないときは，何も動かさない）．
+      closeQueue()
+      let corruptedURL = databaseURL.deletingLastPathComponent().appendingPathComponent(
+        "library.corrupted-\(Int(Date().timeIntervalSince1970)).sqlite"
+      )
+      do {
+        try fileManager.moveItem(at: databaseURL, to: corruptedURL)
+        for suffix in ["-wal", "-shm"] {
+          let sidecar = databaseURL.path + suffix
+          if fileManager.fileExists(atPath: sidecar) {
+            try? fileManager.moveItem(atPath: sidecar, toPath: corruptedURL.path + suffix)
+          }
+        }
+        try fileManager.copyItem(at: backupURL, to: databaseURL)
+      } catch {
+        Self.log.error("壊れた library.sqlite をバックアップで置き換えられませんでした: \(error.localizedDescription, privacy: .public)")
+        // 置き換えの途中で失敗したら，退避したものを元の名前に戻す（空のデータで続けない）．
+        if !fileManager.fileExists(atPath: databaseURL.path) {
+          try? fileManager.moveItem(at: corruptedURL, to: databaseURL)
+        }
+        return nil
+      }
+      Self.log.notice("library.sqlite が壊れていたため \(corruptedURL.lastPathComponent, privacy: .public) に退避し，\(backupURL.lastPathComponent, privacy: .public) から復元しました")
+      return container
+    }
+    return nil
+  }
+
+  /// バックアップを読み取り専用で開き，中身を読む．読めなければ nil．
+  private static func readBackup(at url: URL) -> DataContainer? {
+    var configuration = Configuration()
+    configuration.readonly = true
+    do {
+      let queue = try DatabaseQueue(path: url.path, configuration: configuration)
+      defer { try? queue.close() }
+      return try queue.read { db -> DataContainer? in
+        guard try isInitialized(db) else { return nil }
+        let (container, storedVersion) = try readContainer(db)
+        return storedVersion > databaseSchemaVersion ? nil : container
+      }
+    } catch {
+      return nil
+    }
   }
 
   /// 一時ファイルへ書く．ジャーナルは既定（WAL にしない）にして，1 ファイルで完結させる．
@@ -186,6 +301,12 @@ nonisolated final class SQLiteLibraryStore: LibraryStore, @unchecked Sendable {
   }
 
   // MARK: - 接続
+
+  private func closeQueue() {
+    lock.lock(); defer { lock.unlock() }
+    try? openedQueue?.close()
+    openedQueue = nil
+  }
 
   private func openQueue() throws -> DatabaseQueue {
     lock.lock(); defer { lock.unlock() }

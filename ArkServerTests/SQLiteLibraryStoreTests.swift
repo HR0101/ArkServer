@@ -293,6 +293,106 @@ struct SQLiteLibraryStoreTests {
     #expect(store.save(container(videos: [])) != nil, "開けないときは，握りつぶさず理由を返す")
   }
 
+  // MARK: - 移行前の退避とバックアップの世代管理（#120）
+
+  @Test func migrationKeepsACopyOfLegacyJSONAndNeverOverwritesIt() throws {
+    let root = try makeRoot(); defer { try? FileManager.default.removeItem(at: root) }
+    let legacy = try writeLegacyLibrary(root, videos: [makeVideo("a.mp4")])
+    let legacyBytes = try Data(contentsOf: legacy)
+    let snapshot = root.appendingPathComponent(SQLiteLibraryStore.preMigrationSnapshotFileName)
+
+    _ = try #require(loaded(makeStore(root)))
+    #expect(try Data(contentsOf: snapshot) == legacyBytes, "移行の直前の library.json が，別名で残る")
+
+    // もう一度移行が走っても（library.sqlite を消して json を書き換えた場合など），最初の退避は上書きしない．
+    try FileManager.default.removeItem(at: root.appendingPathComponent("library.sqlite"))
+    _ = try writeLegacyLibrary(root, videos: [makeVideo("a.mp4"), makeVideo("b.mp4")])
+    _ = try #require(loaded(makeStore(root)))
+    #expect(try Data(contentsOf: snapshot) == legacyBytes)
+  }
+
+  @Test func eachLoadKeepsUpToThreeBackupGenerations() throws {
+    let root = try makeRoot(); defer { try? FileManager.default.removeItem(at: root) }
+    let databaseURL = root.appendingPathComponent("library.sqlite")
+    let backups = SQLiteLibraryStore.backupGenerationURLs(for: databaseURL)
+
+    for generation in 1...4 {
+      let store = makeStore(root)
+      #expect(store.save(container(videos: (1...generation).map { makeVideo("v\($0).mp4") })) == nil)
+      _ = try #require(loaded(makeStore(root)))
+    }
+
+    for url in backups {
+      #expect(FileManager.default.fileExists(atPath: url.path), "\(url.lastPathComponent) がある")
+    }
+    // 新しい順に，4 件，3 件，2 件のライブラリが残る（最初の 1 件は押し出される）．
+    let counts = try backups.map { url -> Int in
+      let queue = try DatabaseQueue(path: url.path)
+      defer { try? queue.close() }
+      return try queue.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM videos") ?? -1 }
+    }
+    #expect(counts == [4, 3, 2])
+    #expect(!FileManager.default.fileExists(atPath: backups[0].path + ".writing"), "一時ファイルは残らない")
+  }
+
+  @Test func emptyLibraryDoesNotPushOutAnExistingBackup() throws {
+    let root = try makeRoot(); defer { try? FileManager.default.removeItem(at: root) }
+    let backups = SQLiteLibraryStore.backupGenerationURLs(for: root.appendingPathComponent("library.sqlite"))
+
+    #expect(makeStore(root).save(container(videos: [makeVideo("keep.mp4")])) == nil)
+    _ = try #require(loaded(makeStore(root)))
+    let goodBackup = try Data(contentsOf: backups[0])
+
+    #expect(makeStore(root).save(container(videos: [])) == nil)
+    _ = try #require(loaded(makeStore(root)))
+    #expect(try Data(contentsOf: backups[0]) == goodBackup, "空のライブラリで，良いバックアップを押し出さない")
+    #expect(!FileManager.default.fileExists(atPath: backups[1].path))
+  }
+
+  @Test func corruptDatabaseIsRestoredFromTheNewestReadableBackup() throws {
+    let root = try makeRoot(); defer { try? FileManager.default.removeItem(at: root) }
+    let databaseURL = root.appendingPathComponent("library.sqlite")
+    let videos = [makeVideo("saved-1.mp4"), makeVideo("saved-2.mp4")]
+    #expect(makeStore(root).save(container(videos: videos)) == nil)
+    _ = try #require(loaded(makeStore(root)))   // ここでバックアップができる
+
+    for suffix in ["-wal", "-shm"] { try? FileManager.default.removeItem(atPath: databaseURL.path + suffix) }
+    let garbage = Data(repeating: 0x41, count: 4096)
+    try garbage.write(to: databaseURL)
+
+    let store = makeStore(root)
+    guard case .recovered(let recovered) = store.load() else {
+      Issue.record("読めるバックアップがあれば，そこから戻して .recovered を返すはず")
+      return
+    }
+    #expect(recovered.videos.map(\.id) == videos.map(\.id))
+
+    let names = try FileManager.default.contentsOfDirectory(atPath: root.path)
+    let corrupted = try #require(names.first { $0.hasPrefix("library.corrupted-") && $0.hasSuffix(".sqlite") }, "壊れたファイルは退避して残す")
+    #expect(try Data(contentsOf: root.appendingPathComponent(corrupted)) == garbage)
+
+    // 戻したあとも，同じ窓口で保存・読み込みができる．
+    #expect(store.save(container(videos: videos + [makeVideo("after.mp4")])) == nil)
+    #expect(try #require(loaded(makeStore(root))).videos.count == 3)
+  }
+
+  @Test func unreadableBackupsLeaveTheCorruptDatabaseInPlace() throws {
+    let root = try makeRoot(); defer { try? FileManager.default.removeItem(at: root) }
+    let databaseURL = root.appendingPathComponent("library.sqlite")
+    let garbage = Data(repeating: 0x41, count: 4096)
+    try garbage.write(to: databaseURL)
+    for url in SQLiteLibraryStore.backupGenerationURLs(for: databaseURL) {
+      try Data(repeating: 0x42, count: 4096).write(to: url)
+    }
+
+    guard case .failed(let failure) = makeStore(root).load() else {
+      Issue.record("どのバックアップも読めなければ，失敗にするはず")
+      return
+    }
+    #expect(failure.kind == .corrupted)
+    #expect(try Data(contentsOf: databaseURL) == garbage, "壊れたファイルは動かさない")
+  }
+
   // MARK: - 切り替え
 
   @Test func storeKindDefaultsToJSONAndOnlyExactSqliteSelectsSQLite() throws {
