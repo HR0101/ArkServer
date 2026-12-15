@@ -86,7 +86,8 @@ extension FocusedValues {
 
 struct AppMenuCommands: Commands {
     @FocusedValue(\.appMenuContext) private var context
-    @ObservedObject private var updater = AppUpdater.shared
+    /// アップデートの確認を呼ぶだけ（状態は読まない）。@Observable（#109）。
+    private let updater = AppUpdater.shared
 
     var body: some Commands {
         CommandGroup(after: .appInfo) {
