@@ -710,93 +710,99 @@ struct VariantSwitchPlayerView: View {
         return MediaShortcutSettings.keys(for: action).map(\.displayName).joined(separator: " / ")
     }
 
+    /// 差分切り替えが受け付けるショートカット（判定する順）。
+    /// 設定で変えられるキーを先に見る。上段キーへ何かを割り当て直した人が、
+    /// 固定割り当ての差分選択（`VariantDirectSelect`）に食われないようにするため。
+    /// ランダムな位置と ±15 秒シーク，消音はない。
+    private static let keyActions: [MediaShortcutAction] = [
+        .variantNext,
+        .variantPrevious,
+        .variantRandom,
+        .variantToggleAuto,
+        .variantToggleDeleteMode,
+        .variantMarkForDeletion,
+        .videoPlayPause,
+        .videoSeekBack10,
+        .videoSeekBack5,
+        .videoSeekForward5,
+        .videoSeekForward10,
+    ]
+
+    /// キー入力の読み取りは共通の `PlayerKeyCommandMapper` で行い，ここでは命令の実行と，
+    /// 差分切り替えだけの固定キー（差分の直接選択，P，−，＋）を見る（#110）。
     private func handleKeyPress(press: KeyPress) -> KeyPress.Result {
         // 差分の切り替え，キーボードによるスキップ，再生・一時停止では操作系を出さない。
         // 見比べながら何度も押す操作なので，そのたびに映像へ被らないようにする。
         var revealsChrome = true
         defer { if revealsChrome { chrome.reveal() } }
 
-        if MediaShortcutSettings.matches(.videoClose, press: press) {
-            close()
-            return .handled
+        guard let command = PlayerKeyCommandMapper.command(for: press, actions: Self.keyActions) else {
+            return handleFixedKey(press, revealsChrome: &revealsChrome)
         }
 
-        switch press.key {
+        switch command {
+        case .close:
+            close()
         case .escape:
             if showShortcutHelp { showShortcutHelp = false } else { close() }
-            return .handled
-        case "?":
+        case .toggleShortcutHelp:
             showShortcutHelp.toggle()
-            return .handled
-        case .space:
-            if press.modifiers.contains(.option) {
-                close()
-                return .handled
-            }
-        default:
-            break
-        }
-
-        // 数字は他のプレイヤーと揃えて割合ジャンプ。差分の直接指定は上段キーへ逃がしてある。
-        if let digit = press.key.character.wholeNumberValue, (0...9).contains(digit) {
+        case .jump(let fraction):
+            // 数字は他のプレイヤーと揃えて割合ジャンプ。差分の直接指定は上段キーへ逃がしてある。
             revealsChrome = false
-            viewModel.seek(toPercentage: Double(digit) / 10.0)
-            return .handled
-        }
-
-        // 設定で変えられるキーを先に見る。上段キーへ何かを割り当て直した人が、
-        // 固定割り当ての差分選択に食われないようにするため。
-        if MediaShortcutSettings.matches(.variantNext, press: press) {
+            viewModel.seek(toPercentage: fraction)
+        case .playPause:
+            revealsChrome = false
+            viewModel.togglePlayPause()
+        case .seek(let seconds):
+            revealsChrome = false
+            viewModel.seek(by: seconds)
+        case .custom(.variantNext):
             revealsChrome = false
             viewModel.showNextVariant()
-        } else if MediaShortcutSettings.matches(.variantPrevious, press: press) {
+        case .custom(.variantPrevious):
             revealsChrome = false
             viewModel.showPreviousVariant()
-        } else if MediaShortcutSettings.matches(.variantRandom, press: press) {
+        case .custom(.variantRandom):
             revealsChrome = false
             viewModel.showRandomVariant()
-        } else if MediaShortcutSettings.matches(.variantToggleAuto, press: press) {
+        case .custom(.variantToggleAuto):
             viewModel.isAutoSwitching.toggle()
-        } else if MediaShortcutSettings.matches(.variantToggleDeleteMode, press: press) {
+        case .custom(.variantToggleDeleteMode):
             viewModel.isDeleteMode.toggle()
-        } else if MediaShortcutSettings.matches(.variantMarkForDeletion, press: press) {
+        case .custom(.variantMarkForDeletion):
             // 印を付けるだけなら削除モードに入っていなくても始められるようにする。
             if !viewModel.isDeleteMode { viewModel.isDeleteMode = true }
             viewModel.toggleMarkOnActiveVariant()
-        } else if MediaShortcutSettings.matches(.videoPlayPause, press: press) {
+        case .randomSeek, .toggleMute, .toggleAudioConsole, .custom:
+            // 差分切り替えは受け付けない（keyActions に無く，ミキサーのキーも渡していない）。
             revealsChrome = false
-            viewModel.togglePlayPause()
-        } else if MediaShortcutSettings.matches(.videoSeekBack10, press: press) {
-            revealsChrome = false
-            viewModel.seek(by: -10)
-        } else if MediaShortcutSettings.matches(.videoSeekBack5, press: press) {
-            revealsChrome = false
-            viewModel.seek(by: -5)
-        } else if MediaShortcutSettings.matches(.videoSeekForward5, press: press) {
-            revealsChrome = false
-            viewModel.seek(by: 5)
-        } else if MediaShortcutSettings.matches(.videoSeekForward10, press: press) {
-            revealsChrome = false
-            viewModel.seek(by: 10)
-        } else if let index = VariantDirectSelect.index(
+            return .ignored
+        }
+        return .handled
+    }
+
+    /// ショートカットに当たらなかったキー: 差分の直接選択（上段キー），P（操作系の固定），−／＋（間隔）。
+    private func handleFixedKey(_ press: KeyPress, revealsChrome: inout Bool) -> KeyPress.Result {
+        if let index = VariantDirectSelect.index(
             forKey: pressedLetter(press),
             taken: VariantDirectSelect.takenKeys(keysFor: MediaShortcutSettings.keys(for:))
         ) {
             revealsChrome = false
             viewModel.showVariant(at: index)
-        } else {
-            switch press.key {
-            case "p", "P":
-                chrome.togglePin()
-            case "-", "_":
-                viewModel.shiftIntervals(increasing: false)
-            case "+", "=":
-                viewModel.shiftIntervals(increasing: true)
-            default:
-                // 何にも当たらなかったキーで操作系を出す理由はない。
-                revealsChrome = false
-                return .ignored
-            }
+            return .handled
+        }
+        switch press.key {
+        case "p", "P":
+            chrome.togglePin()
+        case "-", "_":
+            viewModel.shiftIntervals(increasing: false)
+        case "+", "=":
+            viewModel.shiftIntervals(increasing: true)
+        default:
+            // 何にも当たらなかったキーで操作系を出す理由はない。
+            revealsChrome = false
+            return .ignored
         }
         return .handled
     }

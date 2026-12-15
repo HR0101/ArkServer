@@ -482,6 +482,9 @@ struct MultiVideoPlayerView: View {
             viewModel.seekAllToRandomTime()
         case .seek(let seconds):
             viewModel.seekAll(by: seconds)
+        case .custom:
+            // 同時再生に独自の動作は無い（keyActions に無い）。
+            return .ignored
         }
         return .handled
     }
