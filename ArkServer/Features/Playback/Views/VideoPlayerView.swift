@@ -375,7 +375,7 @@ struct VideoPlayerView: View {
     /// AppViewModel が持つ再生設定（@Observable．#109）。トグルの束縛を作るので @Bindable で持つ。
     @Bindable private var settings: PlaybackSettings
     /// 他アプリの上に浮かぶ小窓（ミニプレイヤーとは別物）。
-    @StateObject private var pictureInPicture = PictureInPictureCoordinator()
+    @State private var pictureInPicture = PictureInPictureCoordinator()
     /// シークバーをなぞっている位置のプレビュー。
     @State private var scrubPreview = ScrubPreviewGenerator()
     /// なぞっている位置（0...1）。なぞっていなければ nil。
