@@ -7,7 +7,7 @@ import SwiftUI
 // MARK: - 履歴を更新せずに区間を試す専用プレイヤー
 
 struct PlaybackTourView: View {
-  @StateObject private var model: PlaybackTourViewModel
+  @State private var model: PlaybackTourViewModel
   @EnvironmentObject private var coordinator: PlaybackCoordinator
   private let session: PlaybackTourSession
   private let dataManager: LibraryViewModel
@@ -15,7 +15,7 @@ struct PlaybackTourView: View {
   init(session: PlaybackTourSession, dataManager: LibraryViewModel) {
     self.session = session
     self.dataManager = dataManager
-    _model = StateObject(wrappedValue: PlaybackTourViewModel(session: session, dataManager: dataManager))
+    _model = State(initialValue: PlaybackTourViewModel(session: session, dataManager: dataManager))
   }
 
   var body: some View {
@@ -87,7 +87,7 @@ struct PlaybackTourView: View {
           }
           .labelStyle(.iconOnly)
           .accessibilityLabel(model.isMuted ? "消音を解除" : "消音")
-          Slider(value: $model.volume, in: 0...1)
+          Slider(value: Bindable(model).volume, in: 0...1)
             .frame(width: 90)
             .accessibilityLabel("音量")
           Button("このまま見る", systemImage: "play.rectangle") { continueWatching() }
