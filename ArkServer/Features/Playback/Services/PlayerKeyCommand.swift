@@ -55,17 +55,20 @@ enum PlayerKeyCommandMapper {
   ///   - actions: このプレイヤーが受け付けるショートカットの動作（判定する順）．
   ///   - matches: その動作のショートカットに，このキーが当たるか（`MediaShortcutSettings.matches`）．
   ///   - handlesAudioConsoleKey: 音声ミキサーのキーを受け付けるか（同時再生だけ）．
+  ///   - handlesDigitKeys: 数字キーを位置の移動にするか．通常再生は，数字キーをウィンドウのキー監視
+  ///     （`DigitSeekDetector`）で先に受け取るので，ここでは扱わない（false）．
   static func command(
     key: KeyEquivalent,
     modifiers: EventModifiers,
     actions: [MediaShortcutAction],
     handlesAudioConsoleKey: Bool = false,
+    handlesDigitKeys: Bool = true,
     matches: (MediaShortcutAction) -> Bool
   ) -> PlayerKeyCommand? {
     if matches(.videoClose) { return .close }
 
     // 0〜9 だけ（`wholeNumberValue` は「Ⅻ」などで 10 以上も返すため）．
-    if let digit = key.character.wholeNumberValue, (0...9).contains(digit) {
+    if handlesDigitKeys, let digit = key.character.wholeNumberValue, (0...9).contains(digit) {
       return .jump(toFraction: Double(digit) / 10.0)
     }
     switch key {
@@ -100,9 +103,13 @@ enum PlayerKeyCommandMapper {
   static func command(
     for press: KeyPress,
     actions: [MediaShortcutAction],
-    handlesAudioConsoleKey: Bool = false
+    handlesAudioConsoleKey: Bool = false,
+    handlesDigitKeys: Bool = true
   ) -> PlayerKeyCommand? {
-    command(key: press.key, modifiers: press.modifiers, actions: actions, handlesAudioConsoleKey: handlesAudioConsoleKey) {
+    command(
+      key: press.key, modifiers: press.modifiers, actions: actions,
+      handlesAudioConsoleKey: handlesAudioConsoleKey, handlesDigitKeys: handlesDigitKeys
+    ) {
       MediaShortcutSettings.matches($0, press: press)
     }
   }

@@ -1199,112 +1199,99 @@ struct VideoPlayerView: View {
         }
     }
 
-    private func handleKeyPress(press: KeyPress) -> KeyPress.Result {
-        if MediaShortcutSettings.matches(.videoClose, press: press) {
-            coordinator.close()
-            return .handled
-        }
+    /// 通常再生が受け付けるショートカット（判定する順）。数字キーは `DigitSeekDetector` が先に受け取る。
+    private static let keyActions: [MediaShortcutAction] = [
+        .videoPlayPause,
+        .videoPreviousItem,
+        .videoNextItem,
+        .videoRandomSeek,
+        .videoSeekBack15,
+        .videoSeekBack10,
+        .videoSeekBack5,
+        .videoSeekForward5,
+        .videoSeekForward10,
+        .videoSeekForward15,
+        .videoToggleUpNextPanel,
+        .videoToggleMiniPlayer,
+        .videoToggleShuffle,
+        .videoCycleRepeat,
+        .videoRateDown,
+        .videoRateUp,
+        .videoTogglePictureInPicture,
+        .videoVolumeUp,
+        .videoVolumeDown,
+        .videoToggleMute,
+        .videoToggleFavorite,
+        .videoStepBackward,
+        .videoStepForward,
+        .videoToggleFillScreen,
+    ]
 
-        switch press.key {
+    /// キー入力の読み取りは共通の `PlayerKeyCommandMapper` で行い，ここでは命令の実行だけをする（#110）。
+    private func handleKeyPress(press: KeyPress) -> KeyPress.Result {
+        guard let command = PlayerKeyCommandMapper.command(
+            for: press, actions: Self.keyActions, handlesDigitKeys: false
+        ) else {
+            return .ignored
+        }
+        switch command {
+        case .close:
+            coordinator.close()
         case .escape:
             if showShortcutHelp { showShortcutHelp = false } else { coordinator.close() }
-            return .handled
-        case "?":
+        case .toggleShortcutHelp:
             showShortcutHelp.toggle()
-            return .handled
-        case .space:
-            if press.modifiers.contains(.option) {
-                coordinator.close()
-                return .handled
-            }
-            break
-        default:
-            break
-        }
-
-        if MediaShortcutSettings.matches(.videoPlayPause, press: press) {
+        case .playPause:
             viewModel.playPause()
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoPreviousItem, press: press) {
-            viewModel.playPreviousVideo()
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoNextItem, press: press) {
-            viewModel.playNextVideo()
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoRandomSeek, press: press) {
+        case .randomSeek:
             viewModel.seekToRandomTime()
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoSeekBack15, press: press) {
-            viewModel.seek(by: -15)
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoSeekBack10, press: press) {
-            viewModel.seek(by: -10)
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoSeekBack5, press: press) {
-            viewModel.seek(by: -5)
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoSeekForward5, press: press) {
-            viewModel.seek(by: 5)
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoSeekForward10, press: press) {
-            viewModel.seek(by: 10)
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoSeekForward15, press: press) {
-            viewModel.seek(by: 15)
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoToggleUpNextPanel, press: press) {
+        case .seek(let seconds):
+            viewModel.seek(by: seconds)
+        case .toggleMute:
+            viewModel.toggleMute()
+            revealCornerControls()
+        case .custom(.videoPreviousItem):
+            viewModel.playPreviousVideo()
+        case .custom(.videoNextItem):
+            viewModel.playNextVideo()
+        case .custom(.videoToggleUpNextPanel):
             withAnimation(.easeInOut(duration: 0.22)) {
                 isUpNextPanelVisible.toggle()
             }
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoToggleMiniPlayer, press: press) {
+        case .custom(.videoToggleMiniPlayer):
             withAnimation(.easeInOut(duration: 0.22)) {
                 coordinator.isMiniPlayerActive = true
             }
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoToggleShuffle, press: press) {
+        case .custom(.videoToggleShuffle):
             settings.isShuffleEnabled.toggle()
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoCycleRepeat, press: press) {
+        case .custom(.videoCycleRepeat):
             settings.repeatMode = settings.repeatMode.next
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoRateDown, press: press) {
+        case .custom(.videoRateDown):
             viewModel.stepRate(by: -1)
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoRateUp, press: press) {
+        case .custom(.videoRateUp):
             viewModel.stepRate(by: 1)
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoTogglePictureInPicture, press: press) {
+        case .custom(.videoTogglePictureInPicture):
             pictureInPicture.toggle()
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoVolumeUp, press: press) {
+        case .custom(.videoVolumeUp):
             viewModel.adjustVolume(by: volumeStep)
             revealCornerControls()
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoVolumeDown, press: press) {
+        case .custom(.videoVolumeDown):
             viewModel.adjustVolume(by: -volumeStep)
             revealCornerControls()
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoToggleMute, press: press) {
-            viewModel.toggleMute()
-            revealCornerControls()
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoToggleFavorite, press: press) {
+        case .custom(.videoToggleFavorite):
             viewModel.toggleCurrentVideoFavorite()
             revealCornerControls()
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoStepBackward, press: press) {
+        case .custom(.videoStepBackward):
             viewModel.stepFrame(by: -1)
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoStepForward, press: press) {
+        case .custom(.videoStepForward):
             viewModel.stepFrame(by: 1)
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoToggleFillScreen, press: press) {
+        case .custom(.videoToggleFillScreen):
             viewModel.toggleFillsScreen()
-            return .handled
+        case .jump, .toggleAudioConsole, .custom:
+            // 数字キーは DigitSeekDetector が受け取る（handlesDigitKeys: false）。ミキサーは同時再生だけ。
+            return .ignored
         }
-
-        return .ignored
+        return .handled
     }
 
     private func formatTime(_ time: Double) -> String {

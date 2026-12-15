@@ -134,6 +134,40 @@ struct PlayerKeyCommandTests {
     #expect(command("9") == .jump(toFraction: 0.9))
   }
 
+  // MARK: - 通常再生（数字キーを扱わない）
+
+  /// 通常再生と同じ受け付け方の一部．数字キーはウィンドウのキー監視（DigitSeekDetector）が先に受け取る．
+  private let singleActions: [MediaShortcutAction] = [
+    .videoPlayPause, .videoPreviousItem, .videoNextItem, .videoRandomSeek, .videoSeekBack15, .videoSeekForward15,
+    .videoVolumeUp, .videoVolumeDown, .videoToggleMute, .videoToggleFavorite,
+  ]
+
+  private func singleCommand(
+    _ key: KeyEquivalent, modifiers: EventModifiers = [], hits: Set<MediaShortcutAction> = []
+  ) -> PlayerKeyCommand? {
+    PlayerKeyCommandMapper.command(
+      key: key, modifiers: modifiers, actions: singleActions, handlesDigitKeys: false
+    ) { hits.contains($0) }
+  }
+
+  @Test("数字キーを扱わない指定では，数字は位置の移動にせず，ショートカットへ進む")
+  func digitsCanBeLeftToAnotherHandler() {
+    #expect(singleCommand("3") == nil, "通常再生の数字は DigitSeekDetector が受け取る")
+    #expect(singleCommand("3", modifiers: .option) == nil)
+    #expect(singleCommand("3", hits: [.videoToggleFavorite]) == .custom(.videoToggleFavorite), "数字に割り当てたショートカットは届く（これまでと同じ）")
+    #expect(singleCommand("3", hits: [.videoClose]) == .close)
+  }
+
+  @Test("通常再生だけの動作は .custom．消音は共通の命令．並べた順で判定する")
+  func singlePlayerActions() {
+    #expect(singleCommand("n", hits: [.videoNextItem]) == .custom(.videoNextItem))
+    #expect(singleCommand(".", hits: [.videoVolumeUp]) == .custom(.videoVolumeUp))
+    #expect(singleCommand("m", hits: [.videoToggleMute]) == .toggleMute)
+    #expect(singleCommand("m", modifiers: .shift, hits: [.videoToggleMute]) == .toggleMute, "ミキサーのキーは渡していない")
+    #expect(singleCommand("x", hits: [.videoSeekForward15, .videoVolumeUp]) == .seek(by: 15), "シークは音量より先")
+    #expect(singleCommand(.space, hits: [.videoPlayPause, .videoPreviousItem]) == .playPause)
+  }
+
   @Test("どれにも当たらなければ nil（画面は .ignored を返す）")
   func unknownKeyIsIgnored() {
     #expect(command("q") == nil)
