@@ -18,7 +18,7 @@ struct VariantVideoView: View {
 
     /// 探索結果は `AppViewModel` が持つ。プレイヤーはこの画面の上へ重なり、
     /// 見つけたグループと選んだ組み合わせもこの View ごとそのまま残る。
-    @EnvironmentObject private var model: VariantVideoViewModel
+    @Environment(VariantVideoViewModel.self) private var model
     @EnvironmentObject private var coordinator: PlaybackCoordinator
 
     /// サムネイルの一辺。広いウィンドウでは大きく見たいので、その場で変えられるようにする。
@@ -288,7 +288,7 @@ struct VariantVideoView: View {
                     Text("最小尺差")
                         .font(.appCaption)
                     AppNumberStepper(
-                        value: $model.minimumPartialDurationDifference,
+                        value: Bindable(model).minimumPartialDurationDifference,
                         in: 1...120,
                         step: 1
                     ) {
@@ -336,7 +336,7 @@ struct VariantVideoView: View {
             HStack(spacing: 10) {
                 Text("尺の許容差")
                     .font(.appCaption)
-                Slider(value: $model.durationTolerance, in: 0...2, step: 0.05)
+                Slider(value: Bindable(model).durationTolerance, in: 0...2, step: 0.05)
                     .frame(width: 150)
                     .accessibilityLabel("尺の許容差")
                     .accessibilityValue(String(format: "±%.2f秒", model.durationTolerance))
@@ -346,7 +346,7 @@ struct VariantVideoView: View {
 
                 Text("似ている度合い")
                     .font(.appCaption)
-                Slider(value: $model.maxAverageDistance, in: 2...20, step: 1)
+                Slider(value: Bindable(model).maxAverageDistance, in: 2...20, step: 1)
                     .frame(width: 150)
                     .accessibilityLabel("似ている度合い")
                     .accessibilityValue("±\(Int(model.maxAverageDistance))")
@@ -359,7 +359,7 @@ struct VariantVideoView: View {
             HStack(spacing: 10) {
                 Text("タイトルの効き")
                     .font(.appCaption)
-                Slider(value: $model.titleInfluence, in: 0...8, step: 1)
+                Slider(value: Bindable(model).titleInfluence, in: 0...8, step: 1)
                     .frame(width: 150)
                     .accessibilityLabel("タイトルの効き")
                     .accessibilityValue("±\(Int(model.titleInfluence))")

@@ -188,7 +188,7 @@ struct ContentView: View {
                     : .normal,
                 onClose: playbackCoordinator.closeVariantFinder
             )
-            .environmentObject(viewModel.variantFinder)
+            .environment(viewModel.variantFinder)
             .appSheet()
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(
