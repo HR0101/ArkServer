@@ -2,7 +2,7 @@
 
 import Foundation
 
-/// 7 系統の再生モードを宣言的に記述し、分岐の重複を統合する記述子 (#110)。
+/// 7 系統の再生モードの種類（#110）．`PlaybackCoordinator.Mode` から，持っている動画などを除いたもの．
 nonisolated enum PlaybackModeKind: String, CaseIterable, Equatable, Hashable, Sendable {
     case single
     case tour
@@ -13,82 +13,23 @@ nonisolated enum PlaybackModeKind: String, CaseIterable, Equatable, Hashable, Se
     case photos
 }
 
-/// 各再生モードの共通機能・制御ポリシー定義 (#110)。
+/// 再生モードごとの決まりを，モードの分岐（switch）に散らさず，ここ 1 か所に書く（#110）．
+///
+/// 項目は，**今のコードがそう動いている事実だけ**を置く．推測で項目を足さない
+/// （使われない値が，事実と違う設定として残るのを防ぐ）．項目を足すときは，その値で分岐していた箇所を
+/// 同じ PR で置き換え，テストで今の動作と一致することを確かめる．
 nonisolated struct PlaybackModeDescriptor: Equatable, Sendable {
     let kind: PlaybackModeKind
-    let title: String
-    let supportsAudioRateControl: Bool
-    let supportsSynchronizedSeek: Bool
-    let supportsMiniPlayer: Bool
-    let defaultChromeAutoHideSeconds: Double
-
-    static let allDescriptors: [PlaybackModeKind: PlaybackModeDescriptor] = [
-        .single: PlaybackModeDescriptor(
-            kind: .single,
-            title: "通常再生",
-            supportsAudioRateControl: true,
-            supportsSynchronizedSeek: false,
-            supportsMiniPlayer: true,
-            defaultChromeAutoHideSeconds: 2.5
-        ),
-        .tour: PlaybackModeDescriptor(
-            kind: .tour,
-            title: "ハイライトツアー",
-            supportsAudioRateControl: true,
-            supportsSynchronizedSeek: false,
-            supportsMiniPlayer: false,
-            defaultChromeAutoHideSeconds: 2.5
-        ),
-        .multi: PlaybackModeDescriptor(
-            kind: .multi,
-            title: "同時マルチ再生",
-            supportsAudioRateControl: true,
-            supportsSynchronizedSeek: true,
-            supportsMiniPlayer: false,
-            defaultChromeAutoHideSeconds: 2.5
-        ),
-        .variantSwitch: PlaybackModeDescriptor(
-            kind: .variantSwitch,
-            title: "差分切り替え再生",
-            supportsAudioRateControl: true,
-            supportsSynchronizedSeek: true,
-            supportsMiniPlayer: false,
-            defaultChromeAutoHideSeconds: 2.5
-        ),
-        .slideshow: PlaybackModeDescriptor(
-            kind: .slideshow,
-            title: "スライドショー",
-            supportsAudioRateControl: true,
-            supportsSynchronizedSeek: false,
-            supportsMiniPlayer: false,
-            defaultChromeAutoHideSeconds: 2.5
-        ),
-        .splitPlay: PlaybackModeDescriptor(
-            kind: .splitPlay,
-            title: "分割再生",
-            supportsAudioRateControl: true,
-            supportsSynchronizedSeek: true,
-            supportsMiniPlayer: false,
-            defaultChromeAutoHideSeconds: 2.5
-        ),
-        .photos: PlaybackModeDescriptor(
-            kind: .photos,
-            title: "写真ビューア",
-            supportsAudioRateControl: false,
-            supportsSynchronizedSeek: false,
-            supportsMiniPlayer: false,
-            defaultChromeAutoHideSeconds: 2.5
-        ),
-    ]
+    /// 開いている間，画面のスリープを抑止するか（再生中に限る）．
+    /// 写真ビューアは自動で進まないので抑止しない．それ以外は，無操作でも映像が流れ続けるので抑止する．
+    let blocksScreenSleep: Bool
 
     static func descriptor(for kind: PlaybackModeKind) -> PlaybackModeDescriptor {
-        allDescriptors[kind] ?? PlaybackModeDescriptor(
-            kind: kind,
-            title: kind.rawValue,
-            supportsAudioRateControl: false,
-            supportsSynchronizedSeek: false,
-            supportsMiniPlayer: false,
-            defaultChromeAutoHideSeconds: 2.5
-        )
+        switch kind {
+        case .photos:
+            return PlaybackModeDescriptor(kind: kind, blocksScreenSleep: false)
+        case .single, .tour, .multi, .variantSwitch, .slideshow, .splitPlay:
+            return PlaybackModeDescriptor(kind: kind, blocksScreenSleep: true)
+        }
     }
 }

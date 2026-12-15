@@ -37,6 +37,19 @@ final class PlaybackCoordinator: ObservableObject {
         case slideshow([VideoItem])
         case splitPlay(video: VideoItem, splitCount: Int)
         case photos(playlist: [VideoItem], current: VideoItem)
+
+        /// 持っている動画などを除いた，モードの種類（#110）。
+        var kind: PlaybackModeKind {
+            switch self {
+            case .single: return .single
+            case .tour: return .tour
+            case .multi: return .multi
+            case .variantSwitch: return .variantSwitch
+            case .slideshow: return .slideshow
+            case .splitPlay: return .splitPlay
+            case .photos: return .photos
+            }
+        }
     }
 
     @Published var mode: Mode? {
@@ -70,14 +83,10 @@ final class PlaybackCoordinator: ObservableObject {
     /// いま開いているプレイヤーが実際に再生中か。プレイヤー側から setPlaybackActive で伝える。
     private var isActivePlayerPlaying = true
 
-    /// 写真ビューアは自動で進まないので、開いているだけで画面を起こし続けない。
-    /// それ以外（通常再生・同時再生・差分切り替え・スライドショー・分割再生）は
-    /// 無操作でも映像が流れ続けるため、抑止の対象にする。
-    private static func blocksSleep(_ mode: Mode?) -> Bool {
-        switch mode {
-        case .none, .photos: return false
-        case .single, .tour, .multi, .variantSwitch, .slideshow, .splitPlay: return true
-        }
+    /// どのモードで抑止するかは，再生モードの記述子に書く（#110）。
+    static func blocksSleep(_ mode: Mode?) -> Bool {
+        guard let mode else { return false }
+        return PlaybackModeDescriptor.descriptor(for: mode.kind).blocksScreenSleep
     }
 
     /// プレイヤーの再生／一時停止に追従させる。一時停止したまま離席したときに
