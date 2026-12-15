@@ -8,7 +8,7 @@ import SwiftUI
 
 struct SimilarMediaView: View {
     let items: [VideoItem]
-    @ObservedObject var dataManager: LibraryViewModel
+    let dataManager: LibraryViewModel
     var onFinish: () -> Void = {}
 
     @State private var model = SimilarMediaViewModel()

@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import Observation
 import Testing
 @testable import ArkServer
 
@@ -128,22 +129,31 @@ struct FavoritesSingleSourceTests {
     #expect(library.favoriteVideos.map(\.id) == [a])
   }
 
-  /// 置き場（WatchStateStore）は @Observable（#109）。変更は見張りから次のループで届くので，少し待つ。
+  /// 置き場（WatchStateStore）もライブラリも @Observable（#109）。一覧のセルは `library.isFavorite(id)` を読むので，
+  /// 置き場が変わると，そのセルへ直接（同期で）知らせが届く（以前は，ライブラリ側で送り直していた）。
   @Test @MainActor
-  func viewsAreToldWhenTheStoreChanges() async {
+  func viewsAreToldWhenTheStoreChanges() {
     let library = makeLibrary()
     let store = makeStore()
     library.attachFavoriteStore(store)
-    var notifications = 0
-    let observer = library.objectWillChange.sink { notifications += 1 }
-    // 見張り始めの 1 回（飛ばす分）を流し切ってから数える。
-    await settle { false }
-    notifications = 0
+    let id = UUID()
+    let flag = ChangeFlag()
+    withObservationTracking {
+      _ = library.isFavorite(id)
+    } onChange: {
+      flag.markChanged()
+    }
 
-    store.setFavorite(videoIDs: [UUID()], isFavorite: true)
-    await settle { notifications >= 1 }
-    #expect(notifications >= 1)
-    observer.cancel()
+    store.setFavorite(videoIDs: [id], isFavorite: true)
+    #expect(flag.isChanged)
+    #expect(library.isFavorite(id))
+  }
+
+  private final class ChangeFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var changed = false
+    var isChanged: Bool { lock.withLock { changed } }
+    func markChanged() { lock.withLock { changed = true } }
   }
 
   // MARK: - ゴミ箱

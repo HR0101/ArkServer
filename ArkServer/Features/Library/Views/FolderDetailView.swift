@@ -10,7 +10,7 @@ import SwiftUI
 struct FolderDetailView: View {
     let path: String
     let isPhoto: Bool
-    @ObservedObject var dataManager: LibraryViewModel
+    let dataManager: LibraryViewModel
     @Binding var selection: NavigationSelection?
     let onAnalyzeScenes: (VideoItem) -> Void
 

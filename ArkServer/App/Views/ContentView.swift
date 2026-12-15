@@ -4,7 +4,7 @@ import SwiftUI
 // MARK: - メインビュー
 struct ContentView: View {
     @StateObject private var viewModel: AppViewModel
-    @ObservedObject private var dataManager: LibraryViewModel
+    private let dataManager: LibraryViewModel
     private let playbackCoordinator: PlaybackCoordinator
     /// アプリ全体の設定（@Observable．#109）。body で読んだ項目だけが追跡される。
     private let appSettings: AppSettings
@@ -19,7 +19,7 @@ struct ContentView: View {
 
     init(viewModel: AppViewModel) {
         _viewModel = StateObject(wrappedValue: viewModel)
-        _dataManager = ObservedObject(wrappedValue: viewModel.dataManager)
+        self.dataManager = viewModel.dataManager
         self.playbackCoordinator = viewModel.playbackCoordinator
         self.appSettings = viewModel.appSettings
     }
@@ -510,7 +510,7 @@ struct ContentView: View {
 
 /// 保存先・保存結果の警告バナー．保存に失敗したときと，読み取り専用で開いているときに，画面の上部へ出す．
 private struct StorageStatusBanners: View {
-    @ObservedObject var library: LibraryViewModel
+    let library: LibraryViewModel
     let server: ServerViewModel
 
     var body: some View {

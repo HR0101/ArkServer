@@ -274,12 +274,24 @@ final class MusicVideoViewModel {
     guard self.dataManager !== dataManager else { return }
     self.dataManager = dataManager
     restorePreferences(dataManager: dataManager)
-    libraryObservation = dataManager.$videos
-      .combineLatest(dataManager.$albums)
+    // ライブラリは @Observable（#109）。動画・アルバムが変わったら（見張り始めにも 1 回）下の流れへ送り，
+    // 落ち着いてから数え直す（以前の combineLatest + debounce と同じ）。
+    let libraryChanges = PassthroughSubject<Void, Never>()
+    let watch = ObservationChangeWatcher.watch { [weak dataManager] in
+      _ = dataManager?.videos
+      _ = dataManager?.albums
+    } onChange: {
+      libraryChanges.send()
+    }
+    let recount = libraryChanges
       .debounce(for: .milliseconds(400), scheduler: DispatchQueue.main)
-      .sink { [weak self] _, _ in
+      .sink { [weak self] in
         MainActor.assumeIsolated { self?.recountCandidates() }
       }
+    libraryObservation = AnyCancellable {
+      watch.cancel()
+      recount.cancel()
+    }
   }
 
   private func restorePreferences(dataManager: LibraryViewModel) {

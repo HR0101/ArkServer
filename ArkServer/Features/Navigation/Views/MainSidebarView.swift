@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 
 struct MainSidebarView: View {
     @State private var viewModel = SidebarViewModel()
-    @ObservedObject var dataManager: LibraryViewModel
+    let dataManager: LibraryViewModel
     @Environment(AppSettings.self) var appSettings
     let webServerManager: ServerViewModel
     @Environment(WatchStateStore.self) private var watchState

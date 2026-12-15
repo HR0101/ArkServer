@@ -13,7 +13,7 @@ struct LibraryCategoryView: View {
         case trash
     }
     let kind: Kind
-    @ObservedObject var dataManager: LibraryViewModel
+    let dataManager: LibraryViewModel
     let onAnalyzeScenes: (VideoItem) -> Void
 
     @Environment(AppSettings.self) private var appSettings

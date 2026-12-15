@@ -8,7 +8,7 @@ import SwiftUI
 
 struct VariantVideoView: View {
     let items: [VideoItem]
-    @ObservedObject var dataManager: LibraryViewModel
+    let dataManager: LibraryViewModel
     /// 開いた時点の親ウィンドウの大きさ。ここへ合わせて開く。
     var hostWindowSize: CGSize?
     /// ツールバーのどちらの入口から開いたか．画面内でも切り替えられる．

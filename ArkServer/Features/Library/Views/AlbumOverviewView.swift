@@ -6,7 +6,7 @@ import SwiftUI
 /// サイドバーは名前と件数しか見えず、アルバムが多いと中身の見当がつかないので、
 /// 表紙・本数・合計時間を一度に見渡せるカードで並べる。フォルダは階層のまま、または全アルバムを平らに並べられる。
 struct AlbumOverviewView: View {
-    @ObservedObject var dataManager: LibraryViewModel
+    let dataManager: LibraryViewModel
     @Binding var selection: NavigationSelection?
 
     @Environment(AppSettings.self) private var appSettings

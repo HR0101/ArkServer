@@ -11,7 +11,7 @@ import SwiftUI
 
 struct VariantSwitchPlayerView: View {
     @State private var viewModel: VariantSwitchPlayerViewModel
-    @ObservedObject private var dataManager: LibraryViewModel
+    private let dataManager: LibraryViewModel
     @Environment(PlaybackCoordinator.self) private var coordinator
     /// 閉じ方。ウィンドウ全体を占有しているときは省略してコーディネータに任せ、
     /// 「差分動画を探す」の上に重ねているときは、その重なりだけを外すために渡してもらう。
@@ -47,7 +47,7 @@ struct VariantSwitchPlayerView: View {
                 alignmentMode: alignmentMode
             )
         )
-        _dataManager = ObservedObject(wrappedValue: dataManager)
+        self.dataManager = dataManager
         self.onClose = onClose
     }
 

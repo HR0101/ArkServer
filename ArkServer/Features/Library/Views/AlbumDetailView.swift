@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 // MARK: - AlbumDetailView
 struct AlbumDetailView: View {
     let album: Album
-    @ObservedObject var dataManager: LibraryViewModel
+    let dataManager: LibraryViewModel
     let onAnalyzeScenes: (VideoItem) -> Void
 
     @State private var isTargeted = false
