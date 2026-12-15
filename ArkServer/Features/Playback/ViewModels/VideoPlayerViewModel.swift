@@ -691,30 +691,35 @@ final class VideoPlayerViewModel: ObservableObject {
     private func observeSessionState() {
         sessionObservers.removeAll()
 
-        settings.$repeatMode.combineLatest(settings.$autoPlayNext)
-            .sink { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    self?.updateLoopQueue()
-                    self?.skipBlackLoopEdgesIfNeeded()
-                }
-            }
-            .store(in: &sessionObservers)
+        // PlaybackSettings は @Observable（#109）。@Published の購読と同じく，見張り始めに 1 回，
+        // その後は変わるたびに（書き換わったあとで）呼ぶ。
+        let settings = settings
+        ObservationChangeWatcher.watch {
+            _ = settings.repeatMode
+            _ = settings.autoPlayNext
+        } onChange: { [weak self] in
+            self?.updateLoopQueue()
+            self?.skipBlackLoopEdgesIfNeeded()
+        }
+        .store(in: &sessionObservers)
 
         // シャッフルを入れ直したら袋を作り直す。使いかけの袋を持ち越すと、
         // 入れ直した直後に「もう全部観た」と誤解して自動再生が止まる。
-        // `@Published` の購読は登録した時点で現在値が1回流れるので、
-        // 再生開始時にシャッフルが入っていればここで袋が用意される。
-        settings.$isShuffleEnabled
-            .removeDuplicates()
-            .sink { [weak self] isEnabled in
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    self.shuffleBag.removeAll()
-                    self.isShuffleBagPrepared = false
-                    if isEnabled { self.refillShuffleBag() }
-                }
-            }
-            .store(in: &sessionObservers)
+        // 見張り始めた時点で1回呼ばれるので、再生開始時にシャッフルが入っていればここで袋が用意される。
+        // 同じ値の書き込みでは作り直さない（以前の `removeDuplicates` と同じ）。
+        var lastShuffleState: Bool?
+        ObservationChangeWatcher.watch {
+            _ = settings.isShuffleEnabled
+        } onChange: { [weak self] in
+            guard let self else { return }
+            let isEnabled = settings.isShuffleEnabled
+            guard isEnabled != lastShuffleState else { return }
+            lastShuffleState = isEnabled
+            self.shuffleBag.removeAll()
+            self.isShuffleBagPrepared = false
+            if isEnabled { self.refillShuffleBag() }
+        }
+        .store(in: &sessionObservers)
 
         // iPhone やブラウザでお気に入りを付け外しすると、`/sync` の通知を受けて
         // ライブラリ側が書き換わる。その時に再生画面の表示も追従させる。

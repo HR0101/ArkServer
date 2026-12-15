@@ -1,5 +1,5 @@
-import Combine
 import Foundation
+import Observation
 import SwiftUI
 
 /// 再生し終わったときの動き。ブラウザ UI の「リピート」と同じ3段階。
@@ -40,28 +40,29 @@ enum PlaybackRepeatMode: String, CaseIterable, Identifiable {
 /// ブラウザ UI が `mms_playback` に持っているものと同じ役割。ただし端末ごとの好みなので
 /// `/sync`（視聴位置・履歴）では共有せず、Mac 側は UserDefaults に持つ。
 @MainActor
-final class PlaybackSettings: ObservableObject {
+@Observable
+final class PlaybackSettings {
 
     /// 選べる再生速度。ブラウザ UI と同じ 0.5〜2 倍。
     static let availableRates: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
 
     /// 再生し終わったら次の動画へ進むか。
-    @Published var autoPlayNext: Bool {
+    var autoPlayNext: Bool {
         didSet { defaults.set(autoPlayNext, forKey: Keys.autoPlayNext) }
     }
     /// リストの末尾での折り返し方（`.one` は自動再生の設定に関わらず効く）。
-    @Published var repeatMode: PlaybackRepeatMode {
+    var repeatMode: PlaybackRepeatMode {
         didSet { defaults.set(repeatMode.rawValue, forKey: Keys.repeatMode) }
     }
     /// 次の動画を並び順ではなく無作為に選ぶ。
-    @Published var isShuffleEnabled: Bool {
+    var isShuffleEnabled: Bool {
         didSet { defaults.set(isShuffleEnabled, forKey: Keys.shuffle) }
     }
-    @Published var rate: Double {
+    var rate: Double {
         didSet { defaults.set(rate, forKey: Keys.rate) }
     }
 
-    private let defaults = UserDefaults.standard
+    @ObservationIgnored private let defaults = UserDefaults.standard
 
     private enum Keys {
         static let autoPlayNext = "playback.autoPlayNext"
