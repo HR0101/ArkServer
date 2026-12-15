@@ -104,11 +104,27 @@ enum PlaybackActivityMonitor {
 extension View {
   /// このプレイヤーの再生状態を，スリープ抑止の持ち主（`PlaybackCoordinator`）へ伝える．
   /// プレイヤーの組が入れ替わったら，見張り直す．
-  func reportsPlaybackActivity(of players: [AVPlayer], to coordinator: PlaybackCoordinator) -> some View {
-    task(id: players.map(ObjectIdentifier.init)) {
+  /// - Parameter isPreparing: 再生の前の準備中（解析など）．その間は，止まっていても再生中として伝える
+  ///   （準備を待っている間に画面が消えないように．開いたときの扱いと同じ）．
+  func reportsPlaybackActivity(
+    of players: [AVPlayer],
+    to coordinator: PlaybackCoordinator,
+    isPreparing: Bool = false
+  ) -> some View {
+    task(id: PlaybackActivityTaskID(players: players.map(ObjectIdentifier.init), isPreparing: isPreparing)) {
+      if isPreparing {
+        coordinator.setPlaybackActive(true)
+        return
+      }
       for await isActive in PlaybackActivityMonitor.activity(of: players) {
         coordinator.setPlaybackActive(isActive)
       }
     }
   }
+}
+
+/// 見張り直すきっかけ（プレイヤーの組と，準備中かどうか）．
+private struct PlaybackActivityTaskID: Equatable {
+  let players: [ObjectIdentifier]
+  let isPreparing: Bool
 }
