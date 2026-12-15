@@ -1,10 +1,11 @@
 import AVFoundation
-import Combine
 import Foundation
 import ImageIO
+import Observation
 
 @MainActor
-final class SimilarMediaViewModel: ObservableObject {
+@Observable
+final class SimilarMediaViewModel {
   enum ScanStage {
     case appearance
     case mediaDetails
@@ -55,18 +56,18 @@ final class SimilarMediaViewModel: ObservableObject {
     var hasAudioDifferences: Bool
   }
 
-  @Published private(set) var isScanning = false
-  @Published private(set) var scanStage: ScanStage = .appearance
-  @Published private(set) var scannedCount = 0
-  @Published private(set) var totalCount = 0
-  @Published private(set) var groups: [Group] = []
-  @Published private(set) var unreadableCount = 0
+  private(set) var isScanning = false
+  private(set) var scanStage: ScanStage = .appearance
+  private(set) var scannedCount = 0
+  private(set) var totalCount = 0
+  private(set) var groups: [Group] = []
+  private(set) var unreadableCount = 0
   /// 消す対象．音声が一致すると判断できた組だけを初期選択する．
-  @Published var selectedIDs = Set<UUID>()
+  var selectedIDs = Set<UUID>()
 
   /// 何ビットまでの違いを「似ている」とみなすか．dHash は64ビット．
   /// 音声・尺・画角まで一致した動画は，この値より少し離れていても候補へ含める．
-  @Published var maxDistance: Double = 5 {
+  var maxDistance: Double = 5 {
     didSet { rebuildGroups() }
   }
 
@@ -83,10 +84,12 @@ final class SimilarMediaViewModel: ObservableObject {
   private static let maximumFileSizeRatio = 20.0
   private static let audioDifferenceThreshold = 0.2
 
-  private var hashes: [(id: UUID, hash: PerceptualHash)] = []
+  // 画面に出さない内部の状態は，変更を追跡しない（#109）．
+  // detailsByID は画面が details(for:) で読むので，追跡したままにする．
+  @ObservationIgnored private var hashes: [(id: UUID, hash: PerceptualHash)] = []
   private var detailsByID: [UUID: MediaDetails] = [:]
-  private var itemsByID: [UUID: VideoItem] = [:]
-  private var scanTask: Task<Void, Never>?
+  @ObservationIgnored private var itemsByID: [UUID: VideoItem] = [:]
+  @ObservationIgnored private var scanTask: Task<Void, Never>?
 
   var progress: Double {
     totalCount == 0 ? 0 : Double(scannedCount) / Double(totalCount)
@@ -400,7 +403,7 @@ final class SimilarMediaViewModel: ObservableObject {
   }
 
   /// 並べ替えでも使っているキャッシュ済みの属性を読む．
-  private var fileSizeProvider: ((VideoItem) -> Int64)?
+  @ObservationIgnored private var fileSizeProvider: ((VideoItem) -> Int64)?
 
   func configure(fileSizeProvider: @escaping (VideoItem) -> Int64) {
     self.fileSizeProvider = fileSizeProvider

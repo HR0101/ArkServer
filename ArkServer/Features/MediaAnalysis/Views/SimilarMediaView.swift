@@ -11,7 +11,7 @@ struct SimilarMediaView: View {
     @ObservedObject var dataManager: LibraryViewModel
     var onFinish: () -> Void = {}
 
-    @StateObject private var model = SimilarMediaViewModel()
+    @State private var model = SimilarMediaViewModel()
     @Environment(\.dismiss) private var dismiss
     @State private var showDeleteConfirmation = false
 
@@ -222,7 +222,7 @@ struct SimilarMediaView: View {
             HStack(spacing: 10) {
                 Text("似ている度合い")
                     .font(.appCaption)
-                Slider(value: $model.maxDistance, in: 0...16, step: 1)
+                Slider(value: Bindable(model).maxDistance, in: 0...16, step: 1)
                     .frame(width: 200)
                     .accessibilityLabel("似ている度合い")
                     .accessibilityValue("±\(Int(model.maxDistance))")
