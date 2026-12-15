@@ -24,6 +24,8 @@ struct RailCountsTests {
     // アプリでは AppViewModel が起動時に繋ぐ。お気に入りの置き場は watchState ひとつ。
     library.attachFavoriteStore(watchState)
     let model = RailCountsModel(dataManager: library, watchState: watchState)
+    // 画面では，レールが出たとき（.onAppear）に数え始める（#109: init では数えない）。
+    model.start()
 
     #expect(model.counts.videos == 3)
     #expect(model.counts.favorites == 0)
