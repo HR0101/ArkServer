@@ -376,7 +376,7 @@ struct VideoPlayerView: View {
     /// 他アプリの上に浮かぶ小窓（ミニプレイヤーとは別物）。
     @StateObject private var pictureInPicture = PictureInPictureCoordinator()
     /// シークバーをなぞっている位置のプレビュー。
-    @StateObject private var scrubPreview = ScrubPreviewGenerator()
+    @State private var scrubPreview = ScrubPreviewGenerator()
     /// なぞっている位置（0...1）。なぞっていなければ nil。
     @State private var scrubHoverFraction: Double?
     @State private var seekBarWidth: CGFloat = 0
