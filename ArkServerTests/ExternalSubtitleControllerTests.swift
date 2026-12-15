@@ -1,5 +1,6 @@
 import Foundation
 import MediaServerKit
+import Observation
 import Testing
 @testable import ArkServer
 
@@ -238,5 +239,98 @@ struct ExternalSubtitleControllerTests {
 
     let stored = defaults.dictionary(forKey: ExternalSubtitleController.choicesKey) as? [String: String]
     #expect((stored?.count ?? 0) <= 1)
+  }
+
+  // MARK: - 画面への通知（#109: @Observable）
+
+  /// onChange が呼ばれたかどうかを，Sendable な形で持つ箱。
+  private final class ChangeFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var changed = false
+
+    var isChanged: Bool {
+      lock.lock()
+      defer { lock.unlock() }
+      return changed
+    }
+
+    func markChanged() {
+      lock.lock()
+      changed = true
+      lock.unlock()
+    }
+  }
+
+  /// 以前は再生のモデルが字幕の変更を送り直していた。@Observable では，画面が読んだ項目が直接追跡される。
+  @Test @MainActor
+  func loadingSiblingSubtitlesNotifiesTheMenuAndTheOverlay() async throws {
+    let directory = try makeDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try write(sampleSRT, to: directory.appendingPathComponent("movie.srt"))
+    let controller = ExternalSubtitleController(defaults: try makeDefaults())
+
+    // 再生設定メニューと同じ読み方（候補の一覧と，選んでいるもの）。
+    let menu = ChangeFlag()
+    withObservationTracking {
+      _ = controller.files
+      _ = controller.selected
+    } onChange: {
+      menu.markChanged()
+    }
+    // 字幕の重ね表示と同じ読み方（その時刻の 1 行）。
+    let overlay = ChangeFlag()
+    withObservationTracking {
+      _ = controller.text(at: 2)
+    } onChange: {
+      overlay.markChanged()
+    }
+
+    controller.prepare(for: makeVideo(), siblingVideoURL: directory.appendingPathComponent("movie.mp4"))
+    await settle(controller) { controller.text(at: 2) != nil }
+
+    #expect(controller.text(at: 2) == "こんにちは")
+    #expect(menu.isChanged)
+    #expect(overlay.isChanged)
+  }
+
+  @Test @MainActor
+  func turningSubtitlesOffNotifiesTheOverlay() async throws {
+    let directory = try makeDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try write(sampleSRT, to: directory.appendingPathComponent("movie.srt"))
+    let controller = ExternalSubtitleController(defaults: try makeDefaults())
+    controller.prepare(for: makeVideo(), siblingVideoURL: directory.appendingPathComponent("movie.mp4"))
+    await settle(controller) { controller.text(at: 2) != nil }
+
+    let overlay = ChangeFlag()
+    withObservationTracking {
+      _ = controller.text(at: 2)
+    } onChange: {
+      overlay.markChanged()
+    }
+    controller.select(nil)
+
+    #expect(overlay.isChanged)
+    #expect(controller.text(at: 2) == nil)
+  }
+
+  @Test @MainActor
+  func aReadErrorNotifiesTheMenu() async throws {
+    let directory = try makeDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try write("これは字幕ではありません", to: directory.appendingPathComponent("movie.srt"))
+    let controller = ExternalSubtitleController(defaults: try makeDefaults())
+
+    let menu = ChangeFlag()
+    withObservationTracking {
+      _ = controller.errorMessage
+    } onChange: {
+      menu.markChanged()
+    }
+    controller.prepare(for: makeVideo(), siblingVideoURL: directory.appendingPathComponent("movie.mp4"))
+    await settle(controller) { controller.errorMessage != nil }
+
+    #expect(controller.errorMessage != nil)
+    #expect(menu.isChanged)
   }
 }
