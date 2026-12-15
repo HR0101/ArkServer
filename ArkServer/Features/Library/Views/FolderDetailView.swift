@@ -14,7 +14,7 @@ struct FolderDetailView: View {
     @Binding var selection: NavigationSelection?
     let onAnalyzeScenes: (VideoItem) -> Void
 
-    @EnvironmentObject private var appSettings: AppSettings
+    @Environment(AppSettings.self) private var appSettings
     @EnvironmentObject private var coordinator: PlaybackCoordinator
     @EnvironmentObject private var watchState: WatchStateStore
 
@@ -559,7 +559,7 @@ struct CoverThumbnail: View {
     let item: VideoItem
     let dataManager: LibraryViewModel
 
-    @EnvironmentObject private var appSettings: AppSettings
+    @Environment(AppSettings.self) private var appSettings
     @State private var image: NSImage?
 
     var body: some View {

@@ -57,7 +57,7 @@ struct AlbumDetailView: View {
     @State private var showBulkDeleteConfirmation = false
 
     @EnvironmentObject private var coordinator: PlaybackCoordinator
-    @EnvironmentObject private var appSettings: AppSettings
+    @Environment(AppSettings.self) private var appSettings
     @EnvironmentObject private var watchState: WatchStateStore
 
     /// 実際に並べる列数。グリッドの組み立てと矢印キーの上下移動が必ず同じ値を見るように、

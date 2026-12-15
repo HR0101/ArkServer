@@ -6,7 +6,8 @@ struct ContentView: View {
     @StateObject private var viewModel: AppViewModel
     @ObservedObject private var dataManager: LibraryViewModel
     @ObservedObject private var playbackCoordinator: PlaybackCoordinator
-    @ObservedObject private var appSettings: AppSettings
+    /// アプリ全体の設定（@Observable．#109）。body で読んだ項目だけが追跡される。
+    private let appSettings: AppSettings
     /// サイドバーの幅。UserDefaults に保存し、ドラッグまたはキーボード操作で可変にできる。
     @AppStorage(SidebarLayoutMetrics.widthDefaultsKey) private var storedSidebarWidth: Double = Double(SidebarLayoutMetrics.defaultWidth)
     @State private var sidebarDragStartWidth: CGFloat?
@@ -23,7 +24,7 @@ struct ContentView: View {
         _playbackCoordinator = ObservedObject(
             wrappedValue: viewModel.playbackCoordinator
         )
-        _appSettings = ObservedObject(wrappedValue: viewModel.appSettings)
+        self.appSettings = viewModel.appSettings
     }
 
     init(viewModel: AppViewModel) {
@@ -32,7 +33,7 @@ struct ContentView: View {
         _playbackCoordinator = ObservedObject(
             wrappedValue: viewModel.playbackCoordinator
         )
-        _appSettings = ObservedObject(wrappedValue: viewModel.appSettings)
+        self.appSettings = viewModel.appSettings
     }
 
     var body: some View {
@@ -98,7 +99,7 @@ struct ContentView: View {
         .preferredColorScheme(appSettings.neomorphicDarkBase ? .dark : .light)
         .environmentObject(playbackCoordinator)
         .environmentObject(viewModel.remotePlaybackSession)
-        .environmentObject(appSettings)
+        .environment(appSettings)
         .environmentObject(viewModel.watchState)
         .focusedSceneValue(
             \.appMenuContext,

@@ -551,7 +551,7 @@ struct MusicVideoSourcePickerView: View {
 private struct MusicVideoSourceThumbnail: View {
   let video: VideoItem
   let dataManager: LibraryViewModel
-  @EnvironmentObject private var appSettings: AppSettings
+  @Environment(AppSettings.self) private var appSettings
   @State private var image: NSImage?
 
   var body: some View {
