@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import Observation
 
 /// 別ウィンドウでの動画再生リクエスト（#124）。
 /// `WindowGroup(for:)` に渡すため `Codable` / `Hashable` / `Sendable` を満たす。
@@ -15,11 +16,13 @@ nonisolated struct DetachedPlaybackRequest: Codable, Hashable, Identifiable, Sen
 }
 
 /// 開いている独立再生ウィンドウの一覧を管理するレジストリ。
+/// `@Observable`（#109）．
 @MainActor
-final class DetachedPlaybackRegistry: ObservableObject {
+@Observable
+final class DetachedPlaybackRegistry {
   static let shared = DetachedPlaybackRegistry()
 
-  @Published private(set) var activeWindows: [UUID: DetachedPlaybackRequest] = [:]
+  private(set) var activeWindows: [UUID: DetachedPlaybackRequest] = [:]
 
   init() {}
 
