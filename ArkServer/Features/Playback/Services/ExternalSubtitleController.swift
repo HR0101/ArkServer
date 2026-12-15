@@ -1,7 +1,7 @@
 import AppKit
-import Combine
 import Foundation
 import MediaServerKit
+import Observation
 import OSLog
 import UniformTypeIdentifiers
 
@@ -16,24 +16,26 @@ struct ExternalSubtitleFile: Identifiable, Hashable {
 ///
 /// 動画に埋め込まれた字幕（`AVMediaSelectionGroup`）とは別の仕組みで，重ねて表示する。
 /// 読めない・大きすぎるファイルは，エラーを出して字幕なしのまま再生を続ける。
-final class ExternalSubtitleController: ObservableObject {
+@Observable
+final class ExternalSubtitleController {
     /// 選べる字幕ファイル（動画の隣で見つけたものと，手で選んだもの）。
-    @Published private(set) var files: [ExternalSubtitleFile] = []
+    private(set) var files: [ExternalSubtitleFile] = []
     /// 選択中の字幕ファイル。nil はオフ。
-    @Published private(set) var selected: ExternalSubtitleFile?
+    private(set) var selected: ExternalSubtitleFile?
     /// 選択中の字幕の中身（開始の昇順）。
-    @Published private(set) var cues: [SubtitleCue] = []
+    private(set) var cues: [SubtitleCue] = []
     /// 読み込みに失敗したときの案内。
-    @Published private(set) var errorMessage: String?
+    private(set) var errorMessage: String?
 
     /// 動画ごとの選択を覚える UserDefaults のキー。値は `動画ID → 字幕ファイルのパス`（オフは空文字）。
     static let choicesKey = "externalSubtitleChoices"
     /// 覚えておく動画の上限（これを超えたら古い記録を捨てる代わりに，全部を消して作り直す）。
     static let maxRememberedChoices = 2_000
 
-    private let defaults: UserDefaults
-    private var currentVideoID: UUID?
-    private var loadTask: Task<Void, Never>?
+    // 画面が読まない内部の状態は，変更を追跡しない（#109）．deinit からも触る．
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private var currentVideoID: UUID?
+    @ObservationIgnored private var loadTask: Task<Void, Never>?
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
