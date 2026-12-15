@@ -133,6 +133,47 @@ struct VideoPlayerViewModelTests {
     #expect(vm.currentVideo.id == fixture.videos[2].id)
   }
 
+  /// 再生中にシャッフルを切り替えると，袋が作り直される（#109: 設定の @Published の購読を，
+  /// @Observable の見張りに置き換えた．見張りが最初の 1 回で止まると，ここが失敗する）。
+  @Test func togglingShuffleDuringPlaybackRebuildsTheBag() async throws {
+    let fixture = try Fixture.make()
+    defer { fixture.cleanup() }
+
+    let vm = VideoPlayerViewModel(
+      videos: fixture.videos,
+      currentVideo: fixture.videos[0],
+      dataManager: fixture.library,
+      watchState: fixture.watchState,
+      settings: fixture.settings
+    )
+    vm.setupPlayer()
+    defer { vm.cleanup() }
+    // プレイヤーと設定の見張りは，次のループで付く。
+    try await settle { vm.player != nil }
+
+    fixture.settings.isShuffleEnabled = true
+    try await Task.sleep(for: .milliseconds(100))
+    // 袋には，いま流している 1 本を除いた 2 本が入る。2 本流すと一巡する。
+    vm.playNextVideo()
+    vm.playNextVideo()
+    #expect(!vm.canPlayNextVideo, "リピートなしのシャッフルは，一巡したら止まる")
+
+    fixture.settings.isShuffleEnabled = false
+    try await Task.sleep(for: .milliseconds(100))
+    fixture.settings.isShuffleEnabled = true
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(vm.canPlayNextVideo, "入れ直すと袋が作り直され，また次がある")
+    vm.playNextVideo()
+    #expect(vm.canPlayNextVideo, "作り直した袋には 2 本ある")
+  }
+
+  private func settle(until condition: () -> Bool) async throws {
+    let deadline = Date().addingTimeInterval(3)
+    while !condition(), Date() < deadline {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+  }
+
   @Test func volumeGravityRateSeekAndFavoriteControls() throws {
     let fixture = try Fixture.make()
     defer { fixture.cleanup() }

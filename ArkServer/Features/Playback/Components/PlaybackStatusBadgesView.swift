@@ -44,7 +44,8 @@ struct PlaybackStatusBadgeCapsule: View {
 /// 通常再生用。設定の変化に追従するため，設定オブジェクトを直接監視する小さなビューに分ける
 /// (再生画面全体を，速度の変更のたびに描き直さないため)。
 struct SinglePlaybackStatusBadges: View {
-  @ObservedObject var settings: PlaybackSettings
+  /// @Observable（#109）．body で読んだ設定だけが追跡される．
+  let settings: PlaybackSettings
   let isMuted: Bool
 
   var body: some View {
