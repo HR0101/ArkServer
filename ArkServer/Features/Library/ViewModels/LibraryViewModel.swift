@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import AppKit
 import AVFoundation
 import CryptoKit
@@ -166,8 +167,9 @@ nonisolated final class WrittenSaveGeneration: @unchecked Sendable {
 }
 
 @MainActor
-class LibraryViewModel: ObservableObject {
-    @Published var videos: [VideoItem] = [] {
+@Observable
+class LibraryViewModel {
+    var videos: [VideoItem] = [] {
         didSet {
             snapshotLibrary.value = LibrarySnapshotData(videos: videos, albums: albums)
             cachedExistingSourcePaths = nil
@@ -178,8 +180,8 @@ class LibraryViewModel: ObservableObject {
     /// アルバムごとに毎回 videos 全件を resolvingSymlinksInPath() し直すコストが
     /// 「アルバム数 × 動画数」で効いてきて起動時/定期スキャン時にメインスレッドが固まるため、
     /// videos が変化しない限り使い回す（変化した時だけ videos の didSet で無効化する）。
-    var cachedExistingSourcePaths: Set<String>?
-    @Published var albums: [Album] = [] {
+    @ObservationIgnored var cachedExistingSourcePaths: Set<String>?
+    var albums: [Album] = [] {
         didSet { snapshotLibrary.value = LibrarySnapshotData(videos: videos, albums: albums) }
     }
 
@@ -193,21 +195,21 @@ class LibraryViewModel: ObservableObject {
         var failureMap: [String: String] = [:]
     }
     nonisolated let snapshotProxyState = LockedBox<ProxyStatusSnapshot>(ProxyStatusSnapshot())
-    @Published var duplicateCheckStates: [UUID: DuplicateCheckState] = [:]
-    @Published var isDuplicateCheckRunning = false
-    @Published var linkedFolderConflicts: [LinkedFolderConflict] = []
+    var duplicateCheckStates: [UUID: DuplicateCheckState] = [:]
+    var isDuplicateCheckRunning = false
+    var linkedFolderConflicts: [LinkedFolderConflict] = []
     /// 実ファイルの移動など，削除処理の一部が失敗した場合に画面へ通知する内容です．
-    @Published var mediaDeletionNotice: String?
+    var mediaDeletionNotice: String?
     /// お気に入りの置き場（Single Source of Truth）。クライアントと共有している保管庫
     /// （`websync.json`）をそのまま使う。Mac 本体のお気に入りも，ここひとつだけに持つ。
     /// `AppViewModel` が起動時に `attachFavoriteStore(_:)` で繋ぐ。
     /// (別ファイルの拡張から使うため `private` にできない。外から直接触らず，`attachFavoriteStore(_:)` を使う。)
     var favoriteStore: WatchStateStore?
-    var favoriteObservers: Set<AnyCancellable> = []
+    @ObservationIgnored var favoriteObservers: Set<AnyCancellable> = []
     let duplicateCheckStatus = DuplicateCheckStatus()
 
     /// 自動重複チェック（バックグラウンドで定期的に走るもの）のオン/オフ。手動チェック（アルバム内の「重複チェック」ボタン）には影響しない。
-    @Published var isAutoDuplicateCheckEnabled: Bool {
+    var isAutoDuplicateCheckEnabled: Bool {
         didSet {
             UserDefaults.standard.set(isAutoDuplicateCheckEnabled, forKey: "autoDuplicateCheckEnabled")
         }
@@ -217,33 +219,33 @@ class LibraryViewModel: ObservableObject {
 
     /// インポート時にファイルをアプリの管理フォルダへコピーする（true）か、元の場所を参照するだけ（false, 既定）か。
     /// コピーにすれば元フォルダを消してもサーバー内に実体が残るが、ディスク容量を消費する。
-    @Published var importCopiesFiles: Bool {
+    var importCopiesFiles: Bool {
         didSet { UserDefaults.standard.set(importCopiesFiles, forKey: "importCopiesFiles") }
     }
 
     /// ゴミ箱の自動削除期限（日数）。0 = 自動削除しない（既定）。
-    @Published var trashAutoDeleteDays: Int {
+    var trashAutoDeleteDays: Int {
         didSet { UserDefaults.standard.set(trashAutoDeleteDays, forKey: "trashAutoDeleteDays") }
     }
 
     /// 起動時にリンク切れメディア（元ファイルが見つからないデータ）を自動整理するか。既定はオフ。
     /// 外付けドライブのメディアを参照している場合、未接続時に誤って消えるためオフを推奨。
-    @Published var autoCleanupMissingFilesEnabled: Bool {
+    var autoCleanupMissingFilesEnabled: Bool {
         didSet { UserDefaults.standard.set(autoCleanupMissingFilesEnabled, forKey: "autoCleanupMissingFilesEnabled") }
     }
 
     /// 自動重複チェックの実行間隔（秒）。既定30秒。
-    @Published var duplicateCheckIntervalSeconds: Int {
+    var duplicateCheckIntervalSeconds: Int {
         didSet { UserDefaults.standard.set(duplicateCheckIntervalSeconds, forKey: "duplicateCheckIntervalSeconds") }
     }
 
     /// 一括インポートの並列処理数。既定4。
-    @Published var importConcurrency: Int {
+    var importConcurrency: Int {
         didSet { UserDefaults.standard.set(importConcurrency, forKey: "importConcurrency") }
     }
 
     /// エクスポート時にアルバムの階層構造をフォルダとして再現する（true, 既定）か、フラットに書き出す（false）か。
-    @Published var exportPreservesAlbumStructure: Bool {
+    var exportPreservesAlbumStructure: Bool {
         didSet { UserDefaults.standard.set(exportPreservesAlbumStructure, forKey: "exportPreservesAlbumStructure") }
     }
 
@@ -256,22 +258,22 @@ class LibraryViewModel: ObservableObject {
     let dataFileURL: URL
     let storageEnvironment: LibraryStorageEnvironment
     /// 保存先の準備（ディレクトリ作成）をやり直すために覚えておく．
-    private var storageDirectoriesToPrepare: [URL] = []
+    @ObservationIgnored private var storageDirectoriesToPrepare: [URL] = []
 
-    @Published private(set) var storageInitializationError: LibraryStorageInitializationError? {
+    private(set) var storageInitializationError: LibraryStorageInitializationError? {
         didSet { refreshHealthSnapshot() }
     }
 
     /// ライブラリの読み込みに失敗した理由．nil でなければ，空で初期化せず画面で復旧を促す．
-    @Published var libraryLoadFailure: LibraryLoadFailure? {
+    var libraryLoadFailure: LibraryLoadFailure? {
         didSet { refreshHealthSnapshot() }
     }
 
     /// 直近の保存に失敗していれば，その内容．画面の警告バナーに出す．
-    @Published var librarySaveFailure: LibrarySaveFailure?
+    var librarySaveFailure: LibrarySaveFailure?
 
     /// このビルドより新しい形式のライブラリを開いたとき，その形式の版．nil でなければ読み取り専用．
-    @Published var libraryReadOnlySchemaVersion: Int? {
+    var libraryReadOnlySchemaVersion: Int? {
         didSet { refreshHealthSnapshot() }
     }
 
@@ -311,11 +313,11 @@ class LibraryViewModel: ObservableObject {
     static let linkedFolderScanSpacingNanoseconds: UInt64 = 250_000_000
     static let maintenanceStartupDelayNanoseconds: UInt64 = 15_000_000_000
 
-    var proxyQueue: [(sourceURL: URL, preset: String, destinationURL: URL)] = []
-    var isGeneratingProxy = false
-    var duplicateAutoCheckTask: Task<Void, Never>?
-    var linkedFolderScanTasks: [UUID: Task<Void, Never>] = [:]
-    var initialLinkedFolderScanTask: Task<Void, Never>?
+    @ObservationIgnored var proxyQueue: [(sourceURL: URL, preset: String, destinationURL: URL)] = []
+    @ObservationIgnored var isGeneratingProxy = false
+    @ObservationIgnored var duplicateAutoCheckTask: Task<Void, Never>?
+    @ObservationIgnored var linkedFolderScanTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored var initialLinkedFolderScanTask: Task<Void, Never>?
 
     /// リンクフォルダの手動更新（ホーム画面のボタン）の進捗。ギャラリーを巻き込んで
     /// 再描画しないよう本体とは別の ObservableObject に分離している。
@@ -337,25 +339,25 @@ class LibraryViewModel: ObservableObject {
         )
     }
 
-    var pendingSaveTask: Task<Void, Never>?
-    var libraryLoadTask: Task<Void, Never>?
-    var symlinkRepairTask: Task<Void, Never>?
-    var startupMaintenanceTask: Task<Void, Never>?
-    var saveGeneration = 0
+    @ObservationIgnored var pendingSaveTask: Task<Void, Never>?
+    @ObservationIgnored var libraryLoadTask: Task<Void, Never>?
+    @ObservationIgnored var symlinkRepairTask: Task<Void, Never>?
+    @ObservationIgnored var startupMaintenanceTask: Task<Void, Never>?
+    @ObservationIgnored var saveGeneration = 0
     /// このライブラリが最後に書き込んだ世代の記録。ViewModel ごとに持つ
     /// （アプリ全体で 1 つの番号を共有すると，別の ViewModel が進めた番号より小さい世代の保存が，黙って捨てられる）。
     nonisolated let writtenGeneration = WrittenSaveGeneration()
     /// ライブラリの読み込みと保存の窓口（#120）。ふだんは library.json を読み書きする `JSONLibraryStore`。
     nonisolated let libraryStore: any LibraryStore
 
-    @Published var isLibraryLoaded = false
+    var isLibraryLoaded = false
 
     /// 並び替え用ファイルメタデータの遅延キャッシュです．
     nonisolated let fileMetadataCache = LockedBox<[UUID: VideoFileMetadata]>([:])
 
     /// ホーム画面に表示する使用容量です．ディスクI/Oを避けるため定期更新します．
-    @Published var totalStorageSizeText: String = "計算中…"
-    var storageSizeRefreshTask: Task<Void, Never>?
+    var totalStorageSizeText: String = "計算中…"
+    @ObservationIgnored var storageSizeRefreshTask: Task<Void, Never>?
 
     /// 同じライブラリを開いている別インスタンスが既に存在する場合 true。
     /// このとき保存系は一切行わず、起動直後にユーザーへ通知して終了する。

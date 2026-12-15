@@ -10,8 +10,8 @@ import UniformTypeIdentifiers
 /// プレビューと操作パネルを並べ，作成に必要な入力と細かな調整を分ける。
 /// 狭い窓では上下に積み，実行ボタンは下に固定して常に見せる。
 struct MusicVideoView: View {
-  @ObservedObject var viewModel: MusicVideoViewModel
-  @ObservedObject var dataManager: LibraryViewModel
+  @Bindable var viewModel: MusicVideoViewModel
+  let dataManager: LibraryViewModel
 
   @State private var isDropTargeted = false
   @State private var isShowingSourcePicker = false

@@ -3,13 +3,14 @@ import SwiftUI
 
 /// 独立再生ウィンドウ内の動画プレイヤー画面（#124）。
 struct DetachedVideoPlayerWindowView: View {
-  @StateObject private var viewModel: DetachedVideoPlayerViewModel
+  @State private var viewModel: DetachedVideoPlayerViewModel
   @State private var isHovering = false
   @State private var isEditingSlider = false
   @FocusState private var isFocused: Bool
 
   init(request: DetachedPlaybackRequest) {
-    _viewModel = StateObject(wrappedValue: DetachedVideoPlayerViewModel(request: request))
+    // 作るだけ（プレイヤーを作るのは，画面が出たときの setupPlayer）。
+    _viewModel = State(initialValue: DetachedVideoPlayerViewModel(request: request))
   }
 
   private var showsControls: Bool {
@@ -98,7 +99,7 @@ struct DetachedVideoPlayerWindowView: View {
       .help("ミュート切替（M）")
       .accessibilityLabel(viewModel.isMuted ? "ミュート解除" : "ミュート")
 
-      Slider(value: $viewModel.volume, in: 0...1)
+      Slider(value: Bindable(viewModel).volume, in: 0...1)
         .frame(width: 68)
         .controlSize(.mini)
         .disabled(viewModel.isMuted)

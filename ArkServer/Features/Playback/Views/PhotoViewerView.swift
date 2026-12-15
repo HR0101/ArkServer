@@ -37,7 +37,7 @@ struct PhotoViewerView: View {
     @State var current: VideoItem
     let dataManager: LibraryViewModel
 
-    @EnvironmentObject private var coordinator: PlaybackCoordinator
+    @Environment(PlaybackCoordinator.self) private var coordinator
     @AppStorage("isMangaMode") private var isMangaMode = false
     @AppStorage(MediaShortcutSettings.versionKey) private var shortcutSettingsVersion = 0
     @FocusState private var isFocused: Bool

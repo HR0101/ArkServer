@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import Observation
 
 // MARK: - ステム・クロススプリット (#138)
 
@@ -137,17 +138,18 @@ nonisolated enum StemDynamicMixer: Sendable {
 
 /// 一時停止中に環境音／BGM の小音量ループと穏やかな微ズーム余韻を保つコントローラ（#144）。
 @MainActor
-final class LivingPauseController: ObservableObject {
-  @Published var isEnabled: Bool = true {
+@Observable
+final class LivingPauseController {
+  var isEnabled: Bool = true {
     didSet {
       if !isEnabled && isActive {
         exitPause()
       }
     }
   }
-  @Published private(set) var isActive: Bool = false
-  @Published private(set) var ambientLoopGain: Float = 0
-  @Published private(set) var microZoomScale: Double = 1.0
+  private(set) var isActive: Bool = false
+  private(set) var ambientLoopGain: Float = 0
+  private(set) var microZoomScale: Double = 1.0
 
   static let activeAmbientGain: Float = 0.28
   static let activeMicroZoomScale: Double = 1.035

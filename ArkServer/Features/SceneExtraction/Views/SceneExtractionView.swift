@@ -4,7 +4,8 @@ import AppKit
 import SwiftUI
 
 struct SceneExtractionView: View {
-  @ObservedObject var viewModel: SceneExtractionViewModel
+  /// AppViewModel が持つ状態（#109）．設定とトグルの束縛を作るので @Bindable で受け取る．
+  @Bindable var viewModel: SceneExtractionViewModel
   let onClose: () -> Void
   @AppStorage("sceneExtraction.tutorialVersion") private var seenTutorialVersion = 0
   @State private var isShowingTutorial = false

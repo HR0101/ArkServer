@@ -8,9 +8,10 @@ import SwiftUI
 /// 左に、最近使った曲と、フォルダの階層(サブフォルダごとの曲数つき)。右に、曲の一覧。
 /// 各行の再生ボタンで試聴でき、行を押すとその曲を使う。フォルダは一度選べば覚える。
 struct MusicVideoMusicPickerView: View {
-  @ObservedObject var viewModel: MusicVideoViewModel
+  @Bindable var viewModel: MusicVideoViewModel
   /// 試聴の状態。画面の更新を受けるため、ViewModel の中のものをここでも監視する。
-  @ObservedObject private var preview: MusicPreviewPlayer
+  /// 試聴（@Observable．#109）。body で読んだ項目だけが追跡される。
+  private let preview: MusicPreviewPlayer
   let close: () -> Void
 
   @State private var files: [MusicVideoMusicFile] = []
@@ -29,7 +30,7 @@ struct MusicVideoMusicPickerView: View {
   init(viewModel: MusicVideoViewModel, close: @escaping () -> Void) {
     self.viewModel = viewModel
     self.close = close
-    _preview = ObservedObject(wrappedValue: viewModel.preview)
+    self.preview = viewModel.preview
   }
 
   private var visibleFiles: [MusicVideoMusicFile] {

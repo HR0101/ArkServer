@@ -3,11 +3,11 @@ import OSLog
 import UniformTypeIdentifiers
 
 struct MainSidebarView: View {
-    @StateObject private var viewModel = SidebarViewModel()
-    @ObservedObject var dataManager: LibraryViewModel
-    @ObservedObject var webServerManager: ServerViewModel
-    @EnvironmentObject var appSettings: AppSettings
-    @EnvironmentObject private var watchState: WatchStateStore
+    @State private var viewModel = SidebarViewModel()
+    let dataManager: LibraryViewModel
+    @Environment(AppSettings.self) var appSettings
+    let webServerManager: ServerViewModel
+    @Environment(WatchStateStore.self) private var watchState
     @Binding var selection: NavigationSelection?
     var columnWidth: CGFloat = SidebarLayoutMetrics.defaultWidth
 

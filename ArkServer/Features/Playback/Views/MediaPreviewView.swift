@@ -8,7 +8,7 @@ struct MediaPreviewView: View {
     let dataManager: LibraryViewModel
     @Environment(\.dismiss) private var dismiss
 
-    @EnvironmentObject private var coordinator: PlaybackCoordinator
+    @Environment(PlaybackCoordinator.self) private var coordinator
     @State private var player: AVPlayer?
     @State private var photo: NSImage?
     @State private var fileMissing = false

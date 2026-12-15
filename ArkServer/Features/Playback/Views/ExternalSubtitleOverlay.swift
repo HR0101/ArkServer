@@ -3,7 +3,8 @@ import SwiftUI
 /// 外部の字幕ファイルの字幕を，動画の下寄りに重ねて出す。
 /// タップやドラッグは奪わない（動画の操作はそのまま効く）。
 struct ExternalSubtitleOverlay: View {
-    @ObservedObject var subtitles: ExternalSubtitleController
+    /// @Observable なので，body で読んだ項目（字幕の一覧）だけが追跡される（#109）。
+    let subtitles: ExternalSubtitleController
     /// いまの再生位置（秒）。
     let time: Double
 

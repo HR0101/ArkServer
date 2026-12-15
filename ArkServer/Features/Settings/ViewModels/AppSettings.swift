@@ -1,43 +1,44 @@
-import Combine
 import Foundation
+import Observation
 
 /// グリッド表示・サムネイルに関するアプリ全体の設定（UserDefaults永続化）
 @MainActor
-final class AppSettings: ObservableObject {
-    @Published var thumbnailOption: ThumbnailOption {
+@Observable
+final class AppSettings {
+    var thumbnailOption: ThumbnailOption {
         didSet { defaults.set(thumbnailOption.rawValue, forKey: Keys.thumbnailOption) }
     }
-    @Published var customThumbnailTime: TimeInterval {
+    var customThumbnailTime: TimeInterval {
         didSet { defaults.set(customThumbnailTime, forKey: Keys.customThumbnailTime) }
     }
-    @Published var sortOrder: SortOrder {
+    var sortOrder: SortOrder {
         didSet { defaults.set(sortOrder.rawValue, forKey: Keys.sortOrder) }
     }
     /// 並び順の上下を逆にするか（各 SortOrder の既定の向きを全体で反転する）。
-    @Published var sortReversed: Bool {
+    var sortReversed: Bool {
         didSet { defaults.set(sortReversed, forKey: Keys.sortReversed) }
     }
-    @Published var columnCount: Double {
+    var columnCount: Double {
         didSet { defaults.set(columnCount, forKey: Keys.columnCount) }
     }
-    @Published var showTitles: Bool {
+    var showTitles: Bool {
         didSet { defaults.set(showTitles, forKey: Keys.showTitles) }
     }
-    @Published var showImportDates: Bool {
+    var showImportDates: Bool {
         didSet { defaults.set(showImportDates, forKey: Keys.showImportDates) }
     }
     /// ネオモーフィズムのベースカラーを黒基調にするか（false=既定の白基調）。
     /// 実際の色解決は NeomorphicTheme が同じ UserDefaults キーを直接読む。
-    @Published var neomorphicDarkBase: Bool {
+    var neomorphicDarkBase: Bool {
         didSet { defaults.set(neomorphicDarkBase, forKey: Keys.neomorphicDarkBase) }
     }
 
     /// サイドバーのアルバム行に，表紙と「動画 12本 · 38分」の要約を出すか（false=従来の名前と件数だけ）。
-    @Published var sidebarShowsAlbumDetails: Bool {
+    var sidebarShowsAlbumDetails: Bool {
         didSet { defaults.set(sidebarShowsAlbumDetails, forKey: Keys.sidebarShowsAlbumDetails) }
     }
 
-    private let defaults = UserDefaults.standard
+    @ObservationIgnored private let defaults = UserDefaults.standard
     private enum Keys {
         static let sidebarShowsAlbumDetails = "sidebar.showsAlbumDetails"
         static let thumbnailOption = "library.thumbnailOption"

@@ -10,9 +10,9 @@ import SwiftUI
 // 一瞬黒くなる。全部を常に置いたまま `opacity` だけ変えるのが要点。
 
 struct VariantSwitchPlayerView: View {
-    @StateObject private var viewModel: VariantSwitchPlayerViewModel
-    @ObservedObject private var dataManager: LibraryViewModel
-    @EnvironmentObject private var coordinator: PlaybackCoordinator
+    @State private var viewModel: VariantSwitchPlayerViewModel
+    private let dataManager: LibraryViewModel
+    @Environment(PlaybackCoordinator.self) private var coordinator
     /// 閉じ方。ウィンドウ全体を占有しているときは省略してコーディネータに任せ、
     /// 「差分動画を探す」の上に重ねているときは、その重なりだけを外すために渡してもらう。
     private let onClose: (() -> Void)?
@@ -20,7 +20,7 @@ struct VariantSwitchPlayerView: View {
     @State private var showShortcutHelp = false
     @State private var showDeleteConfirmation = false
     /// 操作系の出し入れ（他のプレイヤーと共通）。
-    @StateObject private var chrome = PlayerChromeController()
+    @State private var chrome = PlayerChromeController()
     @AppStorage(MediaShortcutSettings.versionKey) private var shortcutSettingsVersion = 0
 
     private static let activeTitleWidth: CGFloat = 280
@@ -39,14 +39,15 @@ struct VariantSwitchPlayerView: View {
         alignmentMode: VariantPlaybackAlignmentMode = .sameTime,
         onClose: (() -> Void)? = nil
     ) {
-        _viewModel = StateObject(
-            wrappedValue: VariantSwitchPlayerViewModel(
+        // 作るだけ（プレイヤーは作らない）。プレイヤーを作るのは画面が出たとき（start）。
+        _viewModel = State(
+            initialValue: VariantSwitchPlayerViewModel(
                 videos: videos,
                 dataManager: dataManager,
                 alignmentMode: alignmentMode
             )
         )
-        _dataManager = ObservedObject(wrappedValue: dataManager)
+        self.dataManager = dataManager
         self.onClose = onClose
     }
 
@@ -74,8 +75,8 @@ struct VariantSwitchPlayerView: View {
             if chrome.isShown {
                 PlayerCornerControls(
                     showShortcutHelp: $showShortcutHelp,
-                    volume: $viewModel.volume,
-                    isMuted: $viewModel.isMuted
+                    volume: Bindable(viewModel).volume,
+                    isMuted: Bindable(viewModel).isMuted
                 ) {
                     close()
                 }
@@ -150,13 +151,22 @@ struct VariantSwitchPlayerView: View {
             chrome.cancel()
             viewModel.cleanup()
         }
+        // 一時停止したまま離席したときに画面が点きっぱなしにならないよう、実際の再生状態を
+        // コーディネーター（スリープ抑止の持ち主）へ伝える（#110）。
+        // 中身で揃える解析の間は，まだ再生していなくても画面を起こしておく（これまでと同じ）。
+        // 解析のあとや削除のあとにプレイヤーの組が作り直されると，見張り直す。
+        .reportsPlaybackActivity(
+            of: viewModel.players,
+            to: coordinator,
+            isPreparing: viewModel.isAligningByContent
+        )
     }
 
     // MARK: - 映像
 
     @ViewBuilder
     private var stack: some View {
-        if viewModel.players.isEmpty && !viewModel.isAligningByContent {
+        if viewModel.showsNothingToPlay {
             Text("再生する動画がありません")
                 .foregroundStyle(.white)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -462,7 +472,7 @@ struct VariantSwitchPlayerView: View {
                 .font(.system(size: 12, weight: .medium).monospacedDigit())
                 .foregroundStyle(PlayerChrome.iconMuted)
                 .frame(minWidth: 44, alignment: .trailing)
-            Slider(value: $viewModel.commonCurrentTime, in: 0...max(viewModel.commonDuration, 0.1)) { isEditing in
+            Slider(value: Bindable(viewModel).commonCurrentTime, in: 0...max(viewModel.commonDuration, 0.1)) { isEditing in
                 viewModel.sliderEditingChanged(isEditing: isEditing)
             }
             .tint(.white.opacity(0.92))
@@ -505,7 +515,7 @@ struct VariantSwitchPlayerView: View {
 
     private var intervalControls: some View {
         HStack(spacing: 10) {
-            Toggle(isOn: $viewModel.isAutoSwitching) {
+            Toggle(isOn: Bindable(viewModel).isAutoSwitching) {
                 Text("自動切り替え").font(.appCaption)
             }
             .toggleStyle(AppToggleStyle())
@@ -535,7 +545,7 @@ struct VariantSwitchPlayerView: View {
                 ? "拍解析に失敗した場合だけ，この秒数の範囲で切り替えます．"
                 : "この範囲からランダムに選んだ秒数ごとに切り替えます．上下を同じ値にすれば固定間隔です．")
 
-            Toggle(isOn: $viewModel.avoidsImmediateRepeat) {
+            Toggle(isOn: Bindable(viewModel).avoidsImmediateRepeat) {
                 Text("同じものを続けない").font(.appCaption)
             }
             .toggleStyle(AppToggleStyle(isCheckbox: true))
@@ -546,7 +556,7 @@ struct VariantSwitchPlayerView: View {
 
     private var audioNormalizationControls: some View {
         HStack(spacing: 10) {
-            Toggle(isOn: $viewModel.normalizesBGMVolume) {
+            Toggle(isOn: Bindable(viewModel).normalizesBGMVolume) {
                 Text("BGM音量を揃える")
                     .font(.appCaption.weight(.semibold))
             }
@@ -576,7 +586,7 @@ struct VariantSwitchPlayerView: View {
 
     private var beatSynchronizationControls: some View {
         HStack(spacing: 10) {
-            Toggle(isOn: $viewModel.synchronizesSwitchesToBeats) {
+            Toggle(isOn: Bindable(viewModel).synchronizesSwitchesToBeats) {
                 Text("BGMの拍に合わせる")
                     .font(.appCaption.weight(.semibold))
             }
@@ -710,93 +720,99 @@ struct VariantSwitchPlayerView: View {
         return MediaShortcutSettings.keys(for: action).map(\.displayName).joined(separator: " / ")
     }
 
+    /// 差分切り替えが受け付けるショートカット（判定する順）。
+    /// 設定で変えられるキーを先に見る。上段キーへ何かを割り当て直した人が、
+    /// 固定割り当ての差分選択（`VariantDirectSelect`）に食われないようにするため。
+    /// ランダムな位置と ±15 秒シーク，消音はない。
+    private static let keyActions: [MediaShortcutAction] = [
+        .variantNext,
+        .variantPrevious,
+        .variantRandom,
+        .variantToggleAuto,
+        .variantToggleDeleteMode,
+        .variantMarkForDeletion,
+        .videoPlayPause,
+        .videoSeekBack10,
+        .videoSeekBack5,
+        .videoSeekForward5,
+        .videoSeekForward10,
+    ]
+
+    /// キー入力の読み取りは共通の `PlayerKeyCommandMapper` で行い，ここでは命令の実行と，
+    /// 差分切り替えだけの固定キー（差分の直接選択，P，−，＋）を見る（#110）。
     private func handleKeyPress(press: KeyPress) -> KeyPress.Result {
         // 差分の切り替え，キーボードによるスキップ，再生・一時停止では操作系を出さない。
         // 見比べながら何度も押す操作なので，そのたびに映像へ被らないようにする。
         var revealsChrome = true
         defer { if revealsChrome { chrome.reveal() } }
 
-        if MediaShortcutSettings.matches(.videoClose, press: press) {
-            close()
-            return .handled
+        guard let command = PlayerKeyCommandMapper.command(for: press, actions: Self.keyActions) else {
+            return handleFixedKey(press, revealsChrome: &revealsChrome)
         }
 
-        switch press.key {
+        switch command {
+        case .close:
+            close()
         case .escape:
             if showShortcutHelp { showShortcutHelp = false } else { close() }
-            return .handled
-        case "?":
+        case .toggleShortcutHelp:
             showShortcutHelp.toggle()
-            return .handled
-        case .space:
-            if press.modifiers.contains(.option) {
-                close()
-                return .handled
-            }
-        default:
-            break
-        }
-
-        // 数字は他のプレイヤーと揃えて割合ジャンプ。差分の直接指定は上段キーへ逃がしてある。
-        if let digit = press.key.character.wholeNumberValue, (0...9).contains(digit) {
+        case .jump(let fraction):
+            // 数字は他のプレイヤーと揃えて割合ジャンプ。差分の直接指定は上段キーへ逃がしてある。
             revealsChrome = false
-            viewModel.seek(toPercentage: Double(digit) / 10.0)
-            return .handled
-        }
-
-        // 設定で変えられるキーを先に見る。上段キーへ何かを割り当て直した人が、
-        // 固定割り当ての差分選択に食われないようにするため。
-        if MediaShortcutSettings.matches(.variantNext, press: press) {
+            viewModel.seek(toPercentage: fraction)
+        case .playPause:
+            revealsChrome = false
+            viewModel.togglePlayPause()
+        case .seek(let seconds):
+            revealsChrome = false
+            viewModel.seek(by: seconds)
+        case .custom(.variantNext):
             revealsChrome = false
             viewModel.showNextVariant()
-        } else if MediaShortcutSettings.matches(.variantPrevious, press: press) {
+        case .custom(.variantPrevious):
             revealsChrome = false
             viewModel.showPreviousVariant()
-        } else if MediaShortcutSettings.matches(.variantRandom, press: press) {
+        case .custom(.variantRandom):
             revealsChrome = false
             viewModel.showRandomVariant()
-        } else if MediaShortcutSettings.matches(.variantToggleAuto, press: press) {
+        case .custom(.variantToggleAuto):
             viewModel.isAutoSwitching.toggle()
-        } else if MediaShortcutSettings.matches(.variantToggleDeleteMode, press: press) {
+        case .custom(.variantToggleDeleteMode):
             viewModel.isDeleteMode.toggle()
-        } else if MediaShortcutSettings.matches(.variantMarkForDeletion, press: press) {
+        case .custom(.variantMarkForDeletion):
             // 印を付けるだけなら削除モードに入っていなくても始められるようにする。
             if !viewModel.isDeleteMode { viewModel.isDeleteMode = true }
             viewModel.toggleMarkOnActiveVariant()
-        } else if MediaShortcutSettings.matches(.videoPlayPause, press: press) {
+        case .randomSeek, .toggleMute, .toggleAudioConsole, .custom:
+            // 差分切り替えは受け付けない（keyActions に無く，ミキサーのキーも渡していない）。
             revealsChrome = false
-            viewModel.togglePlayPause()
-        } else if MediaShortcutSettings.matches(.videoSeekBack10, press: press) {
-            revealsChrome = false
-            viewModel.seek(by: -10)
-        } else if MediaShortcutSettings.matches(.videoSeekBack5, press: press) {
-            revealsChrome = false
-            viewModel.seek(by: -5)
-        } else if MediaShortcutSettings.matches(.videoSeekForward5, press: press) {
-            revealsChrome = false
-            viewModel.seek(by: 5)
-        } else if MediaShortcutSettings.matches(.videoSeekForward10, press: press) {
-            revealsChrome = false
-            viewModel.seek(by: 10)
-        } else if let index = VariantDirectSelect.index(
+            return .ignored
+        }
+        return .handled
+    }
+
+    /// ショートカットに当たらなかったキー: 差分の直接選択（上段キー），P（操作系の固定），−／＋（間隔）。
+    private func handleFixedKey(_ press: KeyPress, revealsChrome: inout Bool) -> KeyPress.Result {
+        if let index = VariantDirectSelect.index(
             forKey: pressedLetter(press),
             taken: VariantDirectSelect.takenKeys(keysFor: MediaShortcutSettings.keys(for:))
         ) {
             revealsChrome = false
             viewModel.showVariant(at: index)
-        } else {
-            switch press.key {
-            case "p", "P":
-                chrome.togglePin()
-            case "-", "_":
-                viewModel.shiftIntervals(increasing: false)
-            case "+", "=":
-                viewModel.shiftIntervals(increasing: true)
-            default:
-                // 何にも当たらなかったキーで操作系を出す理由はない。
-                revealsChrome = false
-                return .ignored
-            }
+            return .handled
+        }
+        switch press.key {
+        case "p", "P":
+            chrome.togglePin()
+        case "-", "_":
+            viewModel.shiftIntervals(increasing: false)
+        case "+", "=":
+            viewModel.shiftIntervals(increasing: true)
+        default:
+            // 何にも当たらなかったキーで操作系を出す理由はない。
+            revealsChrome = false
+            return .ignored
         }
         return .handled
     }

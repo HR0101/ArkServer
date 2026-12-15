@@ -34,7 +34,7 @@ struct MediaGridItem: View {
     /// nil なら右クリックメニューに出さない。
     var onRemoveFromList: (label: String, action: () -> Void)?
 
-    @EnvironmentObject private var watchState: WatchStateStore
+    @Environment(WatchStateStore.self) private var watchState
     @Environment(\.openWindow) private var openWindow
 
     /// お気に入りか。置き場(`WatchStateStore`)へ問い合わせる。

@@ -3,21 +3,24 @@ import OSLog
 import AVKit
 import Combine
 import Foundation
+import Observation
 
 /// ピクチャインピクチャ（他アプリの上に浮かぶ小窓）の開始・終了。
 ///
 /// アプリ内で小さくたたむミニプレイヤー（I キー）とは別物で、
 /// こちらはウィンドウの外・他アプリの前面に出る macOS 標準の小窓。
+/// `@Observable` で，通常再生の画面は `@State` で持つ（#109）．`init` では何もしない．
 @MainActor
-final class PictureInPictureCoordinator: NSObject, ObservableObject {
+@Observable
+final class PictureInPictureCoordinator: NSObject {
 
     /// いま PiP を開始できるか。対応していない Mac や、映像が準備できていない間は false。
-    @Published private(set) var isPossible = false
-    @Published private(set) var isActive = false
+    private(set) var isPossible = false
+    private(set) var isActive = false
 
-    private var controller: AVPictureInPictureController?
-    private var attachedLayer: AVPlayerLayer?
-    private var possibleObservation: NSKeyValueObservation?
+    @ObservationIgnored private var controller: AVPictureInPictureController?
+    @ObservationIgnored private var attachedLayer: AVPlayerLayer?
+    @ObservationIgnored private var possibleObservation: NSKeyValueObservation?
 
     static var isSupported: Bool { AVPictureInPictureController.isPictureInPictureSupported() }
 

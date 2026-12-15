@@ -10,12 +10,12 @@ import AVKit
 // MARK: - View
 
 struct SplitVideoPlayerView: View {
-    @StateObject private var viewModel: SplitVideoPlayerViewModel
-    @EnvironmentObject private var coordinator: PlaybackCoordinator
+    @State private var viewModel: SplitVideoPlayerViewModel
+    @Environment(PlaybackCoordinator.self) private var coordinator
     @FocusState private var isFocused: Bool
     @State private var showShortcutHelp = false
     /// 操作系の出し入れ（他のプレイヤーと共通）。
-    @StateObject private var chrome = PlayerChromeController()
+    @State private var chrome = PlayerChromeController()
     /// 一時停止中は操作系を出したままにしたいが、`viewModel.isPlaying` は
     /// 実際に走り出すまで真にならない。押した側の意思をこちらで持っておく。
     @State private var isPlayIntended = true
@@ -27,7 +27,8 @@ struct SplitVideoPlayerView: View {
         let url = dataManager.fileURL(for: video) ?? URL(fileURLWithPath: "/dev/null")
         self.filename = video.originalFilename
         self.splitCount = splitCount
-        _viewModel = StateObject(wrappedValue: SplitVideoPlayerViewModel(url: url, splitCount: splitCount, duration: video.duration))
+        // 作るだけ（プレイヤーは作らない）。プレイヤーを作るのは画面が出たとき（start）。
+        _viewModel = State(initialValue: SplitVideoPlayerViewModel(url: url, splitCount: splitCount, duration: video.duration))
     }
 
     private var shortcutList: [(key: String, action: String)] {
@@ -94,10 +95,14 @@ struct SplitVideoPlayerView: View {
             return result
         }
         .onAppear {
+            viewModel.start()
             viewModel.playAll()
             isFocused = true
             chrome.reveal()
         }
+        // 一時停止したまま離席したときに画面が点きっぱなしにならないよう、
+        // 実際の再生状態をコーディネーター（スリープ抑止の持ち主）へ伝える（#110）。
+        .reportsPlaybackActivity(of: viewModel.players, to: coordinator)
         .onChange(of: showShortcutHelp) { _, shown in
             chrome.setHold(.overlayVisible, shown)
         }
@@ -285,7 +290,7 @@ struct SplitVideoPlayerView: View {
                 .foregroundStyle(PlayerChrome.iconMuted)
                 .frame(minWidth: 44, alignment: .trailing)
             Slider(
-                value: $viewModel.commonCurrentTime,
+                value: Bindable(viewModel).commonCurrentTime,
                 in: 0...max(viewModel.commonDuration, 0.1)
             ) { isEditing in
                 viewModel.commonSliderEditingChanged(isEditing: isEditing)
@@ -304,54 +309,41 @@ struct SplitVideoPlayerView: View {
     }
 
     // MARK: - キーボード
-    private func handleKeyPress(press: KeyPress) -> KeyPress.Result {
-        if MediaShortcutSettings.matches(.videoClose, press: press) {
-            coordinator.close()
-            return .handled
-        }
+    /// 分割再生が受け付けるショートカット（判定する順）。±15 秒シークと消音はない。
+    private static let keyActions: [MediaShortcutAction] = [
+        .videoPlayPause,
+        .videoRandomSeek,
+        .videoSeekBack10,
+        .videoSeekBack5,
+        .videoSeekForward5,
+        .videoSeekForward10,
+    ]
 
-        if let digit = press.key.character.wholeNumberValue {
-            viewModel.seekAll(toPercentage: Double(digit) / 10.0)
-            return .handled
+    /// キー入力の読み取りは共通の `PlayerKeyCommandMapper` で行い，ここでは命令の実行だけをする（#110）。
+    private func handleKeyPress(press: KeyPress) -> KeyPress.Result {
+        guard let command = PlayerKeyCommandMapper.command(for: press, actions: Self.keyActions) else {
+            return .ignored
         }
-        switch press.key {
+        switch command {
+        case .close:
+            coordinator.close()
         case .escape:
             if showShortcutHelp { showShortcutHelp = false } else { coordinator.close() }
-            return .handled
-        case "?":
+        case .toggleShortcutHelp:
             showShortcutHelp.toggle()
-            return .handled
-        case .space:
-            if press.modifiers.contains(.option) {
-                coordinator.close()
-                return .handled
-            }
-            break
-        default:
-            break
-        }
-
-        if MediaShortcutSettings.matches(.videoPlayPause, press: press) {
+        case .jump(let fraction):
+            viewModel.seekAll(toPercentage: fraction)
+        case .playPause:
             togglePlayPause()
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoRandomSeek, press: press) {
+        case .randomSeek:
             viewModel.seekAllToRandomTime()
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoSeekBack10, press: press) {
-            viewModel.seekAll(by: -10)
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoSeekBack5, press: press) {
-            viewModel.seekAll(by: -5)
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoSeekForward5, press: press) {
-            viewModel.seekAll(by: 5)
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoSeekForward10, press: press) {
-            viewModel.seekAll(by: 10)
-            return .handled
+        case .seek(let seconds):
+            viewModel.seekAll(by: seconds)
+        case .toggleMute, .toggleAudioConsole, .custom:
+            // 分割再生は消音・音声ミキサー・独自の動作を受け付けない（keyActions に無く，ミキサーのキーも渡していない）。
+            return .ignored
         }
-
-        return .ignored
+        return .handled
     }
 
     private func formatTime(_ time: Double) -> String {

@@ -2,18 +2,20 @@ import AppKit
 import AVKit
 import Combine
 import Foundation
+import Observation
 import SwiftUI
 
 @MainActor
-final class VideoPlayerViewModel: ObservableObject {
-    @Published var player: AVPlayer?
-    @Published var chapterPoints: [ChapterPoint] = []
-    @Published var currentVideo: VideoItem
-    @Published var currentTime: Double = 0
-    @Published var duration: Double = 1.0
-    @Published var isPlaybackPlaying = false
-    @Published private(set) var loopAnalysisNotice: String?
-    @Published private(set) var isAnalyzingLoopEdges = false
+@Observable
+final class VideoPlayerViewModel {
+    var player: AVPlayer?
+    var chapterPoints: [ChapterPoint] = []
+    var currentVideo: VideoItem
+    var currentTime: Double = 0
+    var duration: Double = 1.0
+    var isPlaybackPlaying = false
+    private(set) var loopAnalysisNotice: String?
+    private(set) var isAnalyzingLoopEdges = false
 
     /// 前後移動の対象となる動画リスト（動画のみ）
     let allVideos: [VideoItem]
@@ -24,41 +26,39 @@ final class VideoPlayerViewModel: ObservableObject {
     /// 自動再生・リピート・シャッフル・再生速度。
     let settings: PlaybackSettings
     /// 「◯:◯◯ から再開しました」の一時表示。nil のときは出さない。
-    @Published var resumeNotice: String?
+    var resumeNotice: String?
     /// いま観ている動画がお気に入りか。
     /// ビューは `dataManager` を監視していない（巨大な配列の更新で再描画が走らないよう
     /// ただの let で持っている）ので、表示に要る分だけここへ写しておく。
-    @Published private(set) var isCurrentVideoFavorite = false
+    private(set) var isCurrentVideoFavorite = false
     /// この動画が持つ音声トラック（2本以上あるときだけ選択 UI を出す）。
-    @Published private(set) var audioTracks: [MediaTrackChoice] = []
+    private(set) var audioTracks: [MediaTrackChoice] = []
     /// この動画が持つ字幕トラック。先頭は必ず「オフ」。空なら字幕なし。
-    @Published private(set) var subtitleTracks: [MediaTrackChoice] = []
-    @Published private(set) var selectedAudioIndex = MediaTrackChoice.offIndex
-    @Published private(set) var selectedSubtitleIndex = MediaTrackChoice.offIndex
+    private(set) var subtitleTracks: [MediaTrackChoice] = []
+    private(set) var selectedAudioIndex = MediaTrackChoice.offIndex
+    private(set) var selectedSubtitleIndex = MediaTrackChoice.offIndex
     /// 動画の隣にある（または手で選んだ）外部の字幕ファイル（.srt / .vtt）。埋め込み字幕とは別に重ねて出す。
     let externalSubtitles = ExternalSubtitleController()
-    private var chapterGenerationTask: Task<Void, Never>?
-    private var playerTimeObserver: Any?
+    @ObservationIgnored private var chapterGenerationTask: Task<Void, Never>?
+    @ObservationIgnored private var playerTimeObserver: Any?
     private weak var observedPlayer: AVPlayer?
-    private var monitoredItem: AVPlayerItem?
+    @ObservationIgnored private var monitoredItem: AVPlayerItem?
     private var queuedLoopVideoID: UUID?
     private let loopQueueItemCount = 3
     private let loopForwardBufferDuration: TimeInterval = 3
-    private var loopAnalysisTask: Task<Void, Never>?
+    @ObservationIgnored private var loopAnalysisTask: Task<Void, Never>?
     private var loopAnalysisVideoID: UUID?
-    private var loopAnalysisGeneration = 0
+    @ObservationIgnored private var loopAnalysisGeneration = 0
     private var analyzedLoopVideoIDs = Set<UUID>()
     private var loopPlaybackRanges: [UUID: CMTimeRange] = [:]
-    private var cancellables = Set<AnyCancellable>()
-    /// `cleanup()` で消さない購読（外部字幕の変更通知。このモデルの生きている間ずっと要る）。
-    private var subtitleObservers = Set<AnyCancellable>()
-    private var preloadTasks: [UUID: Task<Void, Never>] = [:]
-    private var assetCache: [UUID: AVURLAsset] = [:]
+    @ObservationIgnored private var cancellables = Set<AnyCancellable>()
+    @ObservationIgnored private var preloadTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var assetCache: [UUID: AVURLAsset] = [:]
     private var isSliderEditing = false
-    private var resumeNoticeTask: Task<Void, Never>?
-    private var audibleGroup: AVMediaSelectionGroup?
-    private var legibleGroup: AVMediaSelectionGroup?
-    private var mediaSelectionTask: Task<Void, Never>?
+    @ObservationIgnored private var resumeNoticeTask: Task<Void, Never>?
+    @ObservationIgnored private var audibleGroup: AVMediaSelectionGroup?
+    @ObservationIgnored private var legibleGroup: AVMediaSelectionGroup?
+    @ObservationIgnored private var mediaSelectionTask: Task<Void, Never>?
     /// コントロールセンター表示とメディアキーの受け口。
     private let nowPlaying = NowPlayingCenter()
     /// スペースキー長押しで一時的に速く再生する機能．
@@ -86,14 +86,14 @@ final class VideoPlayerViewModel: ObservableObject {
     /// プレイヤーを開いている間ずっと張っておく購読。
     /// プレイヤー側の購読（`cancellables`）は動画を切り替えるたびに張り直すので、
     /// 寿命が違うこちらは別に持つ。
-    private var sessionObservers = Set<AnyCancellable>()
+    @ObservationIgnored private var sessionObservers = Set<AnyCancellable>()
     private let adjacentPreloadRadius = 4
     /// 遡れる履歴の上限。これより古いところまで戻ることは実際には無い。
     private let maxPlayedStackCount = 100
     /// 切り替えた直後の「準備が整うまで待ってから再生する」処理。
-    private var pendingStartTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingStartTask: Task<Void, Never>?
     /// 連打で追い越された準備が、もう映していない動画の再生を始めてしまわないための世代番号。
-    private var playbackStartGeneration = 0
+    @ObservationIgnored private var playbackStartGeneration = 0
     private let chapterGenerationDelayNanoseconds: UInt64 = 280_000_000
     private let playerTimeObserverInterval: TimeInterval = 0.25
     /// 差し替えた直後にデコードの準備を待つ上限。壊れたファイルを掴んでも
@@ -103,13 +103,13 @@ final class VideoPlayerViewModel: ObservableObject {
     private let defaultDuration: Double = 1.0
 
     /// 音量とミュート。動画を切り替えても、次にプレイヤーを開いたときも引き継ぐ。
-    @Published var volume: Float {
+    var volume: Float {
         didSet {
             player?.volume = volume
             UserDefaults.standard.set(Double(volume), forKey: Self.volumeDefaultsKey)
         }
     }
-    @Published var isMuted: Bool {
+    var isMuted: Bool {
         didSet {
             player?.isMuted = isMuted
             UserDefaults.standard.set(isMuted, forKey: Self.mutedDefaultsKey)
@@ -118,7 +118,7 @@ final class VideoPlayerViewModel: ObservableObject {
 
     /// 映像を画面いっぱいに広げる（上下左右は切り落とす）。
     /// レターボックスごと焼き込まれている素材を観るための切り替え。
-    @Published var fillsScreen: Bool {
+    var fillsScreen: Bool {
         didSet { UserDefaults.standard.set(fillsScreen, forKey: Self.fillsScreenDefaultsKey) }
     }
 
@@ -154,10 +154,8 @@ final class VideoPlayerViewModel: ObservableObject {
         // 未設定なら従来どおり全体が収まる表示。
         self.fillsScreen = UserDefaults.standard.bool(forKey: Self.fillsScreenDefaultsKey)
         self.holdBoost.player = self
-        // 外部字幕の候補・選択が変わったら，このモデルを観ているビュー（再生設定メニュー）も描き直す。
-        externalSubtitles.objectWillChange
-            .sink { [weak self] _ in self?.objectWillChange.send() }
-            .store(in: &subtitleObservers)
+        // 外部字幕（ExternalSubtitleController）は @Observable なので，画面が読んだ項目だけが追跡される。
+        // 以前のように，このモデル全体の変更として送り直す必要はない（#109）。
     }
 
     func setupPlayer() {
@@ -695,38 +693,46 @@ final class VideoPlayerViewModel: ObservableObject {
     private func observeSessionState() {
         sessionObservers.removeAll()
 
-        settings.$repeatMode.combineLatest(settings.$autoPlayNext)
-            .sink { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    self?.updateLoopQueue()
-                    self?.skipBlackLoopEdgesIfNeeded()
-                }
-            }
-            .store(in: &sessionObservers)
+        // PlaybackSettings は @Observable（#109）。@Published の購読と同じく，見張り始めに 1 回，
+        // その後は変わるたびに（書き換わったあとで）呼ぶ。
+        let settings = settings
+        ObservationChangeWatcher.watch {
+            _ = settings.repeatMode
+            _ = settings.autoPlayNext
+        } onChange: { [weak self] in
+            self?.updateLoopQueue()
+            self?.skipBlackLoopEdgesIfNeeded()
+        }
+        .store(in: &sessionObservers)
 
         // シャッフルを入れ直したら袋を作り直す。使いかけの袋を持ち越すと、
         // 入れ直した直後に「もう全部観た」と誤解して自動再生が止まる。
-        // `@Published` の購読は登録した時点で現在値が1回流れるので、
-        // 再生開始時にシャッフルが入っていればここで袋が用意される。
-        settings.$isShuffleEnabled
-            .removeDuplicates()
-            .sink { [weak self] isEnabled in
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    self.shuffleBag.removeAll()
-                    self.isShuffleBagPrepared = false
-                    if isEnabled { self.refillShuffleBag() }
-                }
-            }
-            .store(in: &sessionObservers)
+        // 見張り始めた時点で1回呼ばれるので、再生開始時にシャッフルが入っていればここで袋が用意される。
+        // 同じ値の書き込みでは作り直さない（以前の `removeDuplicates` と同じ）。
+        var lastShuffleState: Bool?
+        ObservationChangeWatcher.watch {
+            _ = settings.isShuffleEnabled
+        } onChange: { [weak self] in
+            guard let self else { return }
+            let isEnabled = settings.isShuffleEnabled
+            guard isEnabled != lastShuffleState else { return }
+            lastShuffleState = isEnabled
+            self.shuffleBag.removeAll()
+            self.isShuffleBagPrepared = false
+            if isEnabled { self.refillShuffleBag() }
+        }
+        .store(in: &sessionObservers)
 
         // iPhone やブラウザでお気に入りを付け外しすると、`/sync` の通知を受けて
         // ライブラリ側が書き換わる。その時に再生画面の表示も追従させる。
-        watchState.$favorites
-            .sink { [weak self] _ in
-                Task { @MainActor [weak self] in self?.refreshFavoriteState() }
-            }
-            .store(in: &sessionObservers)
+        // WatchStateStore は @Observable（#109）。見張り始めに 1 回，その後はお気に入りが変わるたびに呼ぶ。
+        let watchState = watchState
+        ObservationChangeWatcher.watch {
+            _ = watchState.favorites
+        } onChange: { [weak self] in
+            self?.refreshFavoriteState()
+        }
+        .store(in: &sessionObservers)
     }
 
     // MARK: - 音量・ミュート
@@ -1345,218 +1351,4 @@ extension VideoPlayerViewModel: HoldBoostPlayer {
         }
         refreshNowPlaying()
     }
-}
-
-// MARK: - 巡回・シーン再生（通常の履歴や視聴位置は更新しません）
-
-@MainActor
-final class PlaybackTourViewModel: ObservableObject {
-  let session: PlaybackTourSession
-  let player = AVPlayer()
-  @Published var volume: Double {
-    didSet { player.volume = Float(volume) }
-  }
-  @Published var isMuted: Bool {
-    didSet { player.isMuted = isMuted }
-  }
-  @Published private(set) var channelEntry: PlaybackTourEntry?
-  @Published private(set) var index = 0
-  @Published private(set) var currentTime = 0.0
-  @Published private(set) var isPlaying = false
-  @Published private(set) var isLoading = false
-  @Published private(set) var isFinished = false
-  @Published private(set) var errorMessage: String?
-  private let dataManager: LibraryViewModel
-  private var loadTask: Task<Void, Never>?
-  private var observer: Any?
-  private var endObserver: AnyCancellable?
-  private var statusObserver: AnyCancellable?
-  private var playbackObserver: AnyCancellable?
-  private var generation = UUID()
-  private var rangeStart = 0.0
-  private var rangeEnd = 0.0
-  private let observerInterval = CMTime(seconds: 0.1, preferredTimescale: 600)
-
-  init(session: PlaybackTourSession, dataManager: LibraryViewModel) {
-    self.session = session
-    self.dataManager = dataManager
-    self.volume = min(1, max(0, UserDefaults.standard.object(forKey: VideoPlayerViewModel.volumeDefaultsKey) as? Double ?? 1))
-    self.isMuted = UserDefaults.standard.bool(forKey: VideoPlayerViewModel.mutedDefaultsKey)
-    player.volume = Float(volume)
-    player.isMuted = isMuted
-  }
-
-  var currentEntry: PlaybackTourEntry? {
-    channelEntry ?? (session.entries.indices.contains(index) ? session.entries[index] : nil)
-  }
-
-  var isChannelMode: Bool { session.kind == .channels }
-
-  var channelName: String? {
-    session.channels.indices.contains(index) ? session.channels[index].name : nil
-  }
-
-  var sessionRemaining: Double {
-    guard session.kind == .timed else { return remaining }
-    return remaining + session.entries.dropFirst(index + 1).reduce(0) { $0 + $1.end - $1.start }
-  }
-
-  var progress: Double {
-    guard rangeEnd > rangeStart else { return 0 }
-    return min(1, max(0, (currentTime - rangeStart) / (rangeEnd - rangeStart)))
-  }
-
-  var remaining: Double { max(0, rangeEnd - currentTime) }
-
-  func start() {
-    guard observer == nil else { return }
-    observer = player.addPeriodicTimeObserver(forInterval: observerInterval, queue: .main) { [weak self] time in
-      Task { @MainActor [weak self] in
-        guard let self, !self.isLoading, time.seconds.isFinite else { return }
-        self.currentTime = time.seconds
-      }
-    }
-    playbackObserver = player.publisher(for: \.timeControlStatus)
-      .receive(on: DispatchQueue.main)
-      .sink { [weak self] status in self?.isPlaying = status != .paused }
-    loadCurrentEntry()
-  }
-
-  func togglePlayback() {
-    guard !isLoading, !isFinished, errorMessage == nil else { return }
-    if isPlaying { player.pause() } else { player.play() }
-  }
-
-  func next() {
-    if isChannelMode {
-      index = (index + 1) % session.entries.count
-      channelEntry = nil
-      loadCurrentEntry()
-      return
-    }
-    guard index + 1 < session.entries.count else {
-      finish()
-      return
-    }
-    index += 1
-    loadCurrentEntry()
-  }
-
-  func previous() {
-    if isChannelMode {
-      index = (index + session.entries.count - 1) % session.entries.count
-      channelEntry = nil
-      loadCurrentEntry()
-      return
-    }
-    guard index > 0 else { return }
-    index -= 1
-    loadCurrentEntry()
-  }
-
-  func restart() {
-    index = 0
-    channelEntry = nil
-    loadCurrentEntry()
-  }
-
-  func retry() { loadCurrentEntry() }
-
-  func cleanup() {
-    generation = UUID()
-    loadTask?.cancel()
-    loadTask = nil
-    player.pause()
-    if let observer { player.removeTimeObserver(observer) }
-    observer = nil
-    endObserver = nil
-    statusObserver = nil
-    playbackObserver = nil
-    player.replaceCurrentItem(with: nil)
-    isPlaying = false
-  }
-
-  private func advanceChannelProgram() {
-    guard session.channels.indices.contains(index) else { finish(); return }
-    let videos = session.channels[index].videos
-    let alternatives = videos.filter { $0.id != currentEntry?.video.id }
-    guard let video = (alternatives.isEmpty ? videos : alternatives).randomElement() else { finish(); return }
-    channelEntry = PlaybackTourEntry(id: UUID(), video: video, start: 0, end: video.duration)
-    loadCurrentEntry()
-  }
-
-  private func finish() {
-    generation = UUID()
-    loadTask?.cancel()
-    player.pause()
-    isLoading = false
-    isFinished = true
-    errorMessage = nil
-  }
-
-  private func loadCurrentEntry() {
-    loadTask?.cancel()
-    player.pause()
-    endObserver = nil
-    statusObserver = nil
-    player.replaceCurrentItem(with: nil)
-    errorMessage = nil
-    isFinished = false
-    isLoading = true
-    let token = UUID()
-    generation = token
-    guard let entry = currentEntry else { finish(); return }
-    currentTime = entry.start
-    loadTask = Task { [weak self] in
-      guard let self else { return }
-      do {
-        guard let url = self.dataManager.fileURL(for: entry.video),
-              FileManager.default.fileExists(atPath: url.path) else { throw PlaybackTourError.missingFile }
-        let asset = AVURLAsset(url: url)
-        guard try await asset.load(.isPlayable) else { throw PlaybackTourError.unplayable }
-        let duration = try await asset.load(.duration).seconds
-        try Task.checkCancellation()
-        guard self.generation == token else { return }
-        guard duration.isFinite, duration > 0 else { throw PlaybackTourError.invalidRange }
-        let start = min(max(0, entry.start), duration)
-        let end = min(entry.end, duration)
-        guard end > start else { throw PlaybackTourError.invalidRange }
-        self.rangeStart = start
-        self.rangeEnd = end
-        let item = AVPlayerItem(asset: asset)
-        // メディア時刻で終端を指定するため，一時停止や読み込み時間で区間が短くなりません．
-        item.forwardPlaybackEndTime = CMTime(seconds: end, preferredTimescale: 600)
-        self.player.replaceCurrentItem(with: item)
-        self.endObserver = NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime, object: item)
-          .receive(on: DispatchQueue.main)
-          .sink { [weak self] _ in
-            guard let self, self.generation == token else { return }
-            if self.isChannelMode { self.advanceChannelProgram() }
-            else { self.next() }
-          }
-        self.statusObserver = item.publisher(for: \.status)
-          .receive(on: DispatchQueue.main)
-          .sink { [weak self, weak item] status in
-            guard let self, self.generation == token, status == .failed else { return }
-            self.player.pause()
-            self.isLoading = false
-            self.errorMessage = item?.error?.localizedDescription ?? PlaybackTourError.unplayable.localizedDescription
-          }
-        let succeeded = await self.player.seek(to: CMTime(seconds: start, preferredTimescale: 600),
-          toleranceBefore: .zero, toleranceAfter: .zero)
-        try Task.checkCancellation()
-        guard self.generation == token else { return }
-        guard succeeded else { throw PlaybackTourError.unplayable }
-        self.currentTime = start
-        self.isLoading = false
-        self.player.play()
-      } catch is CancellationError {
-        // 次の区間へ移った処理や，画面を閉じた処理からのキャンセルです．
-      } catch {
-        guard self.generation == token else { return }
-        self.isLoading = false
-        self.errorMessage = error.localizedDescription
-      }
-    }
-  }
 }

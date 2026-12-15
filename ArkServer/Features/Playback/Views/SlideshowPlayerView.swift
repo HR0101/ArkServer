@@ -11,7 +11,7 @@ import AVFoundation
 struct SlideshowPlayerView: View {
     let videos: [VideoItem]
     let dataManager: LibraryViewModel
-    @EnvironmentObject private var coordinator: PlaybackCoordinator
+    @Environment(PlaybackCoordinator.self) private var coordinator
 
     private enum Phase {
         case setup
@@ -138,7 +138,7 @@ private struct SlideshowChapterRow: View {
 /// 実際のプレイヤーと操作ロジックを持つView
 private struct SlideshowContentView: View {
     @State private var viewModel: SlideshowPlayerViewModel
-    @EnvironmentObject private var coordinator: PlaybackCoordinator
+    @Environment(PlaybackCoordinator.self) private var coordinator
     @FocusState private var isFocused: Bool
 
     @State private var selectedChapterID: UUID?
@@ -146,7 +146,7 @@ private struct SlideshowContentView: View {
     @State private var showShortcutHelp = false
     /// 隅のボタンの出し入れ（他のプレイヤーと共通）。
     /// シークバーは AVKit 標準のものがそれ自体で隠れるので、ここでは触らない。
-    @StateObject private var chrome = PlayerChromeController()
+    @State private var chrome = PlayerChromeController()
     @AppStorage(MediaShortcutSettings.versionKey) private var shortcutSettingsVersion = 0
     private let sidebarWidth: CGFloat = 250
     private let triggerWidth: CGFloat = 20
@@ -235,6 +235,9 @@ private struct SlideshowContentView: View {
             chrome.cancel()
             viewModel.cleanup()
         }
+        // 一時停止したまま離席したときに画面が点きっぱなしにならないよう、実際の再生状態を
+        // コーディネーター（スリープ抑止の持ち主）へ伝える。AVKit 標準の操作で止めた場合も拾う（#110）。
+        .reportsPlaybackActivity(of: [viewModel.player], to: coordinator)
         .onKeyPress(phases: .down, action: handleKeyPress)
         .onChange(of: selectedChapterID) { _, newID in
             guard let newID = newID, let chapter = viewModel.chapters.first(where: { $0.id == newID }) else { return }
@@ -247,59 +250,42 @@ private struct SlideshowContentView: View {
         }
     }
 
-    private func handleKeyPress(press: KeyPress) -> KeyPress.Result {
-        if MediaShortcutSettings.matches(.videoClose, press: press) {
-            coordinator.close()
-            return .handled
-        }
+    /// スライドショーが受け付けるショートカット（判定する順）。±15 秒シークがあり，消音はない。
+    private static let keyActions: [MediaShortcutAction] = [
+        .videoPlayPause,
+        .videoRandomSeek,
+        .videoSeekBack15,
+        .videoSeekBack10,
+        .videoSeekBack5,
+        .videoSeekForward5,
+        .videoSeekForward10,
+        .videoSeekForward15,
+    ]
 
-        if let digit = press.key.character.wholeNumberValue {
-            viewModel.seek(toPercentage: Double(digit) / 10.0)
-            return .handled
+    /// キー入力の読み取りは共通の `PlayerKeyCommandMapper` で行い，ここでは命令の実行だけをする（#110）。
+    private func handleKeyPress(press: KeyPress) -> KeyPress.Result {
+        guard let command = PlayerKeyCommandMapper.command(for: press, actions: Self.keyActions) else {
+            return .ignored
         }
-        switch press.key {
+        switch command {
+        case .close:
+            coordinator.close()
         case .escape:
             if showShortcutHelp { showShortcutHelp = false } else { coordinator.close() }
-            return .handled
-        case "?":
+        case .toggleShortcutHelp:
             showShortcutHelp.toggle()
-            return .handled
-        case .space:
-            if press.modifiers.contains(.option) {
-                coordinator.close()
-                return .handled
-            }
-            break
-        default:
-            break
-        }
-
-        if MediaShortcutSettings.matches(.videoPlayPause, press: press) {
+        case .jump(let fraction):
+            viewModel.seek(toPercentage: fraction)
+        case .playPause:
             viewModel.playPause()
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoRandomSeek, press: press) {
+        case .randomSeek:
             viewModel.seekToRandomTime()
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoSeekBack15, press: press) {
-            viewModel.seek(by: -15)
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoSeekBack10, press: press) {
-            viewModel.seek(by: -10)
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoSeekBack5, press: press) {
-            viewModel.seek(by: -5)
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoSeekForward5, press: press) {
-            viewModel.seek(by: 5)
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoSeekForward10, press: press) {
-            viewModel.seek(by: 10)
-            return .handled
-        } else if MediaShortcutSettings.matches(.videoSeekForward15, press: press) {
-            viewModel.seek(by: 15)
-            return .handled
+        case .seek(let seconds):
+            viewModel.seek(by: seconds)
+        case .toggleMute, .toggleAudioConsole, .custom:
+            // スライドショーは消音・音声ミキサー・独自の動作を受け付けない（keyActions に無く，ミキサーのキーも渡していない）。
+            return .ignored
         }
-
-        return .ignored
+        return .handled
     }
 }

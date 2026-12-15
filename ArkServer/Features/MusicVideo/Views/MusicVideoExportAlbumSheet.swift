@@ -5,7 +5,7 @@ import SwiftUI
 /// 書き出した動画を入れるアルバムを選ぶシート。追加のたびに利用者が選ぶ(アプリは追加先を決めない)。
 /// 既存のアルバムから探すか，名前を付けて新しいアルバムを作る。
 struct MusicVideoExportAlbumSheet: View {
-  @ObservedObject var dataManager: LibraryViewModel
+  let dataManager: LibraryViewModel
   /// 追加するファイルの名前。何を追加するのかをヘッダーで示す。
   let fileName: String
   let onConfirm: (MusicVideoExportDestination) -> Void

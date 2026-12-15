@@ -1,6 +1,7 @@
 // ArkServerTests/MusicPreviewTests.swift
 
 import Foundation
+import Observation
 import Testing
 @testable import ArkServer
 
@@ -105,6 +106,48 @@ struct MusicPreviewPlayerTests {
       guard let audio = audios[url] else { throw FakeAudioError.unreadable }
       return audio
     }
+  }
+
+  /// 試聴ボタン（MusicPreviewButton）は，いま流している曲と進み具合を読む．@Observable に移しても，
+  /// 流し始め・進み・止まったときに通知されること（#109）．
+  @Test @MainActor
+  func playbackStateChangesNotifyTheButtons() {
+    let audio = FakePreviewAudio(duration: 180)
+    let player = makePlayer([songA: audio])
+
+    let started = ChangeFlag()
+    withObservationTracking { _ = player.isPlaying(songA) } onChange: { started.markChanged() }
+    player.play(songA)
+    #expect(started.isChanged)
+
+    let progressed = ChangeFlag()
+    withObservationTracking { _ = player.progress } onChange: { progressed.markChanged() }
+    audio.currentTime = 60 + 7.5
+    player.tick()
+    #expect(progressed.isChanged)
+
+    let stopped = ChangeFlag()
+    withObservationTracking { _ = player.playingURL } onChange: { stopped.markChanged() }
+    player.stop()
+    #expect(stopped.isChanged)
+    #expect(player.playingURL == nil)
+  }
+
+  @Test @MainActor
+  func aFailureNotifiesTheMessage() {
+    let player = makePlayer([:])
+    let failed = ChangeFlag()
+    withObservationTracking { _ = player.failureMessage } onChange: { failed.markChanged() }
+    player.play(songA)
+    #expect(failed.isChanged)
+    #expect(player.failedURL == songA)
+  }
+
+  private final class ChangeFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var changed = false
+    var isChanged: Bool { lock.withLock { changed } }
+    func markChanged() { lock.withLock { changed = true } }
   }
 
   @Test @MainActor

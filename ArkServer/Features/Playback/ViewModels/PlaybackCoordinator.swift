@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import Observation
 
 enum VariantPlaybackAlignmentMode: Equatable {
   case sameTime
@@ -11,7 +12,8 @@ enum VariantPlaybackAlignmentMode: Equatable {
 // 元アプリ同様、再生中はウィンドウ全体をプレイヤーに差し替える（シートではなく全画面）。
 // どのモードを表示中かを一元管理し、各プレイヤーは close() で元のライブラリ画面へ戻る。
 @MainActor
-final class PlaybackCoordinator: ObservableObject {
+@Observable
+final class PlaybackCoordinator {
     enum LibraryScope: Equatable {
         case album(UUID)
         case favorites
@@ -37,9 +39,22 @@ final class PlaybackCoordinator: ObservableObject {
         case slideshow([VideoItem])
         case splitPlay(video: VideoItem, splitCount: Int)
         case photos(playlist: [VideoItem], current: VideoItem)
+
+        /// 持っている動画などを除いた，モードの種類（#110）。
+        var kind: PlaybackModeKind {
+            switch self {
+            case .single: return .single
+            case .tour: return .tour
+            case .multi: return .multi
+            case .variantSwitch: return .variantSwitch
+            case .slideshow: return .slideshow
+            case .splitPlay: return .splitPlay
+            case .photos: return .photos
+            }
+        }
     }
 
-    @Published var mode: Mode? {
+    var mode: Mode? {
         didSet {
             // 新しいプレイヤーは再生状態から始まる。前のプレイヤーの一時停止を持ち越さない。
             isActivePlayerPlaying = true
@@ -47,17 +62,17 @@ final class PlaybackCoordinator: ObservableObject {
         }
     }
     private(set) var singleStartTime: Double?
-    @Published private(set) var libraryReturnState: LibraryReturnState?
+    private(set) var libraryReturnState: LibraryReturnState?
     /// 通常再生をIキーで右下に小さくたたみ、アルバム一覧を裏に表示している間 true。
-    @Published var isMiniPlayerActive = false
+    var isMiniPlayerActive = false
     /// 「差分動画を探す」を出しているアルバム。出していなければ nil。
     /// 差分再生中も探索画面そのものを背後に残すため、再生中もここは立てたままにする。
-    @Published private(set) var variantFinderAlbumID: UUID?
+    private(set) var variantFinderAlbumID: UUID?
     /// 探索を開いた時点の表示順。実体は ContentView が現在のライブラリから引き直すので、
     /// 再生中に削除した動画は背後の探索画面にも反映される。
-    @Published private(set) var variantFinderItemIDs: [UUID] = []
+    private(set) var variantFinderItemIDs: [UUID] = []
     /// 探索画面を開いたときに最初に表示する検索方式．
-    @Published private(set) var variantFinderAlignmentMode: VariantPlaybackAlignmentMode = .sameTime
+    private(set) var variantFinderAlignmentMode: VariantPlaybackAlignmentMode = .sameTime
 
     /// 一覧を開いたときのウィンドウの大きさ。探索オーバーレイをそこへ合わせるために控える。
     var variantFinderHostSize: CGSize?
@@ -68,16 +83,12 @@ final class PlaybackCoordinator: ObservableObject {
 
     private let sleepBlocker = ScreenSleepBlocker(reason: "動画を再生中です")
     /// いま開いているプレイヤーが実際に再生中か。プレイヤー側から setPlaybackActive で伝える。
-    private var isActivePlayerPlaying = true
+    @ObservationIgnored private var isActivePlayerPlaying = true
 
-    /// 写真ビューアは自動で進まないので、開いているだけで画面を起こし続けない。
-    /// それ以外（通常再生・同時再生・差分切り替え・スライドショー・分割再生）は
-    /// 無操作でも映像が流れ続けるため、抑止の対象にする。
-    private static func blocksSleep(_ mode: Mode?) -> Bool {
-        switch mode {
-        case .none, .photos: return false
-        case .single, .tour, .multi, .variantSwitch, .slideshow, .splitPlay: return true
-        }
+    /// どのモードで抑止するかは，再生モードの記述子に書く（#110）。
+    static func blocksSleep(_ mode: Mode?) -> Bool {
+        guard let mode else { return false }
+        return PlaybackModeDescriptor.descriptor(for: mode.kind).blocksScreenSleep
     }
 
     /// プレイヤーの再生／一時停止に追従させる。一時停止したまま離席したときに
