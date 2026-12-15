@@ -99,7 +99,7 @@ struct ContentView: View {
         .environmentObject(playbackCoordinator)
         .environmentObject(viewModel.remotePlaybackSession)
         .environmentObject(appSettings)
-        .environmentObject(viewModel.watchState)
+        .environment(viewModel.watchState)
         .focusedSceneValue(
             \.appMenuContext,
             dataManager.isStorageReady ? appMenuContext : nil

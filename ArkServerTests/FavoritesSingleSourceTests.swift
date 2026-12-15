@@ -128,15 +128,20 @@ struct FavoritesSingleSourceTests {
     #expect(library.favoriteVideos.map(\.id) == [a])
   }
 
+  /// 置き場（WatchStateStore）は @Observable（#109）。変更は見張りから次のループで届くので，少し待つ。
   @Test @MainActor
-  func viewsAreToldWhenTheStoreChanges() {
+  func viewsAreToldWhenTheStoreChanges() async {
     let library = makeLibrary()
     let store = makeStore()
     library.attachFavoriteStore(store)
     var notifications = 0
     let observer = library.objectWillChange.sink { notifications += 1 }
+    // 見張り始めの 1 回（飛ばす分）を流し切ってから数える。
+    await settle { false }
+    notifications = 0
 
     store.setFavorite(videoIDs: [UUID()], isFavorite: true)
+    await settle { notifications >= 1 }
     #expect(notifications >= 1)
     observer.cancel()
   }

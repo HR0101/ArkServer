@@ -27,6 +27,7 @@ final class RailCountsModel {
     @ObservationIgnored private let dataManager: LibraryViewModel
     @ObservationIgnored private let watchState: WatchStateStore
     @ObservationIgnored private var cancellable: AnyCancellable?
+    @ObservationIgnored private var watchStateObservation: AnyCancellable?
 
     init(dataManager: LibraryViewModel, watchState: WatchStateStore) {
         self.dataManager = dataManager
@@ -36,11 +37,22 @@ final class RailCountsModel {
     /// 数え始める。2 回目以降は何もしない（画面が出直しても、購読を重ねない）。
     func start() {
         guard cancellable == nil else { return }
+        // 視聴の記録（WatchStateStore）は @Observable（#109）。表示用の値のどれかが変わったら，下の流れへ 1 つ送る。
+        let watchStateChanges = PassthroughSubject<Void, Never>()
+        let watchState = watchState
+        watchStateObservation = ObservationChangeWatcher.watch {
+            _ = watchState.progress
+            _ = watchState.lastPlayed
+            _ = watchState.historyOrder
+            _ = watchState.favorites
+        } onChange: {
+            watchStateChanges.send()
+        }
         // 取り込みや視聴位置の更新は連続で起きるので、落ち着いてから1回だけ数える。
         cancellable = Publishers.Merge3(
             dataManager.$videos.map { _ in () },
             dataManager.$albums.map { _ in () },
-            watchState.objectWillChange.map { _ in () }
+            watchStateChanges
         )
         .debounce(for: .milliseconds(500), scheduler: DispatchQueue.main)
         .sink { [weak self] in self?.refresh() }

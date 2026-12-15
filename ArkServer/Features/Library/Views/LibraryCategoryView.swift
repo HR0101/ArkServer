@@ -18,7 +18,7 @@ struct LibraryCategoryView: View {
 
     @EnvironmentObject private var coordinator: PlaybackCoordinator
     @EnvironmentObject private var appSettings: AppSettings
-    @EnvironmentObject private var watchState: WatchStateStore
+    @Environment(WatchStateStore.self) private var watchState
 
     @State private var selectedVideoIDs = Set<UUID>()
     @State private var lastSelectedVideoID: UUID?

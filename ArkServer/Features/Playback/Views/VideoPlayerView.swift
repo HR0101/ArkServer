@@ -1358,7 +1358,7 @@ private struct LibraryTourSelectionPanel: View {
   let dataManager: LibraryViewModel
   let beforePlay: () -> Void
   let close: () -> Void
-  @EnvironmentObject private var watchState: WatchStateStore
+  @Environment(WatchStateStore.self) private var watchState
   @EnvironmentObject private var coordinator: PlaybackCoordinator
   @State private var errorMessage: String?
   @State private var panelPage: PanelPage = .overview
