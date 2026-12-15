@@ -79,7 +79,7 @@ struct MusicVideoPlayerSurface: NSViewRepresentable {
 /// 映像と、その下に重ねる操作部。一時停止中かマウスを乗せたときだけ操作部を出す。
 /// クリックで再生/一時停止、ダブルクリックで全画面。
 struct MusicVideoPlayerPane: View {
-  @ObservedObject var viewModel: MusicVideoViewModel
+  @Bindable var viewModel: MusicVideoViewModel
   let onFullScreen: () -> Void
   @State private var isHovering = false
   /// 操作部の高さ(操作部が出ているあいだ、表示面はその帯のクリックを通す)。
@@ -121,7 +121,7 @@ enum MusicVideoPlayerControlsStyle {
 
 /// シークバーと、再生・スキップ・ミュート・全画面の操作。
 struct MusicVideoPlayerControls: View {
-  @ObservedObject var viewModel: MusicVideoViewModel
+  @Bindable var viewModel: MusicVideoViewModel
   let style: MusicVideoPlayerControlsStyle
   let isFullScreen: Bool
   let onToggleFullScreen: () -> Void
@@ -350,7 +350,7 @@ struct MusicVideoSeekBar: View {
 
 /// 全画面のウィンドウの中身。映像を画面いっぱいに出し、操作部は、しばらく動かさないと隠れる。
 struct MusicVideoFullScreenView: View {
-  @ObservedObject var viewModel: MusicVideoViewModel
+  @Bindable var viewModel: MusicVideoViewModel
   let close: () -> Void
 
   @State private var controlsVisible = true

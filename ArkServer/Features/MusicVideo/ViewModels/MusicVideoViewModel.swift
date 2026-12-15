@@ -3,6 +3,7 @@
 import AVFoundation
 import Combine
 import Foundation
+import Observation
 
 /// 作成の進み具合。
 enum MusicVideoPhase: Equatable {
@@ -37,38 +38,39 @@ private enum TuningEffect: Int {
 /// 音楽に合わせた映像（ミュージックビデオ）の作成を進める。
 /// 曲の解析・素材の解析・カット割り・編集・プレビュー・書き出しの状態をここが持ち、画面を切り替えても保たれる。
 @MainActor
-final class MusicVideoViewModel: ObservableObject {
+@Observable
+final class MusicVideoViewModel {
   // MARK: 入力(変更すると設定として保存する)
-  @Published private(set) var musicURL: URL?
-  @Published var selectedAlbumIDs: Set<UUID> = [] { didSet { selectionDidChange() } }
-  @Published var selectedVideoIDs: Set<UUID> = [] { didSet { selectionDidChange() } }
-  @Published var includeFavorites = false { didSet { selectionDidChange() } }
+  private(set) var musicURL: URL?
+  var selectedAlbumIDs: Set<UUID> = [] { didSet { selectionDidChange() } }
+  var selectedVideoIDs: Set<UUID> = [] { didSet { selectionDidChange() } }
+  var includeFavorites = false { didSet { selectionDidChange() } }
   // 調整項目。映像ができているときは、変えると少し待ってから(250ms)、自動で反映する。
-  @Published var cutStyle: MusicVideoCutStyle = .standard {
+  var cutStyle: MusicVideoCutStyle = .standard {
     didSet {
       guard cutStyle != oldValue else { return }
       savePreferences()
       tuningDidChange(.plan, title: "カットの細かさ")
     }
   }
-  @Published var renderPreset: MusicVideoRenderPreset = .landscapeFullHD {
+  var renderPreset: MusicVideoRenderPreset = .landscapeFullHD {
     didSet {
       guard renderPreset != oldValue else { return }
       savePreferences()
       tuningDidChange(.composition, title: "画面サイズ")
     }
   }
-  @Published var frameRate: MusicVideoFrameRate = .fps30 {
+  var frameRate: MusicVideoFrameRate = .fps30 {
     didSet {
       guard frameRate != oldValue else { return }
       savePreferences()
       tuningDidChange(.composition, title: "フレームレート")
     }
   }
-  @Published var exportQuality: MusicVideoExportQuality = .high { didSet { savePreferences() } }
-  @Published var exportCodec: MusicVideoExportCodec = .h264 { didSet { savePreferences() } }
+  var exportQuality: MusicVideoExportQuality = .high { didSet { savePreferences() } }
+  var exportCodec: MusicVideoExportCodec = .h264 { didSet { savePreferences() } }
   /// カット割りに効く項目(最短・最長のカット長、動きの合わせ方、動画のばらけ具合、切り替えのタイミング)。
-  @Published var cutTuning = MusicVideoCutTuning() {
+  var cutTuning = MusicVideoCutTuning() {
     didSet {
       guard cutTuning != oldValue else { return }
       savePreferences()
@@ -76,7 +78,7 @@ final class MusicVideoViewModel: ObservableObject {
     }
   }
   /// 見た目と音に効く項目(画面の合わせ方、切り替え効果、フェード)。
-  @Published var lookTuning = MusicVideoLookTuning() {
+  var lookTuning = MusicVideoLookTuning() {
     didSet {
       guard lookTuning != oldValue else { return }
       if lookTuning.sourceParts != oldValue.sourceParts {
@@ -88,64 +90,64 @@ final class MusicVideoViewModel: ObservableObject {
     }
   }
   /// 解析に使う素材動画の本数。素材の解析が要るので、変えたあとは「作り直す」で反映する。
-  @Published var sourceLimit = MusicVideoSourceLimit.standard {
+  var sourceLimit = MusicVideoSourceLimit.standard {
     didSet {
       guard sourceLimit != oldValue else { return }
       savePreferences()
     }
   }
-  @Published private(set) var musicFolderURL: URL?
-  @Published private(set) var recentMusicURLs: [URL] = []
+  private(set) var musicFolderURL: URL?
+  private(set) var recentMusicURLs: [URL] = []
   /// 選んだ素材のうち、条件(動画・ゴミ箱外・長さ)を満たす動画の本数。ファイルの存在は確認していない。
-  @Published private(set) var candidateCount = 0
+  private(set) var candidateCount = 0
 
   // MARK: 結果
   /// 曲全体の解析結果。
-  @Published private(set) var fullAnalysis: MusicAnalysis?
+  private(set) var fullAnalysis: MusicAnalysis?
   /// いまのカット割りを作った範囲の解析結果。曲の一部だけを使うときは、その範囲に切り出したもの。
-  @Published private(set) var analysis: MusicAnalysis?
+  private(set) var analysis: MusicAnalysis?
   /// 映像にする曲の範囲。nil なら曲の全体。
-  @Published private(set) var musicRange: MusicRange?
-  @Published private(set) var plan: CutPlan?
+  private(set) var musicRange: MusicRange?
+  private(set) var plan: CutPlan?
   /// いまのカット割りの結果を表す数値(カット数・平均の長さ・使った動画の本数・動きの一致度)。
-  @Published private(set) var planStats: MusicVideoPlanStats?
+  private(set) var planStats: MusicVideoPlanStats?
   /// 直前に調整項目を変えたときの、結果の違い。「作り直す」や曲の変更で消える。
-  @Published private(set) var lastChangeNote: String?
-  @Published private(set) var phase: MusicVideoPhase = .idle
-  @Published private(set) var playbackTime: Double = 0
+  private(set) var lastChangeNote: String?
+  private(set) var phase: MusicVideoPhase = .idle
+  private(set) var playbackTime: Double = 0
   /// 映像を再生中か(読み込み待ちも含む)。
-  @Published private(set) var isPlaying = false
+  private(set) var isPlaying = false
   /// 映像の音を消しているか。
-  @Published var isMuted = false { didSet { player.isMuted = isMuted } }
-  @Published var errorMessage: String?
-  @Published var resultMessage: String?
+  var isMuted = false { didSet { player.isMuted = isMuted } }
+  var errorMessage: String?
+  var resultMessage: String?
   /// 元音声フォールバックで続行したときの警告メッセージ。
-  @Published private(set) var audioSeparationWarning: String?
+  private(set) var audioSeparationWarning: String?
   /// 音声分離失敗時にフォールバック選択を促すメッセージ。
-  @Published var audioSeparationFailurePrompt: String?
+  var audioSeparationFailurePrompt: String?
   /// 実際に使った動画の本数。
-  @Published private(set) var usedVideoCount = 0
+  private(set) var usedVideoCount = 0
   /// 選ばれていたが、実ファイルが見つからなかった動画の本数。
-  @Published private(set) var missingFileCount = 0
+  private(set) var missingFileCount = 0
   /// 素材の解析の残り時間の目安（秒）。
-  @Published private(set) var estimatedRemaining: TimeInterval?
+  private(set) var estimatedRemaining: TimeInterval?
 
   // MARK: 編集
-  @Published private(set) var selectedCutIndex: Int?
-  @Published private(set) var isApplyingEdit = false
-  @Published private(set) var excludedVideoIDs: Set<UUID> = []
-  @Published private(set) var poolVideos: [MusicVideoPoolVideo] = []
-  @Published private(set) var undoDepth = 0
-  @Published private(set) var redoDepth = 0
+  private(set) var selectedCutIndex: Int?
+  private(set) var isApplyingEdit = false
+  private(set) var excludedVideoIDs: Set<UUID> = []
+  private(set) var poolVideos: [MusicVideoPoolVideo] = []
+  private(set) var undoDepth = 0
+  private(set) var redoDepth = 0
 
   let player = AVPlayer()
   /// 曲を選ぶときの試聴。
   let preview = MusicPreviewPlayer()
 
   private weak var dataManager: LibraryViewModel?
-  private var libraryObservation: AnyCancellable?
-  private let preferencesStore: MusicVideoPreferencesStore
-  private let audioSeparator: SourceAudioSeparator
+  @ObservationIgnored private var libraryObservation: AnyCancellable?
+  @ObservationIgnored private let preferencesStore: MusicVideoPreferencesStore
+  @ObservationIgnored private let audioSeparator: SourceAudioSeparator
   private var allowOriginalAudioFallback = false
   private var preferences = MusicVideoPreferences()
   private var isRestoringPreferences = false
@@ -168,11 +170,11 @@ final class MusicVideoViewModel: ObservableObject {
   private var isRestoringSettings = false
   private var pendingEffect: TuningEffect?
   private var pendingTitle: String?
-  private var tuningTask: Task<Void, Never>?
-  private var workTask: Task<Void, Never>?
-  private var editTask: Task<Void, Never>?
-  private var timeObserver: Any?
-  private var playingObservation: AnyCancellable?
+  @ObservationIgnored private var tuningTask: Task<Void, Never>?
+  @ObservationIgnored private var workTask: Task<Void, Never>?
+  @ObservationIgnored private var editTask: Task<Void, Never>?
+  @ObservationIgnored private var timeObserver: Any?
+  @ObservationIgnored private var playingObservation: AnyCancellable?
 
   private static let undoLimit = 50
 

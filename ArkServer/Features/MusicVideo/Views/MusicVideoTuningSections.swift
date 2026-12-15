@@ -16,7 +16,7 @@ enum MusicVideoInspectorPane: String, CaseIterable, Identifiable {
 /// 映像ができているときは、項目を変えると、すぐにプレビューとタイムラインが変わる(乱数の種は変えないので、
 /// 変えた項目だけの違いが出る)。各項目の説明には、いまの曲での秒数や、いまのカット割りの結果を数値で添える。
 struct MusicVideoTuningSections: View {
-  @ObservedObject var viewModel: MusicVideoViewModel
+  @Bindable var viewModel: MusicVideoViewModel
   let pane: MusicVideoInspectorPane
 
   var body: some View {
@@ -692,7 +692,7 @@ struct MusicVideoActionStyle: ButtonStyle {
 
 /// プレビューの下に出す、いまのカット割りの結果。調整項目を変えるたびに数値が変わる。
 struct MusicVideoResultSummary: View {
-  @ObservedObject var viewModel: MusicVideoViewModel
+  @Bindable var viewModel: MusicVideoViewModel
 
   var body: some View {
     if let stats = viewModel.planStats {
@@ -732,7 +732,7 @@ struct MusicVideoResultSummary: View {
 
 /// 曲のうち、映像にする範囲の開始と終了を選ぶ。開始は曲の拍にそろう。
 struct MusicRangeControl: View {
-  @ObservedObject var viewModel: MusicVideoViewModel
+  @Bindable var viewModel: MusicVideoViewModel
 
   var body: some View {
     if let duration = viewModel.fullAnalysis?.duration, duration > MusicRange.minimumLength {
