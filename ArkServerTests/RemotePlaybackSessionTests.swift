@@ -159,6 +159,34 @@ struct RemotePlaybackSessionTests {
     #expect(fixture.session.snapshot.value.videoID == nil)
   }
 
+  /// Mac の画面で直接（リモコンを通さずに）音量やミュートを変えても，リモコンの写しが新しい値へ追従する（#109）。
+  /// 以前は @Published の購読で，書き換えの直前の値を読んでいた。今は書き換わったあとの値で作り直す。
+  @Test func snapshotFollowsChangesMadeOnTheMac() async throws {
+    let fixture = try Fixture.make()
+    defer { fixture.cleanup() }
+    let playerVM = await fixture.makePlayer(currentIndex: 0)
+    defer { playerVM.cleanup() }
+    fixture.session.attach(playerVM)
+
+    playerVM.volume = 0.42
+    playerVM.isMuted = true
+
+    let deadline = ContinuousClock.now + .seconds(2)
+    while ContinuousClock.now < deadline {
+      let snapshot = fixture.session.snapshot.value
+      if abs(snapshot.volume - 0.42) < 0.001, snapshot.isMuted { break }
+      try? await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(abs(fixture.session.snapshot.value.volume - 0.42) < 0.001)
+    #expect(fixture.session.snapshot.value.isMuted)
+
+    // 外したあとは追従しない（見張りが残らない）。
+    fixture.session.detach(playerVM)
+    playerVM.volume = 0.9
+    try? await Task.sleep(for: .milliseconds(100))
+    #expect(!fixture.session.snapshot.value.isAvailable)
+  }
+
   @Test func playbackCommandsTransitionPlayerAndRejectInvalidValues() async throws {
     let fixture = try Fixture.make()
     defer { fixture.cleanup() }
