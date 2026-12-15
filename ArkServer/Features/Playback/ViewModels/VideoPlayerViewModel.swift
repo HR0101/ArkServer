@@ -2,18 +2,20 @@ import AppKit
 import AVKit
 import Combine
 import Foundation
+import Observation
 import SwiftUI
 
 @MainActor
-final class VideoPlayerViewModel: ObservableObject {
-    @Published var player: AVPlayer?
-    @Published var chapterPoints: [ChapterPoint] = []
-    @Published var currentVideo: VideoItem
-    @Published var currentTime: Double = 0
-    @Published var duration: Double = 1.0
-    @Published var isPlaybackPlaying = false
-    @Published private(set) var loopAnalysisNotice: String?
-    @Published private(set) var isAnalyzingLoopEdges = false
+@Observable
+final class VideoPlayerViewModel {
+    var player: AVPlayer?
+    var chapterPoints: [ChapterPoint] = []
+    var currentVideo: VideoItem
+    var currentTime: Double = 0
+    var duration: Double = 1.0
+    var isPlaybackPlaying = false
+    private(set) var loopAnalysisNotice: String?
+    private(set) var isAnalyzingLoopEdges = false
 
     /// 前後移動の対象となる動画リスト（動画のみ）
     let allVideos: [VideoItem]
@@ -24,39 +26,39 @@ final class VideoPlayerViewModel: ObservableObject {
     /// 自動再生・リピート・シャッフル・再生速度。
     let settings: PlaybackSettings
     /// 「◯:◯◯ から再開しました」の一時表示。nil のときは出さない。
-    @Published var resumeNotice: String?
+    var resumeNotice: String?
     /// いま観ている動画がお気に入りか。
     /// ビューは `dataManager` を監視していない（巨大な配列の更新で再描画が走らないよう
     /// ただの let で持っている）ので、表示に要る分だけここへ写しておく。
-    @Published private(set) var isCurrentVideoFavorite = false
+    private(set) var isCurrentVideoFavorite = false
     /// この動画が持つ音声トラック（2本以上あるときだけ選択 UI を出す）。
-    @Published private(set) var audioTracks: [MediaTrackChoice] = []
+    private(set) var audioTracks: [MediaTrackChoice] = []
     /// この動画が持つ字幕トラック。先頭は必ず「オフ」。空なら字幕なし。
-    @Published private(set) var subtitleTracks: [MediaTrackChoice] = []
-    @Published private(set) var selectedAudioIndex = MediaTrackChoice.offIndex
-    @Published private(set) var selectedSubtitleIndex = MediaTrackChoice.offIndex
+    private(set) var subtitleTracks: [MediaTrackChoice] = []
+    private(set) var selectedAudioIndex = MediaTrackChoice.offIndex
+    private(set) var selectedSubtitleIndex = MediaTrackChoice.offIndex
     /// 動画の隣にある（または手で選んだ）外部の字幕ファイル（.srt / .vtt）。埋め込み字幕とは別に重ねて出す。
     let externalSubtitles = ExternalSubtitleController()
-    private var chapterGenerationTask: Task<Void, Never>?
-    private var playerTimeObserver: Any?
+    @ObservationIgnored private var chapterGenerationTask: Task<Void, Never>?
+    @ObservationIgnored private var playerTimeObserver: Any?
     private weak var observedPlayer: AVPlayer?
-    private var monitoredItem: AVPlayerItem?
+    @ObservationIgnored private var monitoredItem: AVPlayerItem?
     private var queuedLoopVideoID: UUID?
     private let loopQueueItemCount = 3
     private let loopForwardBufferDuration: TimeInterval = 3
-    private var loopAnalysisTask: Task<Void, Never>?
+    @ObservationIgnored private var loopAnalysisTask: Task<Void, Never>?
     private var loopAnalysisVideoID: UUID?
-    private var loopAnalysisGeneration = 0
+    @ObservationIgnored private var loopAnalysisGeneration = 0
     private var analyzedLoopVideoIDs = Set<UUID>()
     private var loopPlaybackRanges: [UUID: CMTimeRange] = [:]
-    private var cancellables = Set<AnyCancellable>()
-    private var preloadTasks: [UUID: Task<Void, Never>] = [:]
-    private var assetCache: [UUID: AVURLAsset] = [:]
+    @ObservationIgnored private var cancellables = Set<AnyCancellable>()
+    @ObservationIgnored private var preloadTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var assetCache: [UUID: AVURLAsset] = [:]
     private var isSliderEditing = false
-    private var resumeNoticeTask: Task<Void, Never>?
-    private var audibleGroup: AVMediaSelectionGroup?
-    private var legibleGroup: AVMediaSelectionGroup?
-    private var mediaSelectionTask: Task<Void, Never>?
+    @ObservationIgnored private var resumeNoticeTask: Task<Void, Never>?
+    @ObservationIgnored private var audibleGroup: AVMediaSelectionGroup?
+    @ObservationIgnored private var legibleGroup: AVMediaSelectionGroup?
+    @ObservationIgnored private var mediaSelectionTask: Task<Void, Never>?
     /// コントロールセンター表示とメディアキーの受け口。
     private let nowPlaying = NowPlayingCenter()
     /// スペースキー長押しで一時的に速く再生する機能．
@@ -84,14 +86,14 @@ final class VideoPlayerViewModel: ObservableObject {
     /// プレイヤーを開いている間ずっと張っておく購読。
     /// プレイヤー側の購読（`cancellables`）は動画を切り替えるたびに張り直すので、
     /// 寿命が違うこちらは別に持つ。
-    private var sessionObservers = Set<AnyCancellable>()
+    @ObservationIgnored private var sessionObservers = Set<AnyCancellable>()
     private let adjacentPreloadRadius = 4
     /// 遡れる履歴の上限。これより古いところまで戻ることは実際には無い。
     private let maxPlayedStackCount = 100
     /// 切り替えた直後の「準備が整うまで待ってから再生する」処理。
-    private var pendingStartTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingStartTask: Task<Void, Never>?
     /// 連打で追い越された準備が、もう映していない動画の再生を始めてしまわないための世代番号。
-    private var playbackStartGeneration = 0
+    @ObservationIgnored private var playbackStartGeneration = 0
     private let chapterGenerationDelayNanoseconds: UInt64 = 280_000_000
     private let playerTimeObserverInterval: TimeInterval = 0.25
     /// 差し替えた直後にデコードの準備を待つ上限。壊れたファイルを掴んでも
@@ -101,13 +103,13 @@ final class VideoPlayerViewModel: ObservableObject {
     private let defaultDuration: Double = 1.0
 
     /// 音量とミュート。動画を切り替えても、次にプレイヤーを開いたときも引き継ぐ。
-    @Published var volume: Float {
+    var volume: Float {
         didSet {
             player?.volume = volume
             UserDefaults.standard.set(Double(volume), forKey: Self.volumeDefaultsKey)
         }
     }
-    @Published var isMuted: Bool {
+    var isMuted: Bool {
         didSet {
             player?.isMuted = isMuted
             UserDefaults.standard.set(isMuted, forKey: Self.mutedDefaultsKey)
@@ -116,7 +118,7 @@ final class VideoPlayerViewModel: ObservableObject {
 
     /// 映像を画面いっぱいに広げる（上下左右は切り落とす）。
     /// レターボックスごと焼き込まれている素材を観るための切り替え。
-    @Published var fillsScreen: Bool {
+    var fillsScreen: Bool {
         didSet { UserDefaults.standard.set(fillsScreen, forKey: Self.fillsScreenDefaultsKey) }
     }
 

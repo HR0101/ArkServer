@@ -350,7 +350,8 @@ private final class DigitSeekDetectorView: NSView {
 }
 
 struct VideoPlayerView: View {
-    @StateObject private var viewModel: VideoPlayerViewModel
+    /// 通常再生の状態（@Observable．#109）。init では何もしない（プレイヤーを作るのは画面が出たときの setupPlayer）。
+    @State private var viewModel: VideoPlayerViewModel
     private let dataManager: LibraryViewModel
     @EnvironmentObject private var coordinator: PlaybackCoordinator
     @EnvironmentObject private var remotePlaybackSession: RemotePlaybackSession
@@ -412,8 +413,8 @@ struct VideoPlayerView: View {
     ) {
         self.dataManager = dataManager
         _settings = Bindable(settings)
-        _viewModel = StateObject(
-            wrappedValue: VideoPlayerViewModel(
+        _viewModel = State(
+            initialValue: VideoPlayerViewModel(
                 videos: videos,
                 currentVideo: currentVideo,
                 dataManager: dataManager,
@@ -547,8 +548,8 @@ struct VideoPlayerView: View {
             // 常に置いたまま透明度だけ切り替え，見えていなくても押せるようにする。
             PlayerCornerControls(
                 showShortcutHelp: $showShortcutHelp,
-                volume: $viewModel.volume,
-                isMuted: $viewModel.isMuted
+                volume: Bindable(viewModel).volume,
+                isMuted: Bindable(viewModel).isMuted
             ) {
                 coordinator.close()
             }
@@ -899,7 +900,7 @@ struct VideoPlayerView: View {
                 .frame(minWidth: 48, alignment: .trailing)
 
             Slider(
-                value: $viewModel.currentTime,
+                value: Bindable(viewModel).currentTime,
                 in: 0...max(viewModel.duration, minimumSliderDuration)
             ) { isEditing in
                 viewModel.playbackSliderEditingChanged(isEditing: isEditing)
