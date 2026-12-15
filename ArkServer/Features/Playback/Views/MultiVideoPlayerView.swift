@@ -51,7 +51,7 @@ struct MultiVideoPlayerView: View {
     @State private var showShortcutHelp = false
     @State private var isAudioConsoleVisible = false
     /// 操作系の出し入れ（他のプレイヤーと共通）。
-    @StateObject private var chrome = PlayerChromeController()
+    @State private var chrome = PlayerChromeController()
     /// 一時停止中は操作系を出したままにしたいが、`viewModel.isPlaying` は
     /// 実際に走り出すまで真にならない。押した側の意思をこちらで持っておく。
     @State private var isPlayIntended = true
