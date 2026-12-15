@@ -374,7 +374,7 @@ struct VideoPlayerView: View {
     /// 自動再生・リピート・シャッフル・再生速度。ViewModel が持つのと同じ実体。
     @ObservedObject private var settings: PlaybackSettings
     /// 他アプリの上に浮かぶ小窓（ミニプレイヤーとは別物）。
-    @StateObject private var pictureInPicture = PictureInPictureCoordinator()
+    @State private var pictureInPicture = PictureInPictureCoordinator()
     /// シークバーをなぞっている位置のプレビュー。
     @StateObject private var scrubPreview = ScrubPreviewGenerator()
     /// なぞっている位置（0...1）。なぞっていなければ nil。
