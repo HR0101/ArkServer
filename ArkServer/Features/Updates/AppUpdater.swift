@@ -4,6 +4,7 @@ import Combine
 import CryptoKit
 import Darwin
 import Foundation
+import Observation
 
 /// SemVer precedence; shortened versions such as 1.2 are padded with zeroes.
 struct UpdateVersion: Comparable {
@@ -771,8 +772,10 @@ enum AppUpdateInstaller {
     }
 }
 
+/// `@Observable`（#109）．画面は body で読んだ値（状態・進み具合など）だけを追跡する．
 @MainActor
-final class AppUpdater: ObservableObject {
+@Observable
+final class AppUpdater {
     static let shared = AppUpdater()
     static let automaticKey = "updates.checkAtLaunch"
     static let skippedKey = "updates.skippedVersion"
@@ -787,11 +790,11 @@ final class AppUpdater: ObservableObject {
         case idle, checking, available(AppRelease), upToDate, noRelease
         case downloading(AppRelease), installing(AppRelease), downloaded(URL), failed(String)
     }
-    @Published private(set) var state: State = .idle
-    @Published private(set) var progress: Double?
-    @Published private(set) var lastCheck: Date?
-    @Published private(set) var availableRelease: AppRelease?
-    @Published var automaticallyChecks: Bool {
+    private(set) var state: State = .idle
+    private(set) var progress: Double?
+    private(set) var lastCheck: Date?
+    private(set) var availableRelease: AppRelease?
+    var automaticallyChecks: Bool {
         didSet { defaults.set(automaticallyChecks, forKey: Self.automaticKey) }
     }
     let currentVersion: String
@@ -800,17 +803,17 @@ final class AppUpdater: ObservableObject {
     let expectedBundleIdentifier: String?
     private let defaults: UserDefaults
     private let session: URLSession
-    private var operation: Task<Void, Never>?
-    private var downloadID: UUID?
-    private var window: NSWindow?
-    private var manualRequested = false
+    @ObservationIgnored private var operation: Task<Void, Never>?
+    @ObservationIgnored private var downloadID: UUID?
+    @ObservationIgnored private var window: NSWindow?
+    @ObservationIgnored private var manualRequested = false
     private let presentsWindows: Bool
     private let relaunchHandler: RelaunchHandler?
     private let downloadsDirectory: URL?
     private let trustedTeamIdentifier: String?
     private let logDirectory: URL
     /// 更新を始めてはいけない作業（書き出しなど）の実行中なら，その名前を返す。アプリ側が設定する。
-    var activeWorkProvider: (@MainActor () -> String?)?
+    @ObservationIgnored var activeWorkProvider: (@MainActor () -> String?)?
 
     init(
         defaults: UserDefaults = .standard,
