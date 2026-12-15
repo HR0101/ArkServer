@@ -8,7 +8,7 @@ import SwiftUI
 struct SettingsPageView: View {
   let pane: SettingsPane
   @ObservedObject var dataManager: LibraryViewModel
-  @ObservedObject var webServerManager: ServerViewModel
+  @Bindable var webServerManager: ServerViewModel
   /// @Observable（#109）。スイッチの束縛を作るので @Bindable で受け取る。
   @Bindable var appSettings: AppSettings
 

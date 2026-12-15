@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import OSLog
 import AVFoundation
 import AppKit
@@ -7,67 +8,68 @@ import Combine
 import MediaServerKit
 
 
-class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
+@Observable
+class ServerViewModel: NSObject, NetServiceDelegate {
     /// HTTP サーバー(Hummingbird 2)。Swifter 版は #119 の段階 4 で削除した。
     let hummingbirdEngine = HummingbirdServerEngine()
-    private var netService: NetService?
+    @ObservationIgnored private var netService: NetService?
 
-    weak var dataManager: LibraryViewModel?
+    @ObservationIgnored weak var dataManager: LibraryViewModel?
     /// 差分動画の探索。HTTP のワーカースレッドから触るので isolation の外に置く。
     let variantScanner: VariantScanService
     let remotePlaybackSession: RemotePlaybackSession
 
-    @Published var statusMessage: String = "停止中"
-    @Published var serverURL: String?
+    var statusMessage: String = "停止中"
+    var serverURL: String?
     var isRunning: Bool { serverStartTime != nil }
 
-    @Published var serverStartTime: Date? {
+    var serverStartTime: Date? {
         didSet { snapshotServerStartTime.value = serverStartTime }
     }
     /// /server/status ルート（ワーカースレッド）用のミラー。メインスレッドを経由せず読める。
     nonisolated let snapshotServerStartTime = LockedBox<Date?>(nil)
-    @Published var uptimeString: String = "00:00:00"
-    private var timerCancellable: AnyCancellable?
+    var uptimeString: String = "00:00:00"
+    @ObservationIgnored private var timerCancellable: AnyCancellable?
 
-    @Published var autoStopEnabled: Bool {
+    var autoStopEnabled: Bool {
         didSet {
             UserDefaults.standard.set(autoStopEnabled, forKey: "autoStopEnabled")
         }
     }
-    @Published var autoStopIntervalMinutes: Int {
+    var autoStopIntervalMinutes: Int {
         didSet {
             UserDefaults.standard.set(autoStopIntervalMinutes, forKey: "autoStopIntervalMinutes")
         }
     }
 
-    @Published var scheduleEnabled: Bool = false {
+    var scheduleEnabled: Bool = false {
         didSet {
             UserDefaults.standard.set(scheduleEnabled, forKey: "scheduleEnabled")
             if !scheduleEnabled { removeSchedule() }
         }
     }
-    @Published var scheduleStartTime: Date {
+    var scheduleStartTime: Date {
         didSet { UserDefaults.standard.set(scheduleStartTime, forKey: "scheduleStartTime") }
     }
-    @Published var scheduleStopTime: Date {
+    var scheduleStopTime: Date {
         didSet { UserDefaults.standard.set(scheduleStopTime, forKey: "scheduleStopTime") }
     }
-    @Published var scheduleStatusMessage: String = ""
+    var scheduleStatusMessage: String = ""
 
 
-    @Published var targetPort: Int {
+    var targetPort: Int {
         didSet {
             UserDefaults.standard.set(targetPort, forKey: "serverPort")
         }
     }
 
-    @Published var authEnabled: Bool = true {
+    var authEnabled: Bool = true {
         didSet {
             authSettingsBox.value.authEnabled = authEnabled
             UserDefaults.standard.set(authEnabled, forKey: "authEnabled")
         }
     }
-    @Published var authPIN: String = "" {
+    var authPIN: String = "" {
         didSet {
             authSettingsBox.value.pin = authPIN
             UserDefaults.standard.set(authPIN, forKey: "authPIN")
@@ -75,7 +77,7 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
     }
     /// 認証をオフにしていても、削除系API（完全削除・アルバム削除・サーバー停止）には
     /// PINを要求するか。オンなら同一LAN上の第三者が閲覧はできても消すことはできない。
-    @Published var requirePINForDeletion: Bool = true {
+    var requirePINForDeletion: Bool = true {
         didSet {
             authSettingsBox.value.requirePINForDeletion = requirePINForDeletion
             UserDefaults.standard.set(requirePINForDeletion, forKey: "requirePINForDeletion")
@@ -84,7 +86,7 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
 
     /// Bonjour で公開するサーバー表示名。空ならコンピュータ名（ユーザー名）を使う。
     /// 変更はサーバーの再起動後に反映される。
-    @Published var serverDisplayName: String = "" {
+    var serverDisplayName: String = "" {
         didSet { UserDefaults.standard.set(serverDisplayName, forKey: "serverDisplayName") }
     }
 
@@ -104,7 +106,7 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
     }
 
     /// アップロード受け入れの上限（GB）。ディスク枯渇とメモリ枯渇の防止用。
-    @Published var maxUploadGB: Int = 20 {
+    var maxUploadGB: Int = 20 {
         didSet {
             maxUploadBytesBox.value = maxUploadGB * 1_073_741_824
             UserDefaults.standard.set(maxUploadGB, forKey: "maxUploadGB")
@@ -117,7 +119,7 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
     /// アップロード上限（バイト）のスナップショット（HTTP のワーカースレッドから読む）．
     let maxUploadBytesBox = LockedBox(21_474_836_480)
 
-    @Published var accessLogs: [AccessLogEntry] = []
+    var accessLogs: [AccessLogEntry] = []
     private let maxAccessLogs = 200
 
     var maxUploadBytes: Int { maxUploadBytesBox.value }
@@ -268,7 +270,7 @@ class ServerViewModel: NSObject, ObservableObject, NetServiceDelegate {
     }
 
     /// 閲覧状態（再生位置・履歴・お気に入り）の保存に失敗しているときの理由．画面の警告バナーに出す．
-    @Published var syncSaveFailureMessage: String?
+    var syncSaveFailureMessage: String?
 
     func retrySyncSave() {
         syncStore.retrySave()

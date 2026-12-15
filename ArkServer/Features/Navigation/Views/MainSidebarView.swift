@@ -5,8 +5,8 @@ import UniformTypeIdentifiers
 struct MainSidebarView: View {
     @State private var viewModel = SidebarViewModel()
     @ObservedObject var dataManager: LibraryViewModel
-    @ObservedObject var webServerManager: ServerViewModel
     @Environment(AppSettings.self) var appSettings
+    let webServerManager: ServerViewModel
     @EnvironmentObject private var watchState: WatchStateStore
     @Binding var selection: NavigationSelection?
     var columnWidth: CGFloat = SidebarLayoutMetrics.defaultWidth

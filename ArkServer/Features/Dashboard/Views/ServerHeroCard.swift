@@ -31,7 +31,7 @@ nonisolated enum ConnectPINState: Equatable {
 /// ホームの先頭に置く、開始/停止と接続のしかたをまとめたカード。
 /// 停止中は「どう接続するか」の手順を、稼働中は「いまの接続先」をそのまま使える形で見せる。
 struct ServerHeroCard: View {
-  @ObservedObject var webServerManager: ServerViewModel
+  let webServerManager: ServerViewModel
 
   var body: some View {
     NeomorphicTile(padding: DS.cardPadding) {
