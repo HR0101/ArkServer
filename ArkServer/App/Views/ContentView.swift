@@ -16,16 +16,6 @@ struct ContentView: View {
         SidebarLayoutMetrics.clampedWidth(CGFloat(storedSidebarWidth))
     }
 
-    init() {
-        let viewModel = AppViewModel()
-        _viewModel = StateObject(wrappedValue: viewModel)
-        _dataManager = ObservedObject(wrappedValue: viewModel.dataManager)
-        _playbackCoordinator = ObservedObject(
-            wrappedValue: viewModel.playbackCoordinator
-        )
-        _appSettings = ObservedObject(wrappedValue: viewModel.appSettings)
-    }
-
     init(viewModel: AppViewModel) {
         _viewModel = StateObject(wrappedValue: viewModel)
         _dataManager = ObservedObject(wrappedValue: viewModel.dataManager)

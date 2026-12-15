@@ -6,6 +6,13 @@ import SwiftUI
 @main
 struct ArkServerApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    /// アプリ全体の状態。起動時に 1 回だけ作る（#109）。
+    ///
+    /// 以前は `ContentView` の `init` で作っていた。ウィンドウの中身（下の `WindowGroup` の閉包）は，
+    /// 中で読んだ `@Observable` の値が変わると作り直されるので，`init` で作ると，作り直しのたびに
+    /// ライブラリやサーバーまで丸ごと作られる。2 つ目のライブラリは二重起動の鍵を取れずに
+    /// 「既に起動しています」で終了してしまうので，ここで 1 回だけ作って渡す。
+    @State private var appViewModel = AppViewModel()
 
     init() {
         Self.raiseFileDescriptorLimit()
@@ -13,7 +20,7 @@ struct ArkServerApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            ContentView(viewModel: appViewModel)
                 .frame(minWidth: 980, minHeight: 680)
         }
         .commands {
