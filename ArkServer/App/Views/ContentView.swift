@@ -5,7 +5,7 @@ import SwiftUI
 struct ContentView: View {
     @StateObject private var viewModel: AppViewModel
     @ObservedObject private var dataManager: LibraryViewModel
-    @ObservedObject private var playbackCoordinator: PlaybackCoordinator
+    private let playbackCoordinator: PlaybackCoordinator
     @ObservedObject private var appSettings: AppSettings
     /// サイドバーの幅。UserDefaults に保存し、ドラッグまたはキーボード操作で可変にできる。
     @AppStorage(SidebarLayoutMetrics.widthDefaultsKey) private var storedSidebarWidth: Double = Double(SidebarLayoutMetrics.defaultWidth)
@@ -20,18 +20,14 @@ struct ContentView: View {
         let viewModel = AppViewModel()
         _viewModel = StateObject(wrappedValue: viewModel)
         _dataManager = ObservedObject(wrappedValue: viewModel.dataManager)
-        _playbackCoordinator = ObservedObject(
-            wrappedValue: viewModel.playbackCoordinator
-        )
+        self.playbackCoordinator = viewModel.playbackCoordinator
         _appSettings = ObservedObject(wrappedValue: viewModel.appSettings)
     }
 
     init(viewModel: AppViewModel) {
         _viewModel = StateObject(wrappedValue: viewModel)
         _dataManager = ObservedObject(wrappedValue: viewModel.dataManager)
-        _playbackCoordinator = ObservedObject(
-            wrappedValue: viewModel.playbackCoordinator
-        )
+        self.playbackCoordinator = viewModel.playbackCoordinator
         _appSettings = ObservedObject(wrappedValue: viewModel.appSettings)
     }
 
@@ -96,7 +92,7 @@ struct ContentView: View {
         .tint(NeomorphicTheme.accent)
         .toggleStyle(AppToggleStyle())
         .preferredColorScheme(appSettings.neomorphicDarkBase ? .dark : .light)
-        .environmentObject(playbackCoordinator)
+        .environment(playbackCoordinator)
         .environmentObject(viewModel.remotePlaybackSession)
         .environmentObject(appSettings)
         .environmentObject(viewModel.watchState)

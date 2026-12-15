@@ -57,7 +57,7 @@ struct AlbumDetailView: View {
 
     @State private var showBulkDeleteConfirmation = false
 
-    @EnvironmentObject private var coordinator: PlaybackCoordinator
+    @Environment(PlaybackCoordinator.self) private var coordinator
     @EnvironmentObject private var appSettings: AppSettings
     @EnvironmentObject private var watchState: WatchStateStore
 

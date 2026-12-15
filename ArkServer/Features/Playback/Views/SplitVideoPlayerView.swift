@@ -11,7 +11,7 @@ import AVKit
 
 struct SplitVideoPlayerView: View {
     @StateObject private var viewModel: SplitVideoPlayerViewModel
-    @EnvironmentObject private var coordinator: PlaybackCoordinator
+    @Environment(PlaybackCoordinator.self) private var coordinator
     @FocusState private var isFocused: Bool
     @State private var showShortcutHelp = false
     /// 操作系の出し入れ（他のプレイヤーと共通）。

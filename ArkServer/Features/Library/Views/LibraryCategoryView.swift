@@ -16,7 +16,7 @@ struct LibraryCategoryView: View {
     @ObservedObject var dataManager: LibraryViewModel
     let onAnalyzeScenes: (VideoItem) -> Void
 
-    @EnvironmentObject private var coordinator: PlaybackCoordinator
+    @Environment(PlaybackCoordinator.self) private var coordinator
     @EnvironmentObject private var appSettings: AppSettings
     @EnvironmentObject private var watchState: WatchStateStore
 

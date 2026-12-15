@@ -352,7 +352,7 @@ private final class DigitSeekDetectorView: NSView {
 struct VideoPlayerView: View {
     @StateObject private var viewModel: VideoPlayerViewModel
     private let dataManager: LibraryViewModel
-    @EnvironmentObject private var coordinator: PlaybackCoordinator
+    @Environment(PlaybackCoordinator.self) private var coordinator
     @EnvironmentObject private var remotePlaybackSession: RemotePlaybackSession
 
     @FocusState private var isViewFocused: Bool
@@ -1357,7 +1357,7 @@ private struct LibraryTourSelectionPanel: View {
   let beforePlay: () -> Void
   let close: () -> Void
   @EnvironmentObject private var watchState: WatchStateStore
-  @EnvironmentObject private var coordinator: PlaybackCoordinator
+  @Environment(PlaybackCoordinator.self) private var coordinator
   @State private var errorMessage: String?
   @State private var panelPage: PanelPage = .overview
   @FocusState private var focusedOption: Int?
@@ -1762,7 +1762,7 @@ private struct LibraryTourOptionStyle: ButtonStyle {
 
 struct PlaybackTourView: View {
   @StateObject private var model: PlaybackTourViewModel
-  @EnvironmentObject private var coordinator: PlaybackCoordinator
+  @Environment(PlaybackCoordinator.self) private var coordinator
   private let session: PlaybackTourSession
   private let dataManager: LibraryViewModel
 

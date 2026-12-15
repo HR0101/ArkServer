@@ -15,7 +15,7 @@ struct FolderDetailView: View {
     let onAnalyzeScenes: (VideoItem) -> Void
 
     @EnvironmentObject private var appSettings: AppSettings
-    @EnvironmentObject private var coordinator: PlaybackCoordinator
+    @Environment(PlaybackCoordinator.self) private var coordinator
     @EnvironmentObject private var watchState: WatchStateStore
 
     /// このフォルダ直下のメディアの選択。フォルダ画面はキーボード送りまでは持たず、
