@@ -97,7 +97,7 @@ struct ContentView: View {
         .toggleStyle(AppToggleStyle())
         .preferredColorScheme(appSettings.neomorphicDarkBase ? .dark : .light)
         .environmentObject(playbackCoordinator)
-        .environmentObject(viewModel.remotePlaybackSession)
+        .environment(viewModel.remotePlaybackSession)
         .environmentObject(appSettings)
         .environmentObject(viewModel.watchState)
         .focusedSceneValue(

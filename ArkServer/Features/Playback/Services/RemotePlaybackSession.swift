@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import Observation
 
 struct RemotePlaybackSnapshot: Codable, Sendable {
   let isAvailable: Bool
@@ -50,13 +51,15 @@ struct RemotePlaybackOpenRequest: Codable, Sendable {
   let albumID: String?
 }
 
+/// `@Observable`（#109）．画面へは `.environment` で渡す．画面が読む値は無い（つなぐ・外すだけ）．
 @MainActor
-final class RemotePlaybackSession: ObservableObject {
+@Observable
+final class RemotePlaybackSession {
   nonisolated let snapshot = LockedBox(RemotePlaybackSnapshot.idle)
 
-  private weak var activeViewModel: VideoPlayerViewModel?
-  private weak var playbackCoordinator: PlaybackCoordinator?
-  private var subscriptions = Set<AnyCancellable>()
+  @ObservationIgnored private weak var activeViewModel: VideoPlayerViewModel?
+  @ObservationIgnored private weak var playbackCoordinator: PlaybackCoordinator?
+  @ObservationIgnored private var subscriptions = Set<AnyCancellable>()
 
   init(playbackCoordinator: PlaybackCoordinator) {
     self.playbackCoordinator = playbackCoordinator
