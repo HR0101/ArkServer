@@ -275,10 +275,19 @@ extension LibraryViewModel {
         favoriteStore = store
         favoriteObservers.removeAll()
 
-        store.$favorites
-            .dropFirst()
-            .sink { [weak self] _ in self?.objectWillChange.send() }
-            .store(in: &favoriteObservers)
+        // 置き場（WatchStateStore）は @Observable（#109）。お気に入りが変わるたびに，この画面側へ知らせる。
+        // 見張り始めの 1 回は飛ばす（以前の `dropFirst()` と同じ）。
+        var isFirstCall = true
+        ObservationChangeWatcher.watch { [weak store] in
+            _ = store?.favorites
+        } onChange: { [weak self] in
+            if isFirstCall {
+                isFirstCall = false
+                return
+            }
+            self?.objectWillChange.send()
+        }
+        .store(in: &favoriteObservers)
 
         $videos
             .filter { !$0.isEmpty }

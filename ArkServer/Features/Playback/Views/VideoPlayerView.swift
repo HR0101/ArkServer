@@ -353,7 +353,7 @@ struct VideoPlayerView: View {
     /// 通常再生の状態（@Observable．#109）。init では何もしない（プレイヤーを作るのは画面が出たときの setupPlayer）。
     @State private var viewModel: VideoPlayerViewModel
     private let dataManager: LibraryViewModel
-    @EnvironmentObject private var coordinator: PlaybackCoordinator
+    @Environment(PlaybackCoordinator.self) private var coordinator
     @Environment(RemotePlaybackSession.self) private var remotePlaybackSession
 
     @FocusState private var isViewFocused: Bool

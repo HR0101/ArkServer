@@ -38,8 +38,8 @@ private struct LibraryTourSelectionPanel: View {
   let dataManager: LibraryViewModel
   let beforePlay: () -> Void
   let close: () -> Void
-  @EnvironmentObject private var watchState: WatchStateStore
-  @EnvironmentObject private var coordinator: PlaybackCoordinator
+  @Environment(WatchStateStore.self) private var watchState
+  @Environment(PlaybackCoordinator.self) private var coordinator
   @State private var errorMessage: String?
   @State private var panelPage: PanelPage = .overview
   @FocusState private var focusedOption: Int?

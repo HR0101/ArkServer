@@ -16,7 +16,7 @@ struct FolderDetailView: View {
 
     @Environment(AppSettings.self) private var appSettings
     @Environment(PlaybackCoordinator.self) private var coordinator
-    @EnvironmentObject private var watchState: WatchStateStore
+    @Environment(WatchStateStore.self) private var watchState
 
     /// このフォルダ直下のメディアの選択（3 つのグリッド画面で共通の規則．#110）。
     /// フォルダ画面はキーボード送りまでは持たず、クリック（⌘で追加・⇧で範囲）だけの軽い選択にとどめる。

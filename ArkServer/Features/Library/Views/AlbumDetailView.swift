@@ -58,7 +58,7 @@ struct AlbumDetailView: View {
 
     @Environment(AppSettings.self) private var appSettings
     @Environment(PlaybackCoordinator.self) private var coordinator
-    @EnvironmentObject private var watchState: WatchStateStore
+    @Environment(WatchStateStore.self) private var watchState
 
     /// 実際に並べる列数。グリッドの組み立てと矢印キーの上下移動が必ず同じ値を見るように、
     /// ここだけで決める（ズレると下キーが斜めに飛ぶ）。

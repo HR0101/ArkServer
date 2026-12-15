@@ -18,7 +18,7 @@ struct LibraryCategoryView: View {
 
     @Environment(AppSettings.self) private var appSettings
     @Environment(PlaybackCoordinator.self) private var coordinator
-    @EnvironmentObject private var watchState: WatchStateStore
+    @Environment(WatchStateStore.self) private var watchState
 
     /// 選択・範囲選択の起点・キーボードのフォーカス（3 つのグリッド画面で共通の規則．#110）。
     /// フォーカスはセル側の @FocusState ではなくただの状態として持つ

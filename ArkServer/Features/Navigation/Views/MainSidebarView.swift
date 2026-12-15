@@ -7,7 +7,7 @@ struct MainSidebarView: View {
     @ObservedObject var dataManager: LibraryViewModel
     @Environment(AppSettings.self) var appSettings
     let webServerManager: ServerViewModel
-    @EnvironmentObject private var watchState: WatchStateStore
+    @Environment(WatchStateStore.self) private var watchState
     @Binding var selection: NavigationSelection?
     var columnWidth: CGFloat = SidebarLayoutMetrics.defaultWidth
 

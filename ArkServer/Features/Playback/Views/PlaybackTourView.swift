@@ -8,7 +8,7 @@ import SwiftUI
 
 struct PlaybackTourView: View {
   @State private var model: PlaybackTourViewModel
-  @EnvironmentObject private var coordinator: PlaybackCoordinator
+  @Environment(PlaybackCoordinator.self) private var coordinator
   private let session: PlaybackTourSession
   private let dataManager: LibraryViewModel
 

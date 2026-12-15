@@ -725,11 +725,14 @@ final class VideoPlayerViewModel {
 
         // iPhone やブラウザでお気に入りを付け外しすると、`/sync` の通知を受けて
         // ライブラリ側が書き換わる。その時に再生画面の表示も追従させる。
-        watchState.$favorites
-            .sink { [weak self] _ in
-                Task { @MainActor [weak self] in self?.refreshFavoriteState() }
-            }
-            .store(in: &sessionObservers)
+        // WatchStateStore は @Observable（#109）。見張り始めに 1 回，その後はお気に入りが変わるたびに呼ぶ。
+        let watchState = watchState
+        ObservationChangeWatcher.watch {
+            _ = watchState.favorites
+        } onChange: { [weak self] in
+            self?.refreshFavoriteState()
+        }
+        .store(in: &sessionObservers)
     }
 
     // MARK: - 音量・ミュート
