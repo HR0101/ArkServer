@@ -10,7 +10,7 @@ import SwiftUI
 // 一瞬黒くなる。全部を常に置いたまま `opacity` だけ変えるのが要点。
 
 struct VariantSwitchPlayerView: View {
-    @StateObject private var viewModel: VariantSwitchPlayerViewModel
+    @State private var viewModel: VariantSwitchPlayerViewModel
     @ObservedObject private var dataManager: LibraryViewModel
     @EnvironmentObject private var coordinator: PlaybackCoordinator
     /// 閉じ方。ウィンドウ全体を占有しているときは省略してコーディネータに任せ、
@@ -39,8 +39,9 @@ struct VariantSwitchPlayerView: View {
         alignmentMode: VariantPlaybackAlignmentMode = .sameTime,
         onClose: (() -> Void)? = nil
     ) {
-        _viewModel = StateObject(
-            wrappedValue: VariantSwitchPlayerViewModel(
+        // 作るだけ（プレイヤーは作らない）。プレイヤーを作るのは画面が出たとき（start）。
+        _viewModel = State(
+            initialValue: VariantSwitchPlayerViewModel(
                 videos: videos,
                 dataManager: dataManager,
                 alignmentMode: alignmentMode
@@ -74,8 +75,8 @@ struct VariantSwitchPlayerView: View {
             if chrome.isShown {
                 PlayerCornerControls(
                     showShortcutHelp: $showShortcutHelp,
-                    volume: $viewModel.volume,
-                    isMuted: $viewModel.isMuted
+                    volume: Bindable(viewModel).volume,
+                    isMuted: Bindable(viewModel).isMuted
                 ) {
                     close()
                 }
@@ -165,7 +166,7 @@ struct VariantSwitchPlayerView: View {
 
     @ViewBuilder
     private var stack: some View {
-        if viewModel.players.isEmpty && !viewModel.isAligningByContent {
+        if viewModel.showsNothingToPlay {
             Text("再生する動画がありません")
                 .foregroundStyle(.white)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -471,7 +472,7 @@ struct VariantSwitchPlayerView: View {
                 .font(.system(size: 12, weight: .medium).monospacedDigit())
                 .foregroundStyle(PlayerChrome.iconMuted)
                 .frame(minWidth: 44, alignment: .trailing)
-            Slider(value: $viewModel.commonCurrentTime, in: 0...max(viewModel.commonDuration, 0.1)) { isEditing in
+            Slider(value: Bindable(viewModel).commonCurrentTime, in: 0...max(viewModel.commonDuration, 0.1)) { isEditing in
                 viewModel.sliderEditingChanged(isEditing: isEditing)
             }
             .tint(.white.opacity(0.92))
@@ -514,7 +515,7 @@ struct VariantSwitchPlayerView: View {
 
     private var intervalControls: some View {
         HStack(spacing: 10) {
-            Toggle(isOn: $viewModel.isAutoSwitching) {
+            Toggle(isOn: Bindable(viewModel).isAutoSwitching) {
                 Text("自動切り替え").font(.appCaption)
             }
             .toggleStyle(AppToggleStyle())
@@ -544,7 +545,7 @@ struct VariantSwitchPlayerView: View {
                 ? "拍解析に失敗した場合だけ，この秒数の範囲で切り替えます．"
                 : "この範囲からランダムに選んだ秒数ごとに切り替えます．上下を同じ値にすれば固定間隔です．")
 
-            Toggle(isOn: $viewModel.avoidsImmediateRepeat) {
+            Toggle(isOn: Bindable(viewModel).avoidsImmediateRepeat) {
                 Text("同じものを続けない").font(.appCaption)
             }
             .toggleStyle(AppToggleStyle(isCheckbox: true))
@@ -555,7 +556,7 @@ struct VariantSwitchPlayerView: View {
 
     private var audioNormalizationControls: some View {
         HStack(spacing: 10) {
-            Toggle(isOn: $viewModel.normalizesBGMVolume) {
+            Toggle(isOn: Bindable(viewModel).normalizesBGMVolume) {
                 Text("BGM音量を揃える")
                     .font(.appCaption.weight(.semibold))
             }
@@ -585,7 +586,7 @@ struct VariantSwitchPlayerView: View {
 
     private var beatSynchronizationControls: some View {
         HStack(spacing: 10) {
-            Toggle(isOn: $viewModel.synchronizesSwitchesToBeats) {
+            Toggle(isOn: Bindable(viewModel).synchronizesSwitchesToBeats) {
                 Text("BGMの拍に合わせる")
                     .font(.appCaption.weight(.semibold))
             }

@@ -1,6 +1,7 @@
 import AVKit
 import Combine
 import Foundation
+import Observation
 
 // MARK: - 差分切り替え再生
 //
@@ -15,28 +16,29 @@ import Foundation
 //
 // 代償はデコードの負荷（本数ぶん同時にデコードし続ける）。4K の差分を何本も選ぶと重い。
 @MainActor
-final class VariantSwitchPlayerViewModel: ObservableObject {
+@Observable
+final class VariantSwitchPlayerViewModel {
     struct Variant: Identifiable {
         let id: UUID
         let title: String
     }
 
-    @Published private(set) var variants: [Variant] = []
+    private(set) var variants: [Variant] = []
     /// いま画面に出している差分の番号。
-    @Published private(set) var activeIndex = 0
-    @Published var commonCurrentTime: Double = 0
-    @Published private(set) var commonDuration: Double = 1
-    @Published private(set) var isPlaying = false
-    @Published private(set) var hasReachedEnd = false
-    @Published private(set) var playbackRate: Double = 1.0
+    private(set) var activeIndex = 0
+    var commonCurrentTime: Double = 0
+    private(set) var commonDuration: Double = 1
+    private(set) var isPlaying = false
+    private(set) var hasReachedEnd = false
+    private(set) var playbackRate: Double = 1.0
     let holdBoost: HoldBoostController
-    @Published private(set) var isAligningByContent = false
-    @Published private(set) var alignmentErrorMessage: String?
-    @Published private(set) var alignmentSummary: String?
+    private(set) var isAligningByContent = false
+    private(set) var alignmentErrorMessage: String?
+    private(set) var alignmentSummary: String?
     /// 次の自動切り替えまでの残り秒。カウントダウン表示にそのまま使う。
-    @Published private(set) var secondsUntilSwitch: Double = 0
+    private(set) var secondsUntilSwitch: Double = 0
 
-    @Published var isAutoSwitching: Bool {
+    var isAutoSwitching: Bool {
         didSet {
             VariantSwitchSettings.isAutoSwitchEnabled = isAutoSwitching
             if isAutoSwitching {
@@ -53,53 +55,62 @@ final class VariantSwitchPlayerViewModel: ObservableObject {
     /// 切り替え間隔の下限・上限。同じ値にすれば固定間隔、開ければその範囲でばらつく。
     ///
     /// 丸め込みや上下の入れ替わりを `didSet` の中でやってはいけない。
-    /// `@Published` は素の stored property と違い、`didSet` の中で自分自身へ代入すると
-    /// `didSet` がもう一度走るため、`self = clamp(self)` の形が無限再帰になってアプリごと落ちる。
+    /// 以前の `@Published` は素の stored property と違い、`didSet` の中で自分自身へ代入すると
+    /// `didSet` がもう一度走るため、`self = clamp(self)` の形が無限再帰になってアプリごと落ちた。
+    /// `@Observable` に移したあとも（#109），持ち方が変わったときに同じ落とし穴を踏まないよう，この決まりを守る。
     /// 変更は必ず下の `setMinInterval` / `setMaxInterval` / `shiftIntervals` を通す。
-    @Published private(set) var minInterval: Double
-    @Published private(set) var maxInterval: Double
+    private(set) var minInterval: Double
+    private(set) var maxInterval: Double
 
-    @Published var avoidsImmediateRepeat: Bool {
+    var avoidsImmediateRepeat: Bool {
         didSet { VariantSwitchSettings.avoidsImmediateRepeat = avoidsImmediateRepeat }
     }
 
     /// 聞こえるのは表示中の1本だけ。この音量はその1本に効く。
-    @Published var volume: Float = 1 { didSet { applyAudio() } }
-    @Published var isMuted: Bool = false { didSet { applyAudio() } }
+    var volume: Float = 1 { didSet { applyAudio() } }
+    var isMuted: Bool = false { didSet { applyAudio() } }
 
     /// 動画ごとの代表音量を測り，切り替え時のBGM音量差を抑える．
-    @Published var normalizesBGMVolume: Bool {
+    var normalizesBGMVolume: Bool {
         didSet {
             VariantSwitchSettings.normalizesBGMVolume = normalizesBGMVolume
             handleBGMNormalizationSettingChange()
         }
     }
-    @Published private(set) var isAnalyzingBGMVolume = false
-    @Published private(set) var audioLevelAnalysisCompleted = false
+    private(set) var isAnalyzingBGMVolume = false
+    private(set) var audioLevelAnalysisCompleted = false
 
     /// 自動切り替えの予定時刻を，検出したBGMの拍候補へ合わせる．
-    @Published var synchronizesSwitchesToBeats: Bool {
+    var synchronizesSwitchesToBeats: Bool {
         didSet {
             VariantSwitchSettings.synchronizesSwitchesToBeats = synchronizesSwitchesToBeats
             handleBeatSynchronizationSettingChange()
         }
     }
-    @Published private(set) var isAnalyzingBeats = false
-    @Published private(set) var beatAnalysisCompleted = false
-    @Published private(set) var detectedBeatCount = 0
-    @Published private(set) var detectedBPM: Double?
-    @Published private(set) var beatAnalysisConfidence: Double?
-    @Published private(set) var isNextSwitchBeatAligned = false
-    @Published private(set) var switchQuarterBeats: Int
+    private(set) var isAnalyzingBeats = false
+    private(set) var beatAnalysisCompleted = false
+    private(set) var detectedBeatCount = 0
+    private(set) var detectedBPM: Double?
+    private(set) var beatAnalysisConfidence: Double?
+    private(set) var isNextSwitchBeatAligned = false
+    private(set) var switchQuarterBeats: Int
 
     /// 見比べた結果「これは要らない」と分かったものを選ぶモード。
     /// 差分として並べてみて初めて、中身がまったく同じだと気づくことがある。
-    @Published var isDeleteMode = false {
+    var isDeleteMode = false {
         didSet { if !isDeleteMode { markedForDeletionIDs.removeAll() } }
     }
-    @Published private(set) var markedForDeletionIDs: Set<UUID> = []
+    private(set) var markedForDeletionIDs: Set<UUID> = []
 
     var players: [AVPlayer] { group.players }
+    /// 画面が出て再生の準備を始めたか（`start()`）。`init` ではプレイヤーを作らないので，その前は `players` が空になる。
+    private(set) var hasStarted = false
+
+    /// 「再生する動画がありません」を出すか。`start()` の前は，本当に動画が無いときだけ（最初の 1 コマで一瞬出さない）。
+    var showsNothingToPlay: Bool {
+        guard players.isEmpty, !isAligningByContent else { return false }
+        return hasStarted || playable.isEmpty
+    }
     var variantCount: Int { variants.count }
 
     var activeBGMNormalizationText: String? {
@@ -160,18 +171,18 @@ final class VariantSwitchPlayerViewModel: ObservableObject {
 
     private var playable: [PlayableItem]
     private var group: SynchronizedPlayerGroup
-    private let alignmentMode: VariantPlaybackAlignmentMode
+    @ObservationIgnored private let alignmentMode: VariantPlaybackAlignmentMode
     private var alignedCommonDuration: TimeInterval?
     private var hasPreparedAlignment = false
-    private var alignmentTask: Task<Void, Never>?
-    private var audioNormalizationTask: Task<Void, Never>?
-    private var beatAnalysisTask: Task<Void, Never>?
-    private var switchTask: Task<Void, Never>?
-    private var isSliderEditing = false
+    @ObservationIgnored private var alignmentTask: Task<Void, Never>?
+    @ObservationIgnored private var audioNormalizationTask: Task<Void, Never>?
+    @ObservationIgnored private var beatAnalysisTask: Task<Void, Never>?
+    @ObservationIgnored private var switchTask: Task<Void, Never>?
+    @ObservationIgnored private var isSliderEditing = false
     private var audioLevels: [Double?] = []
     private var audioNormalizationGains: [Float] = []
     private var detectedBeatGrid: VariantBeatGrid?
-    private var scheduledSwitchTimelineTime: TimeInterval?
+    @ObservationIgnored private var scheduledSwitchTimelineTime: TimeInterval?
 
     init(
         videos: [VideoItem],
@@ -191,9 +202,9 @@ final class VariantSwitchPlayerViewModel: ObservableObject {
 
         self.playable = playable
         self.alignmentMode = alignmentMode
-        self.group = alignmentMode == .content
-            ? SynchronizedPlayerGroup(urls: [])
-            : SynchronizedPlayerGroup(urls: playable.map(\.url))
+        // プレイヤーは作らない（@State は画面を作り直すたびに初期値を作るため．#109）。
+        // 同時刻で揃える場合は start() で，中身で揃える場合は解析のあとで作る。
+        self.group = SynchronizedPlayerGroup(urls: [])
         self.variants = playable.map { Variant(id: $0.item.id, title: $0.item.originalFilename) }
         self.isAutoSwitching = VariantSwitchSettings.isAutoSwitchEnabled
         self.minInterval = VariantSwitchSettings.minInterval
@@ -224,6 +235,15 @@ final class VariantSwitchPlayerViewModel: ObservableObject {
     // MARK: - 再生
 
     func start() {
+        if !hasStarted {
+            hasStarted = true
+            if alignmentMode == .sameTime {
+                group = SynchronizedPlayerGroup(urls: playable.map(\.url))
+                group.setPlaybackRate(playbackRate)
+                wireGroup()
+                applyAudio()
+            }
+        }
         prepareBGMVolumeNormalization()
         prepareBeatAnalysis()
         if alignmentMode == .content, !hasPreparedAlignment {
