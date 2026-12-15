@@ -1,16 +1,18 @@
 import Combine
 import Foundation
+import Observation
 
 /// 派生メディアの系譜（Lineage）と非破壊レシピを管理・永続化するストア（#136）。
 @MainActor
-final class MediaLineageStore: ObservableObject {
+@Observable
+final class MediaLineageStore {
   /// HTTP / MCP ワーカーなどの非分離スレッドから同期なしで読める最新スナップショット。
   nonisolated let snapshotRecords = LockedBox<[MediaLineageRecord]>([])
 
-  @Published private(set) var records: [MediaLineageRecord] = []
+  private(set) var records: [MediaLineageRecord] = []
 
-  private let fileURL: URL
-  private let persistenceEnabled: Bool
+  @ObservationIgnored private let fileURL: URL
+  @ObservationIgnored private let persistenceEnabled: Bool
 
   init(rootURL: URL, persistenceEnabled: Bool = true) {
     self.fileURL = rootURL.appendingPathComponent("lineage.json")
