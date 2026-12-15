@@ -10,7 +10,8 @@ import SwiftUI
 struct MusicVideoMusicPickerView: View {
   @ObservedObject var viewModel: MusicVideoViewModel
   /// 試聴の状態。画面の更新を受けるため、ViewModel の中のものをここでも監視する。
-  @ObservedObject private var preview: MusicPreviewPlayer
+  /// 試聴（@Observable．#109）。body で読んだ項目だけが追跡される。
+  private let preview: MusicPreviewPlayer
   let close: () -> Void
 
   @State private var files: [MusicVideoMusicFile] = []
@@ -29,7 +30,7 @@ struct MusicVideoMusicPickerView: View {
   init(viewModel: MusicVideoViewModel, close: @escaping () -> Void) {
     self.viewModel = viewModel
     self.close = close
-    _preview = ObservedObject(wrappedValue: viewModel.preview)
+    self.preview = viewModel.preview
   }
 
   private var visibleFiles: [MusicVideoMusicFile] {

@@ -3,6 +3,7 @@
 import AVFoundation
 import Combine
 import Foundation
+import Observation
 
 /// 試聴に使う音声。本物は AVAudioPlayer で、テストでは差し替える。
 @MainActor
@@ -36,21 +37,23 @@ final class SystemPreviewAudio: PreviewAudio {
 }
 
 /// 曲を選ぶときの試聴。1度に1曲だけ、短い区間を流して自動で止まる。
+/// `@Observable`（#109）．`MusicVideoViewModel` が持ち，画面は body で読んだ項目だけを追跡する．
 @MainActor
-final class MusicPreviewPlayer: ObservableObject {
+@Observable
+final class MusicPreviewPlayer {
   /// いま試聴している曲。
-  @Published private(set) var playingURL: URL?
+  private(set) var playingURL: URL?
   /// 試聴区間の中での進み具合（0〜1）。
-  @Published private(set) var progress: Double = 0
+  private(set) var progress: Double = 0
   /// 再生できなかった曲（その曲のボタンに注意を出す）。
-  @Published private(set) var failedURL: URL?
-  @Published private(set) var failureMessage: String?
+  private(set) var failedURL: URL?
+  private(set) var failureMessage: String?
 
-  private let makeAudio: (URL) throws -> PreviewAudio
-  private var audio: PreviewAudio?
-  private var timer: Timer?
-  private var excerpt = MusicPreviewPlan.Excerpt(start: 0, length: 0)
-  private var isFadingOut = false
+  @ObservationIgnored private let makeAudio: (URL) throws -> PreviewAudio
+  @ObservationIgnored private var audio: PreviewAudio?
+  @ObservationIgnored private var timer: Timer?
+  @ObservationIgnored private var excerpt = MusicPreviewPlan.Excerpt(start: 0, length: 0)
+  @ObservationIgnored private var isFadingOut = false
 
   /// 終わりぎわに音量を下げる時間（秒）。
   static let fadeSeconds = 1.0
