@@ -146,7 +146,7 @@ private struct SlideshowContentView: View {
     @State private var showShortcutHelp = false
     /// 隅のボタンの出し入れ（他のプレイヤーと共通）。
     /// シークバーは AVKit 標準のものがそれ自体で隠れるので、ここでは触らない。
-    @StateObject private var chrome = PlayerChromeController()
+    @State private var chrome = PlayerChromeController()
     @AppStorage(MediaShortcutSettings.versionKey) private var shortcutSettingsVersion = 0
     private let sidebarWidth: CGFloat = 250
     private let triggerWidth: CGFloat = 20

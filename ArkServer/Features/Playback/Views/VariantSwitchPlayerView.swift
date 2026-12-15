@@ -20,7 +20,7 @@ struct VariantSwitchPlayerView: View {
     @State private var showShortcutHelp = false
     @State private var showDeleteConfirmation = false
     /// 操作系の出し入れ（他のプレイヤーと共通）。
-    @StateObject private var chrome = PlayerChromeController()
+    @State private var chrome = PlayerChromeController()
     @AppStorage(MediaShortcutSettings.versionKey) private var shortcutSettingsVersion = 0
 
     private static let activeTitleWidth: CGFloat = 280
