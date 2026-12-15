@@ -2,37 +2,41 @@ import AppKit
 import AVKit
 import Combine
 import Foundation
+import Observation
 import SwiftUI
 
 // MARK: - 巡回・シーン再生（通常の履歴や視聴位置は更新しません）
 
+/// `@Observable` で，ツアーの画面は `@State` で持つ（#109）。`init` は空のプレイヤーを作って音量を合わせるだけで，
+/// 再生は画面が出たときの `start()` で始める（作り直しで作られても再生は重ならない）。
 @MainActor
-final class PlaybackTourViewModel: ObservableObject {
+@Observable
+final class PlaybackTourViewModel {
   let session: PlaybackTourSession
   let player = AVPlayer()
-  @Published var volume: Double {
+  var volume: Double {
     didSet { player.volume = Float(volume) }
   }
-  @Published var isMuted: Bool {
+  var isMuted: Bool {
     didSet { player.isMuted = isMuted }
   }
-  @Published private(set) var channelEntry: PlaybackTourEntry?
-  @Published private(set) var index = 0
-  @Published private(set) var currentTime = 0.0
-  @Published private(set) var isPlaying = false
-  @Published private(set) var isLoading = false
-  @Published private(set) var isFinished = false
-  @Published private(set) var errorMessage: String?
-  private let dataManager: LibraryViewModel
-  private var loadTask: Task<Void, Never>?
-  private var observer: Any?
-  private var endObserver: AnyCancellable?
-  private var statusObserver: AnyCancellable?
-  private var playbackObserver: AnyCancellable?
-  private var generation = UUID()
+  private(set) var channelEntry: PlaybackTourEntry?
+  private(set) var index = 0
+  private(set) var currentTime = 0.0
+  private(set) var isPlaying = false
+  private(set) var isLoading = false
+  private(set) var isFinished = false
+  private(set) var errorMessage: String?
+  @ObservationIgnored private let dataManager: LibraryViewModel
+  @ObservationIgnored private var loadTask: Task<Void, Never>?
+  @ObservationIgnored private var observer: Any?
+  @ObservationIgnored private var endObserver: AnyCancellable?
+  @ObservationIgnored private var statusObserver: AnyCancellable?
+  @ObservationIgnored private var playbackObserver: AnyCancellable?
+  @ObservationIgnored private var generation = UUID()
   private var rangeStart = 0.0
   private var rangeEnd = 0.0
-  private let observerInterval = CMTime(seconds: 0.1, preferredTimescale: 600)
+  @ObservationIgnored private let observerInterval = CMTime(seconds: 0.1, preferredTimescale: 600)
 
   init(session: PlaybackTourSession, dataManager: LibraryViewModel) {
     self.session = session
