@@ -8,7 +8,7 @@ import SwiftUI
 
 struct SketchCleanupView: View {
     let items: [VideoItem]
-    @ObservedObject var dataManager: LibraryViewModel
+    let dataManager: LibraryViewModel
     /// 消したあとに一覧側の選択を片付けてもらうための通知。
     var onFinish: () -> Void = {}
 

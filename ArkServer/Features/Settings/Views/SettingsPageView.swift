@@ -7,7 +7,7 @@ import SwiftUI
 /// 値の実体は LibraryViewModel / ServerViewModel / AppSettings / UserDefaults（シートだった頃と同じ）。
 struct SettingsPageView: View {
   let pane: SettingsPane
-  @ObservedObject var dataManager: LibraryViewModel
+  @Bindable var dataManager: LibraryViewModel
   @ObservedObject var webServerManager: ServerViewModel
   @ObservedObject var appSettings: AppSettings
 

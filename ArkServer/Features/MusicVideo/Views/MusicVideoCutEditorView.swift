@@ -5,7 +5,7 @@ import SwiftUI
 /// 選んだカットの内容と、そのカットだけを直す操作。設定画面と同じ「行をまとめた面」で並べる。
 struct MusicVideoCutEditorView: View {
   @ObservedObject var viewModel: MusicVideoViewModel
-  @ObservedObject var dataManager: LibraryViewModel
+  let dataManager: LibraryViewModel
 
   var body: some View {
     SettingsSection(title: "カットの編集") {

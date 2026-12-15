@@ -10,7 +10,7 @@ import SwiftUI
 /// 検索・並べ替え・絞り込みを備える。
 struct MusicVideoSourcePickerView: View {
   @ObservedObject var viewModel: MusicVideoViewModel
-  @ObservedObject var dataManager: LibraryViewModel
+  let dataManager: LibraryViewModel
   let close: () -> Void
 
   /// 右に出す動画の範囲。

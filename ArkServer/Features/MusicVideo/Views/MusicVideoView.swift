@@ -11,7 +11,7 @@ import UniformTypeIdentifiers
 /// 狭い窓では上下に積み，実行ボタンは下に固定して常に見せる。
 struct MusicVideoView: View {
   @ObservedObject var viewModel: MusicVideoViewModel
-  @ObservedObject var dataManager: LibraryViewModel
+  let dataManager: LibraryViewModel
 
   @State private var isDropTargeted = false
   @State private var isShowingSourcePicker = false

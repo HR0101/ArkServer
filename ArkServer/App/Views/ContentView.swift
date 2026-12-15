@@ -4,7 +4,7 @@ import SwiftUI
 // MARK: - メインビュー
 struct ContentView: View {
     @StateObject private var viewModel: AppViewModel
-    @ObservedObject private var dataManager: LibraryViewModel
+    private let dataManager: LibraryViewModel
     @ObservedObject private var playbackCoordinator: PlaybackCoordinator
     @ObservedObject private var appSettings: AppSettings
     /// サイドバーの幅。UserDefaults に保存し、ドラッグまたはキーボード操作で可変にできる。
@@ -19,7 +19,7 @@ struct ContentView: View {
     init() {
         let viewModel = AppViewModel()
         _viewModel = StateObject(wrappedValue: viewModel)
-        _dataManager = ObservedObject(wrappedValue: viewModel.dataManager)
+        self.dataManager = viewModel.dataManager
         _playbackCoordinator = ObservedObject(
             wrappedValue: viewModel.playbackCoordinator
         )
@@ -28,7 +28,7 @@ struct ContentView: View {
 
     init(viewModel: AppViewModel) {
         _viewModel = StateObject(wrappedValue: viewModel)
-        _dataManager = ObservedObject(wrappedValue: viewModel.dataManager)
+        self.dataManager = viewModel.dataManager
         _playbackCoordinator = ObservedObject(
             wrappedValue: viewModel.playbackCoordinator
         )
@@ -521,7 +521,7 @@ struct ContentView: View {
 
 /// 保存先・保存結果の警告バナー．保存に失敗したときと，読み取り専用で開いているときに，画面の上部へ出す．
 private struct StorageStatusBanners: View {
-    @ObservedObject var library: LibraryViewModel
+    let library: LibraryViewModel
     @ObservedObject var server: ServerViewModel
 
     var body: some View {
