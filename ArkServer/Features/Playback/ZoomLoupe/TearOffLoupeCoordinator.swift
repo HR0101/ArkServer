@@ -4,6 +4,7 @@ import AppKit
 import AVFoundation
 import Combine
 import Foundation
+import Observation
 import SwiftUI
 
 /// ティアオフ・ルーペ PiP の再生モード (#142)。
@@ -70,9 +71,10 @@ nonisolated struct TearOffLoupeRegistry: Equatable, Sendable {
 
 /// 枠なし浮遊 `NSPanel` で切り抜き領域を表示するコントローラ。
 @MainActor
-final class TearOffLoupePanelController: ObservableObject {
-    @Published private(set) var registry = TearOffLoupeRegistry(maxIndependentLoops: 2)
-    private var panels: [UUID: NSPanel] = [:]
+@Observable
+final class TearOffLoupePanelController {
+    private(set) var registry = TearOffLoupeRegistry(maxIndependentLoops: 2)
+    @ObservationIgnored private var panels: [UUID: NSPanel] = [:]
 
     func tearOff(
         spec: TearOffLoupeSpec,
