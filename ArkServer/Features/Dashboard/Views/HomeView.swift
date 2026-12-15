@@ -5,7 +5,7 @@ import SwiftUI
 // MARK: - HomeView（ダッシュボード）
 struct HomeView: View {
     @ObservedObject var dataManager: LibraryViewModel
-    @ObservedObject var webServerManager: ServerViewModel
+    @Bindable var webServerManager: ServerViewModel
     // @Observable の状態は，body の中で読んだ項目だけが追跡されるので，ラッパーは付けない（#109）。
     private let duplicateCheckStatus: DuplicateCheckStatus
     private let linkedFolderScanStatus: LinkedFolderScanStatus

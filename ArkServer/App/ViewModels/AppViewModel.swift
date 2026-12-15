@@ -87,14 +87,17 @@ final class AppViewModel: ObservableObject {
     self.appSettings = appSettings
     self.watchState = WatchStateStore(store: webServerManager.syncStore)
 
-    webServerManager.$serverStartTime
-      .map { $0 != nil }
-      .removeDuplicates()
-      .assign(to: &$isServerRunning)
-
-    webServerManager.$serverURL
-      .removeDuplicates()
-      .assign(to: &$currentServerURL)
+    // ServerViewModel は @Observable（#109）。稼働中かと URL が変わるたびに，書き換わったあとの値を写す。
+    ObservationChangeWatcher.watch { [weak webServerManager] in
+      _ = webServerManager?.serverStartTime
+      _ = webServerManager?.serverURL
+    } onChange: { [weak self, weak webServerManager] in
+      guard let self, let webServerManager else { return }
+      let isRunning = webServerManager.serverStartTime != nil
+      if self.isServerRunning != isRunning { self.isServerRunning = isRunning }
+      if self.currentServerURL != webServerManager.serverURL { self.currentServerURL = webServerManager.serverURL }
+    }
+    .store(in: &cancellables)
 
     // お気に入りの置き場は websync.json(watchState)ひとつ。ライブラリ側は問い合わせるだけ。
     dataManager.attachFavoriteStore(watchState)

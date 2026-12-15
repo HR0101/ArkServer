@@ -8,7 +8,7 @@ import SwiftUI
 struct SettingsPageView: View {
   let pane: SettingsPane
   @ObservedObject var dataManager: LibraryViewModel
-  @ObservedObject var webServerManager: ServerViewModel
+  @Bindable var webServerManager: ServerViewModel
   @ObservedObject var appSettings: AppSettings
 
   @AppStorage("thumbnailMemoryCacheLimit") private var thumbnailMemoryCacheLimit = 600

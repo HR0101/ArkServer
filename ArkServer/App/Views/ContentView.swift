@@ -522,7 +522,7 @@ struct ContentView: View {
 /// 保存先・保存結果の警告バナー．保存に失敗したときと，読み取り専用で開いているときに，画面の上部へ出す．
 private struct StorageStatusBanners: View {
     @ObservedObject var library: LibraryViewModel
-    @ObservedObject var server: ServerViewModel
+    let server: ServerViewModel
 
     var body: some View {
         VStack(spacing: 8) {
