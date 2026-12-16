@@ -299,8 +299,11 @@ struct FlatSegmentedControl<Option: Hashable>: View {
                         .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
+        // 呼び出し側の accessibilityLabel を，各ボタンではなく全体の名前にする。
+        .accessibilityElement(children: .contain)
         .padding(2)
         .frame(width: width)
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(NeomorphicTheme.control))
@@ -429,6 +432,7 @@ struct SettingToggleRow: View {
             Spacer(minLength: 12)
             Toggle("", isOn: $isOn)
                 .labelsHidden()
+                .accessibilityLabel(title)
                 .toggleStyle(AppToggleStyle())
                 .controlSize(.small)
         }
@@ -455,15 +459,20 @@ struct CopyableText: View {
                     .font(.system(size: 11))
                     .foregroundStyle(copied ? .green : .secondary)
                     .contentTransition(.symbolEffect(.replace))
+                    .accessibilityHidden(true)
             }
         }
         .buttonStyle(.plain)
         .help("クリックでコピー")
+        // 読み上げは値そのものにし，押すとコピーできることはヒントで伝える。
+        .accessibilityLabel(text)
+        .accessibilityHint("押すとコピーします")
     }
 
     private func copy() {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
+        AccessibilityNotification.Announcement("コピーしました").post()
         withAnimation { copied = true }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
             withAnimation { copied = false }

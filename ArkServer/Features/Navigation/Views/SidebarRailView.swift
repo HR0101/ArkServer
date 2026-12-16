@@ -249,6 +249,8 @@ private struct RailButton: View {
                     .overlay(Capsule().strokeBorder(NeomorphicTheme.separator, lineWidth: 0.5))
                     .offset(x: 7, y: -3)
                     .allowsHitTesting(false)
+                    // 件数はボタンの名前（「お気に入り（12）」）で読み上げるので，バッジは読ませない。
+                    .accessibilityHidden(true)
             }
         }
         .opacity(isEnabled ? 1 : 0.35)

@@ -103,6 +103,8 @@ struct SettingsRow<Leading: View, Control: View>: View {
             .fixedSize(horizontal: false, vertical: true)
         }
       }
+      // 項目名と説明を1つにまとめて読み上げる。
+      .accessibilityElement(children: .combine)
       Spacer(minLength: 12)
       control
     }
@@ -806,6 +808,8 @@ struct AppToggleStyle: ToggleStyle {
       configuration.label
     }
     .buttonStyle(AppToggleButtonStyle(isOn: configuration.isOn, isCheckbox: isCheckbox))
+    // ボタンではなく，オン・オフを切り替える項目として読み上げる。
+    .accessibilityAddTraits(.isToggle)
     .accessibilityValue(configuration.isOn ? "オン" : "オフ")
   }
 }

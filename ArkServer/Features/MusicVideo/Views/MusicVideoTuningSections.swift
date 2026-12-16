@@ -654,6 +654,7 @@ struct MusicVideoCheckStyle: ToggleStyle {
           }
         }
         .frame(width: 20, height: 20)
+        .accessibilityHidden(true)
         configuration.label
           .font(.appCaption)
           .foregroundStyle(NeomorphicTheme.ink)
@@ -661,6 +662,7 @@ struct MusicVideoCheckStyle: ToggleStyle {
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
+    .accessibilityAddTraits(.isToggle)
     .accessibilityValue(configuration.isOn ? "オン" : "オフ")
   }
 }
