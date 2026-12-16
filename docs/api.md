@@ -40,6 +40,7 @@ PIN 認証が有効なときは，**次の 5 ルートを除く全エンドポ�
 | GET | `/manifest.webmanifest` | PWA マニフェスト（JSON） |
 | GET | `/pwa-icon.png` | PWA アプリアイコン（PNG） |
 | POST | `/login` | Web UI ログイン．`X-Auth-PIN` ヘッダを検証し，正しければ `HttpOnly; SameSite=Strict` の Cookie（`pin`）を発行 |
+| POST | `/pair` | Mac の画面の QR（`arkplayer://pair?url=…&name=…&t=…`）から iPhone アプリを接続する．`X-Pair-Token` の使い捨ての合言葉（1 回だけ・5 分で失効・PIN の変更や認証の切り替え，サーバーの停止で無効）が正しければ `{"pin": …}` と `/login` と同じ Cookie を返す．違えば 401 `pair_invalid` |
 | GET | `/healthz` | 死活監視．PIN なしは `{"status":"ok"}`（`ok` / `degraded` / `error`）だけ．有効な PIN（認証オフなら無条件）があれば，`uptime`，`library`（`ready` / `readOnly` / `failed`），`freeDiskBytes`，`lowDisk` も返す．ライブラリを使えない（`error`）ときだけ **503**，ほかは 200 |
 
 ### ライブラリ閲覧・メディア配信

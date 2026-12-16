@@ -309,23 +309,7 @@ struct FlatSegmentedControl<Option: Hashable>: View {
 
 // MARK: - カード
 
-struct CardBackground: ViewModifier {
-    @State private var isHovering = false
-
-    func body(content: Content) -> some View {
-        content
-            .padding(DS.cardPadding)
-            .background(GlassCardSurface(isHovering: isHovering))
-            .animation(.easeOut(duration: 0.18), value: isHovering)
-            .onHover { isHovering = $0 }
-    }
-}
-
-extension View {
-    func dashboardCard() -> some View {
-        modifier(CardBackground())
-    }
-}
+extension View {}
 
 // MARK: - カードヘッダー（システム設定風のアイコンタイル付き）
 

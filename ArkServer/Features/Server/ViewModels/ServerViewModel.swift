@@ -22,6 +22,21 @@ class ServerViewModel: NSObject, NetServiceDelegate {
     var statusMessage: String = "停止中"
     var serverURL: String?
     var isRunning: Bool { serverStartTime != nil }
+    /// 画面の QR から PIN を打たずに接続するための，使い捨ての合言葉．HTTP のスレッドからも使う．
+    nonisolated let pairingTokens = PairingTokenStore()
+
+    /// Bonjour で実際に公開している名前（重複すると自動で変わるので，公開できたときの名前を持つ）．
+    var publishedServiceName: String?
+
+    /// 画面の QR に入れる，iPhone アプリを開くリンク（PIN 認証がオンなら，使い捨ての合言葉つき）．
+    func pairingURL(now: Date = Date()) -> String? {
+        guard let serverURL else { return nil }
+        return PairingTokenStore.appLink(
+            serverURL: serverURL, serviceName: publishedServiceName, authEnabled: authEnabled, pin: authPIN
+        ) {
+            pairingTokens.current(now: now)
+        }
+    }
 
     var serverStartTime: Date? {
         didSet { snapshotServerStartTime.value = serverStartTime }
@@ -66,12 +81,15 @@ class ServerViewModel: NSObject, NetServiceDelegate {
     var authEnabled: Bool = true {
         didSet {
             authSettingsBox.value.authEnabled = authEnabled
+            pairingTokens.revokeAll()
             UserDefaults.standard.set(authEnabled, forKey: "authEnabled")
         }
     }
     var authPIN: String = "" {
         didSet {
             authSettingsBox.value.pin = authPIN
+            // PIN を替えたら，前の QR では入れないようにする．
+            pairingTokens.revokeAll()
             UserDefaults.standard.set(authPIN, forKey: "authPIN")
         }
     }
@@ -325,7 +343,8 @@ class ServerViewModel: NSObject, NetServiceDelegate {
                 self?.recordAccess(ip: record.ip, method: record.method, path: record.path, authorized: record.authorized)
             },
             accessLog: { AccessLogFile.record($0) },
-            health: Self.healthProbe(dataManager: dataManager)
+            health: Self.healthProbe(dataManager: dataManager),
+            pairing: pairingTokens
         )
     }
 
@@ -523,6 +542,7 @@ class ServerViewModel: NSObject, NetServiceDelegate {
 
     func stopServerInternal() {
         netService?.stop(); netService = nil
+        pairingTokens.revokeAll()
         let engine = hummingbirdEngine
         Task { await engine.stop() }
         // 溜まっているアクセスログを書き終える（停止・終了の直前の分を失わない）
@@ -533,6 +553,7 @@ class ServerViewModel: NSObject, NetServiceDelegate {
             self.timerCancellable?.cancel()
             self.uptimeString = "00:00:00"
             self.serverURL = nil
+            self.publishedServiceName = nil
             self.statusMessage = "🛑 サーバー停止"
         }
     }
@@ -737,6 +758,7 @@ class ServerViewModel: NSObject, NetServiceDelegate {
     func netServiceDidPublish(_ sender: NetService) {
         let ipAddress = getIPAddress() ?? "N/A"
         self.serverURL = "http://\(ipAddress):\(sender.port)"
+        self.publishedServiceName = sender.name
         // 同名サービスが既にLAN上にあると Bonjour は自動リネームして公開する。
         // 黙ってリネームされると iOS 側で「設定した名前が見つからない」ように見えるため、
         // 実際に公開された名前をステータスに出して気づけるようにする。

@@ -122,7 +122,7 @@ struct AppMenuCommands: Commands {
         }
 
         CommandMenu("ライブラリ") {
-            Button("ホーム") {
+            Button("接続") {
                 context?.showHome()
             }
             .keyboardShortcut("1", modifiers: .command)

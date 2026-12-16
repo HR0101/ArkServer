@@ -463,23 +463,10 @@ private struct ReleaseNoteRowView: View {
     }
 }
 
+/// アップデートの操作。アプリ共通のピル（主役）にそろえる。
 private struct UpdateAccentButtonStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var isEnabled
-    @State private var isHovering = false
-
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.appCaptionStrong)
-            .foregroundStyle(Color.white)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(NeomorphicTheme.accent.opacity(isHovering ? 0.88 : 1.0))
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .opacity(isEnabled ? (configuration.isPressed ? 0.78 : 1) : 0.4)
-            .onHover { isHovering = $0 }
+        PillButtonBody(configuration: configuration, kind: .primary)
     }
 }
 

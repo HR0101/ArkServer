@@ -15,10 +15,10 @@ struct StemMixControlBarView: View {
           .font(.appCaptionStrong)
         Spacer()
         Toggle("声オートフォーカス", isOn: $autoFocusEnabled)
-          .toggleStyle(.switch)
+          .toggleStyle(AppToggleStyle())
           .controlSize(.mini)
         Toggle("余韻ポーズ (Living Pause)", isOn: $livingPause.isEnabled)
-          .toggleStyle(.switch)
+          .toggleStyle(AppToggleStyle())
           .controlSize(.mini)
       }
 

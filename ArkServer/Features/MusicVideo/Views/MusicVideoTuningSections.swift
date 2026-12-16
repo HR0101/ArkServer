@@ -197,7 +197,7 @@ struct MusicVideoTuningSections: View {
         detail: "音楽と素材カット間の音量差を -14 LUFS 基準で均します．"
       ) {
         Toggle("ラウドネス正規化を有効にする", isOn: $viewModel.lookTuning.loudnessNormalizationEnabled)
-          .toggleStyle(.switch)
+          .toggleStyle(AppToggleStyle())
       }
       MusicVideoField(
         title: "オートダッキング",
@@ -206,7 +206,7 @@ struct MusicVideoTuningSections: View {
           : "素材内の声・ボーカル区間を検出し，BGM を自動で少し下げて聞き取りやすくします．"
       ) {
         Toggle("声・セリフ区間で BGM を減衰する", isOn: $viewModel.lookTuning.autoDuckingEnabled)
-          .toggleStyle(.switch)
+          .toggleStyle(AppToggleStyle())
       }
       .disabled(viewModel.lookTuning.sourceAudio == .off)
       MusicVideoFoldout(title: "映像と音のフェード", summary: viewModel.lookTuning.fadeSeconds == 0 ? "なし" : Self.seconds(viewModel.lookTuning.fadeSeconds)) {

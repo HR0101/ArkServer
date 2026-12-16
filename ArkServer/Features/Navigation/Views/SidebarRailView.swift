@@ -145,12 +145,14 @@ struct SidebarRailView: View {
         var count: Int? = nil
     }
 
-    /// 区切り線で分ける4つのまとまり：ホーム／ライブラリ全体／自分用の入口／作成ツール。
+    /// 区切り線で分ける4つのまとまり：管理（接続・ファイル・使用状況）／ライブラリ全体／自分用の入口／作成ツール。
     private var groups: [[Destination]] {
         let c = countsModel.counts
         return [
             [
-                Destination(id: "home", title: "ホーム", symbol: "house", target: .home),
+                Destination(id: "home", title: DashboardPage.connection.title, symbol: DashboardPage.connection.symbol, target: .home),
+                Destination(id: "files", title: DashboardPage.files.title, symbol: DashboardPage.files.symbol, target: .files),
+                Destination(id: "usage", title: DashboardPage.usage.title, symbol: DashboardPage.usage.symbol, target: .usage),
             ],
             [
                 Destination(id: "videos", title: "すべての動画", symbol: "film.stack", target: allVideosAlbumID.map { .album($0) }, count: c.videos),

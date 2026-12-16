@@ -128,6 +128,13 @@ struct ContentView: View {
         }
     }
 
+    /// 管理の画面（接続・ファイル・使用状況）。サイドバーで選ぶ。
+    private func dashboard(_ page: DashboardPage) -> some View {
+        HomeView(page: page, dataManager: dataManager, webServerManager: viewModel.webServerManager)
+            .id(page)
+            .navigationTitle(page.title)
+    }
+
     /// 左のサイドバー。設定のページでは、アルバムの一覧の代わりに設定の項目の一覧を出す。
     @ViewBuilder
     private var sidebarColumn: some View {
@@ -294,11 +301,11 @@ struct ContentView: View {
                 NavigationStack {
                     switch viewModel.selection {
                     case .home:
-                        HomeView(
-                            dataManager: dataManager,
-                            webServerManager: viewModel.webServerManager
-                        )
-                            .navigationTitle("ホーム")
+                        dashboard(.connection)
+                    case .files:
+                        dashboard(.files)
+                    case .usage:
+                        dashboard(.usage)
                     case .favorites:
                         LibraryCategoryView(
                             kind: .favorites,

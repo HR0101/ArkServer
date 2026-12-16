@@ -272,6 +272,7 @@ struct LibraryCategoryView: View {
                         } label: {
                             Label("選択を再生", systemImage: "play.rectangle.on.rectangle")
                         }
+                        .toolbarButton()
                         .help("選択した動画を同時再生・差分切り替え・スライドショーなどで再生")
                     }
                 }

@@ -2,7 +2,12 @@ import Foundation
 
 /// サイドバーで選択できる画面を表すアプリ層のModelです．
 enum NavigationSelection: Hashable {
+  /// 接続の画面（サーバーの開始・停止，接続先，PIN，スケジュール）。起動したときに開く。
   case home
+  /// ファイルの手入れの画面（容量，重複チェック，リンクフォルダ）。
+  case files
+  /// 使用状況の画面（Mac の負荷，端末からのアクセス）。
+  case usage
   case favorites
   /// 途中でやめた動画だけを、最後に再生した順に並べる画面。
   /// ブラウザ UI の「続きを見る」タブと同じ中身（保管庫が `/sync` で共有されているため）。
