@@ -155,9 +155,8 @@ final class WebSyncStore: @unchecked Sendable {
 
     // MARK: - 状態
 
-    private let fileURL: URL
-    private let backupURL: URL
-    private let rootURL: URL
+    /// ディスクへの読み書きの窓口（SQLite か，従来の JSON．#120）。
+    private let storage: any WebSyncStorage
     private let persistenceEnabled: Bool
     /// 保存を遅らせてまとめる時間（秒）．再生中は数秒おきに PUT が来るので，そのたびにディスクへは書かない．
     /// 0 なら，更新のたびにその場で書く（テスト用）．
@@ -170,7 +169,7 @@ final class WebSyncStore: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.allserverformac.websync", qos: .utility)
     private var doc = SyncDoc()
     /// まだディスクへ書いていない最新の内容．nil なら書き込み済み．queue の中からのみ触る．
-    private var pendingData: Data?
+    private var pendingDoc: SyncDoc?
     private var pendingSaveWork: DispatchWorkItem?
     private var lastSaveErrorMessage: String?
 
@@ -178,15 +177,18 @@ final class WebSyncStore: @unchecked Sendable {
     static let saveStatusDidChangeNotification = Notification.Name("WebSyncStoreSaveStatusDidChange")
     static let saveStatusMessageKey = "message"
 
+    /// - Parameter storageKind: 置き場。既定はライブラリと同じ設定（未設定なら SQLite，`libraryStore=json` なら従来の `websync.json`）。
     init(
         rootURL: URL,
         persistenceEnabled: Bool = true,
         saveDelay: TimeInterval = 1.0,
-        backupInterval: TimeInterval = 600
+        backupInterval: TimeInterval = 600,
+        storageKind: LibraryStoreKind = .resolve()
     ) {
-        self.rootURL = rootURL
-        self.fileURL = rootURL.appendingPathComponent("websync.json")
-        self.backupURL = rootURL.appendingPathComponent("websync.backup.json")
+        switch storageKind {
+        case .json: self.storage = JSONWebSyncStorage(rootURL: rootURL)
+        case .sqlite: self.storage = SQLiteWebSyncStorage(rootURL: rootURL)
+        }
         self.persistenceEnabled = persistenceEnabled
         self.saveDelay = saveDelay
         self.backupInterval = backupInterval
@@ -233,9 +235,8 @@ final class WebSyncStore: @unchecked Sendable {
             merged.schemaVersion = 1
             merged.updatedAt = now
             doc = merged
-            let data = encode(merged)
-            save(data)
-            return data
+            save(merged)
+            return encode(merged)
         }
         // 通知先は snapshot() でこのキューを同期的に読むため、必ずキューを解放してから送る。
         // .main のオブザーバーもあるので、HTTP ワーカーからメインの完了を待たない。
@@ -272,7 +273,7 @@ final class WebSyncStore: @unchecked Sendable {
             updated.schemaVersion = 1
             updated.updatedAt = now
             self.doc = updated
-            self.save(self.encode(updated))
+            self.save(updated)
         }
     }
 
@@ -432,35 +433,13 @@ final class WebSyncStore: @unchecked Sendable {
 
     private func load() {
         guard persistenceEnabled else { return }
-        if let data = try? Data(contentsOf: fileURL), !data.isEmpty {
-            if let decoded = try? JSONDecoder().decode(SyncDoc.self, from: data) {
-                doc = decoded
-                return
-            }
-            // 壊れた正本は上書きせずに残す。原因調査ができないと同じ事故を繰り返す。
-            let stamp = Int(Date().timeIntervalSince1970)
-            let corruptedURL = rootURL.appendingPathComponent("websync.corrupted-\(stamp).json")
-            try? data.write(to: corruptedURL, options: .atomic)
-            AppLog.sync.error("websync.json が破損していたため \(corruptedURL.lastPathComponent, privacy: .public) へ退避しました")
-
-            if let backup = try? Data(contentsOf: backupURL),
-               let decoded = try? JSONDecoder().decode(SyncDoc.self, from: backup) {
-                doc = decoded
-                AppLog.sync.notice("websync.backup.json から復旧しました")
-                return
-            }
-            doc = SyncDoc()
-            return
-        }
-        // ファイルなし／空は初回起動の正常系。空から始めても、各クライアントは自分のローカルと
-        // マージしてから返すので、次に繋いだ端末が中身を戻してくれる。
-        doc = SyncDoc()
+        doc = storage.load()
     }
 
     /// 保存を予約する．`saveDelay` のあいだに来た更新は 1 回の書き込みにまとめる．
-    private func save(_ data: Data) {
+    private func save(_ value: SyncDoc) {
         guard persistenceEnabled else { return }
-        pendingData = data
+        pendingDoc = value
         guard saveDelay > 0 else {
             writePendingNow()
             return
@@ -472,39 +451,22 @@ final class WebSyncStore: @unchecked Sendable {
         queue.asyncAfter(deadline: .now() + saveDelay, execute: work)
     }
 
-    /// 溜まっている最新の内容を，1 回のアトミック書き込みで保存する（queue の中からのみ呼ぶ）．
+    /// 溜まっている最新の内容を，1 回で保存する（queue の中からのみ呼ぶ）．
     private func writePendingNow() {
         pendingSaveWork?.cancel()
         pendingSaveWork = nil
-        guard persistenceEnabled, let data = pendingData else { return }
-        refreshBackupIfNeeded()
+        guard persistenceEnabled, let pending = pendingDoc else { return }
+        storage.refreshBackupIfNeeded(interval: backupInterval)
         do {
-            try data.write(to: fileURL, options: .atomic)
-            pendingData = nil
+            try storage.write(pending)
+            pendingDoc = nil
             reportSaveStatus(nil)
         } catch {
-            // 内容は pendingData に残す．次の更新か「再試行」で書き直せる．
+            // 内容は pendingDoc に残す．次の更新か「再試行」で書き直せる．
             let nsError = error as NSError
             let message = "\(nsError.localizedDescription)（\(nsError.domain): \(nsError.code)）"
-            Self.log.error("websync.json の保存に失敗しました: \(message, privacy: .public)")
+            Self.log.error("視聴状態の保存に失敗しました: \(message, privacy: .public)")
             reportSaveStatus(message)
-        }
-    }
-
-    /// 直前の正本を 1 世代だけ退避する．ただし，毎回ではなく `backupInterval` ごとに 1 回だけ．
-    /// 壊れた正本でバックアップを潰さないよう，読めることを確かめてから写す．
-    private func refreshBackupIfNeeded() {
-        let fileManager = FileManager.default
-        if let backupDate = (try? fileManager.attributesOfItem(atPath: backupURL.path))?[.modificationDate] as? Date,
-           Date().timeIntervalSince(backupDate) < backupInterval {
-            return
-        }
-        guard let previous = try? Data(contentsOf: fileURL), !previous.isEmpty,
-              (try? JSONDecoder().decode(SyncDoc.self, from: previous)) != nil else { return }
-        do {
-            try previous.write(to: backupURL, options: .atomic)
-        } catch {
-            Self.log.error("websync.backup.json を更新できませんでした: \(error.localizedDescription, privacy: .public)")
         }
     }
 

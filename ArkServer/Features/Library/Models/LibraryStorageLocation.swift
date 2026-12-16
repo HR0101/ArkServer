@@ -73,12 +73,12 @@ enum LibraryStorageLocation {
     testOverride ?? customParent ?? systemDefault
   }
 
-  /// 親フォルダの下に，すでにライブラリ（`library.json`）があるか．
+  /// 親フォルダの下に，すでにライブラリ（`library.sqlite` か `library.json`）があるか．
   /// 選んだ場所に既存のライブラリがあれば，それを開く（空のライブラリで始まらない）ことを利用者に伝えるために使う．
   static func hasExistingLibrary(in parent: URL, fileManager: FileManager = .default) -> Bool {
-    let file = parent
-      .appendingPathComponent(libraryFolderName, isDirectory: true)
-      .appendingPathComponent(libraryFileName)
-    return fileManager.fileExists(atPath: file.path)
+    let folder = parent.appendingPathComponent(libraryFolderName, isDirectory: true)
+    return [SQLiteLibraryStore.databaseFileName, libraryFileName].contains {
+      fileManager.fileExists(atPath: folder.appendingPathComponent($0).path)
+    }
   }
 }
