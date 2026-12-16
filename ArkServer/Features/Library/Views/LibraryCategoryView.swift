@@ -190,101 +190,128 @@ struct LibraryCategoryView: View {
         .toolbar {
             if !isTrash {
               ToolbarItem(placement: .primaryAction) {
-                LibraryTourMenu(videos: videoItems, dataManager: dataManager, beforePlay: { rememberGridState() })
+                  Group {
+                    LibraryTourMenu(videos: videoItems, dataManager: dataManager, beforePlay: { rememberGridState() })
+                  }
+                  .appToolbarItem()
               }
             }
             if isTrash {
                 ToolbarItem(placement: .primaryAction) {
-                    if !dataManager.trashedVideos.isEmpty {
-                        Button(role: .destructive) { showEmptyTrashAlert = true } label: {
-                            Label("ゴミ箱を空にする", systemImage: "trash.slash")
+                    Group {
+                        if !dataManager.trashedVideos.isEmpty {
+                            Button(role: .destructive) { showEmptyTrashAlert = true } label: {
+                                Label("ゴミ箱を空にする", systemImage: "trash.slash")
+                            }
                         }
                     }
+                    .appToolbarItem()
                 }
                 if !selection.isEmpty {
                     ToolbarItem(placement: .primaryAction) {
-                        Button { dataManager.restoreFromTrash(videoIDs: Array(selection.selectedIDs)); selection.clear() } label: {
-                            Label("元に戻す", systemImage: "arrow.uturn.backward")
+                        Group {
+                            Button { dataManager.restoreFromTrash(videoIDs: Array(selection.selectedIDs)); selection.clear() } label: {
+                                Label("元に戻す", systemImage: "arrow.uturn.backward")
+                            }
                         }
+                        .appToolbarItem()
                     }
                 }
             } else {
                 if isHistory, !items.isEmpty {
                     ToolbarItem(placement: .primaryAction) {
-                        Button(role: .destructive) { showClearHistoryAlert = true } label: {
-                            Label("履歴を消去", systemImage: "clock.badge.xmark")
+                        Group {
+                            Button(role: .destructive) { showClearHistoryAlert = true } label: {
+                                Label("履歴を消去", systemImage: "clock.badge.xmark")
+                            }
+                            .help("再生履歴を空にします（視聴位置や動画そのものは消えません）")
                         }
-                        .help("再生履歴を空にします（視聴位置や動画そのものは消えません）")
+                        .appToolbarItem()
                     }
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    if !videoItems.isEmpty {
-                        Button { startRandomPlayback(from: videoItems) } label: {
-                            Label("ランダム再生", systemImage: "shuffle")
+                    Group {
+                        if !videoItems.isEmpty {
+                            Button { startRandomPlayback(from: videoItems) } label: {
+                                Label("ランダム再生", systemImage: "shuffle")
+                            }
                         }
                     }
+                    .appToolbarItem()
                 }
                 if !selection.isEmpty {
                     ToolbarItem(placement: .primaryAction) {
-                        Text("\(selection.count)項目を選択中")
-                            .font(.appMicro)
-                            .foregroundStyle(.secondary)
+                        Group {
+                            Text("\(selection.count)項目を選択中")
+                                .font(.appMicro)
+                                .foregroundStyle(.secondary)
+                        }
+                        .appToolbarItem()
                     }
                 }
                 if selectedItems.count == 1, let video = selectedItems.first {
                     ToolbarItem(placement: .primaryAction) {
-                        Button {
-                            onAnalyzeScenes(video)
-                        } label: {
-                            Label("シーン抽出", systemImage: "waveform.path.ecg")
+                        Group {
+                            Button {
+                                onAnalyzeScenes(video)
+                            } label: {
+                                Label("シーン抽出", systemImage: "waveform.path.ecg")
+                            }
+                            .help("選択した動画から候補シーンを抽出します")
                         }
-                        .help("選択した動画から候補シーンを抽出します")
+                        .appToolbarItem()
                     }
                 }
                 // 複数選択時の再生方法は4種類あり，アイコンだけを並べると見分けにくいので1つのメニューにまとめる。
                 ToolbarItem(placement: .primaryAction) {
-                    if selectedItems.count >= 2 {
-                        AppChoiceMenu {
-                            Button {
-                                startMultiPlayback(selectedItems)
+                    Group {
+                        if selectedItems.count >= 2 {
+                            AppChoiceMenu {
+                                Button {
+                                    startMultiPlayback(selectedItems)
+                                } label: {
+                                    Label("同時再生", systemImage: "square.grid.2x2.fill")
+                                }
+                                .help("選択した動画を同期再生（最大9本）")
+                                Button {
+                                    startVariantSwitchPlayback(selectedItems)
+                                } label: {
+                                    Label("差分切り替え再生", systemImage: "rectangle.on.rectangle.angled")
+                                }
+                                .help("選択した動画を同期再生し，一定間隔／キー操作で見せる1本を切り替える（最大9本）")
+                                Button {
+                                    startContentAlignedVariantPlayback(selectedItems)
+                                } label: {
+                                    Label("類似点で合わせる", systemImage: "link")
+                                }
+                                .help("動画内の類似場面を探し，最初に共通位置へ一度だけ合わせて再生する（最大9本）")
+                                Button {
+                                    startSlideshowPlayback(selectedItems)
+                                } label: {
+                                    Label("スライドショー", systemImage: "play.square.stack")
+                                }
+                                .help("選択した動画をスライドショー再生")
                             } label: {
-                                Label("同時再生", systemImage: "square.grid.2x2.fill")
+                                Label("選択を再生", systemImage: "play.rectangle.on.rectangle")
                             }
-                            .help("選択した動画を同期再生（最大9本）")
-                            Button {
-                                startVariantSwitchPlayback(selectedItems)
-                            } label: {
-                                Label("差分切り替え再生", systemImage: "rectangle.on.rectangle.angled")
-                            }
-                            .help("選択した動画を同期再生し，一定間隔／キー操作で見せる1本を切り替える（最大9本）")
-                            Button {
-                                startContentAlignedVariantPlayback(selectedItems)
-                            } label: {
-                                Label("類似点で合わせる", systemImage: "link")
-                            }
-                            .help("動画内の類似場面を探し，最初に共通位置へ一度だけ合わせて再生する（最大9本）")
-                            Button {
-                                startSlideshowPlayback(selectedItems)
-                            } label: {
-                                Label("スライドショー", systemImage: "play.square.stack")
-                            }
-                            .help("選択した動画をスライドショー再生")
-                        } label: {
-                            Label("選択を再生", systemImage: "play.rectangle.on.rectangle")
+                            .toolbarButton()
+                            .help("選択した動画を同時再生・差分切り替え・スライドショーなどで再生")
                         }
-                        .toolbarButton()
-                        .help("選択した動画を同時再生・差分切り替え・スライドショーなどで再生")
                     }
+                    .appToolbarItem()
                 }
                 if selectedItems.count == 1, let video = selectedItems.first {
                     ToolbarItem(placement: .primaryAction) {
-                        Button {
-                            splitTargetVideo = video
-                            showSplitSheet = true
-                        } label: {
-                            Label("分割再生", systemImage: "rectangle.split.2x2")
+                        Group {
+                            Button {
+                                splitTargetVideo = video
+                                showSplitSheet = true
+                            } label: {
+                                Label("分割再生", systemImage: "rectangle.split.2x2")
+                            }
+                            .help("選択した動画を指定数で分割して同時再生")
                         }
-                        .help("選択した動画を指定数で分割して同時再生")
+                        .appToolbarItem()
                     }
                 }
                 if !selection.isEmpty {
@@ -292,19 +319,25 @@ struct LibraryCategoryView: View {
                     // 操作先が分かりにくかったため、他画面と同じ削除ボタンをツールバーにも出す。
                     // 削除は必ず「ゴミ箱に入れる」か「完全に削除」かを確認してから実行する。
                     ToolbarItem(placement: .primaryAction) {
-                        Button(role: .destructive) { showBulkDeleteConfirmation = true } label: {
-                            Label("削除", systemImage: "trash")
+                        Group {
+                            Button(role: .destructive) { showBulkDeleteConfirmation = true } label: {
+                                Label("削除", systemImage: "trash")
+                            }
+                            .help("選択した項目をゴミ箱に入れるか完全に削除します")
                         }
-                        .help("選択した項目をゴミ箱に入れるか完全に削除します")
+                        .appToolbarItem()
                     }
                 }
             }
             if !selection.isEmpty {
                 ToolbarItem(placement: .primaryAction) {
-                    Button(action: exportSelectedItems) {
-                        Label("エクスポート", systemImage: "square.and.arrow.up")
+                    Group {
+                        Button(action: exportSelectedItems) {
+                            Label("エクスポート", systemImage: "square.and.arrow.up")
+                        }
+                        .help("選択した項目のコピーを指定フォルダへ書き出す（元ファイルが失われた場合の安全弁）")
                     }
-                    .help("選択した項目のコピーを指定フォルダへ書き出す（元ファイルが失われた場合の安全弁）")
+                    .appToolbarItem()
                 }
             }
         }

@@ -407,17 +407,23 @@ struct ContentView: View {
             }
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
-                    AppUpdateAvailabilityButton()
+                    Group {
+                        AppUpdateAvailabilityButton()
+                    }
+                    .appToolbarItem()
                 }
                 ToolbarItemGroup(placement: .navigation) {
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.2)) { isSidebarVisible.toggle() }
-                    } label: {
-                        Label("サイドバー", systemImage: "sidebar.leading")
-                    }
-                    .keyboardShortcut("s", modifiers: [.command, .control])
-                    .help(isSidebarVisible ? "サイドバーを隠す（⌃⌘S）" : "サイドバーを表示（⌃⌘S）")
+                    Group {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) { isSidebarVisible.toggle() }
+                        } label: {
+                            Label("サイドバー", systemImage: "sidebar.leading")
+                        }
+                        .keyboardShortcut("s", modifiers: [.command, .control])
+                        .help(isSidebarVisible ? "サイドバーを隠す（⌃⌘S）" : "サイドバーを表示（⌃⌘S）")
 
+                    }
+                    .appToolbarItem()
                 }
             }
         }

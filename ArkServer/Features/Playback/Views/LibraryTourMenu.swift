@@ -17,7 +17,7 @@ struct LibraryTourMenu: View {
       HStack(alignment: .center, spacing: 6) {
         Label("お楽しみ再生", systemImage: "play.rectangle.on.rectangle")
         Image(systemName: "chevron.down")
-          .font(.system(size: 9, weight: .semibold))
+          .font(.system(size: AppToolbarMetrics.chevronSize, weight: .semibold))
           .foregroundStyle(NeomorphicTheme.muted)
           .accessibilityHidden(true)
       }
