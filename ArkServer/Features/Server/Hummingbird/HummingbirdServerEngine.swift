@@ -34,6 +34,8 @@ nonisolated struct HBServerDependencies: Sendable {
     var accessLog: @Sendable (AccessLogRecord) -> Void = { _ in }
     /// `GET /healthz` の判定に使う，ライブラリの状態とディスクの空き．
     var health: @Sendable () -> HealthInputs = { .healthy }
+    /// 画面の QR から PIN を打たずに接続するための，使い捨ての合言葉（`GET /pair`）．
+    var pairing = PairingTokenStore()
 }
 
 // MARK: - ルーター
@@ -118,6 +120,23 @@ nonisolated enum HBRouterFactory {
             return HBResponses.json(
                 Data(#"{"ok":true}"#.utf8),
                 extraHeaders: [.cacheControl: "no-store", .setCookie: ServerAuthPolicy.authCookie(pin: pin)]
+            )
+        }
+
+        // --- QR から iPhone アプリを接続：使い捨ての合言葉が正しければ，PIN を返す（アプリが打ったのと同じに保存する） ---
+        // 合言葉は `X-Pair-Token` で受け取る（URL に載せない）．PIN を受け取れるのは，Mac の画面の QR を読めた端末だけ．
+        router.post("pair") { request, context in
+            let settings = dependencies.authSettings.value
+            let token = request.headers[HBHeaderName.pairToken] ?? ""
+            let paired = settings.authEnabled && !settings.pin.isEmpty && dependencies.pairing.consume(token)
+            dependencies.onAccess(HBAccessRecord(ip: context.clientIP, method: "POST", path: "/pair", authorized: paired))
+            guard paired else {
+                return HBResponses.jsonError("pair_invalid", status: .unauthorized)
+            }
+            let body = (try? JSONEncoder().encode(["pin": settings.pin])) ?? Data()
+            return HBResponses.json(
+                body,
+                extraHeaders: [.cacheControl: "no-store", .setCookie: ServerAuthPolicy.authCookie(pin: settings.pin)]
             )
         }
 

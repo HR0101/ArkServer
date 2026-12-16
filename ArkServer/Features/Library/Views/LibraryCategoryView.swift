@@ -272,6 +272,7 @@ struct LibraryCategoryView: View {
                         } label: {
                             Label("選択を再生", systemImage: "play.rectangle.on.rectangle")
                         }
+                        .toolbarButton()
                         .help("選択した動画を同時再生・差分切り替え・スライドショーなどで再生")
                     }
                 }
@@ -383,6 +384,7 @@ struct LibraryCategoryView: View {
                     .foregroundStyle(.secondary)
                 HStack(spacing: 16) {
                     Button("キャンセル") { showSplitSheet = false }
+                        .buttonStyle(AppActionButtonStyle())
                         .keyboardShortcut(.cancelAction)
                     Button("再生") {
                         showSplitSheet = false

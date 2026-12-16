@@ -45,9 +45,9 @@ struct ElasticPeekScrubOverlayView: View {
 
             HStack(spacing: 12) {
                 Button("ここへ移動 (Space)", action: onCommit)
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(AppActionButtonStyle(isPrimary: true))
                 Button("元の位置へ戻す", action: onSnapBack)
-                    .buttonStyle(.bordered)
+                    .buttonStyle(AppActionButtonStyle())
             }
             .controlSize(.small)
         }

@@ -45,11 +45,14 @@ struct SettingsSection<Content: View>: View {
 }
 
 /// 行をまとめる角丸の面。行の間に細い区切り線を入れる。
+/// `plain` にすると面を付けず，見出しの下と行の間の細い線だけで区切る（接続・ファイル・使用状況の画面）。
 struct SettingsGroup<Content: View>: View {
+  var plain = false
   @ViewBuilder var content: Content
 
   var body: some View {
-    VStack(spacing: 0) {
+    let rows = VStack(spacing: 0) {
+      if plain { Divider().overlay(NeomorphicTheme.separator) }
       Group(subviews: content) { subviews in
         ForEach(subviews.indices, id: \.self) { index in
           subviews[index]
@@ -60,9 +63,21 @@ struct SettingsGroup<Content: View>: View {
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
-    .background(GlassCardSurface())
-    .clipShape(RoundedRectangle(cornerRadius: DS.cardCornerRadius, style: .continuous))
+    if plain {
+      rows.environment(\.settingsRowInset, 2)
+    } else {
+      rows
+        .background(GlassCardSurface())
+        .clipShape(RoundedRectangle(cornerRadius: DS.cardCornerRadius, style: .continuous))
+    }
   }
+}
+
+extension EnvironmentValues {
+  /// ツールバーの中のボタンか（`.toolbarButton()` で立てる）。ピルの面を描かない。
+  @Entry var isToolbarButton = false
+  /// 行の左右の余白。面の上では 16，面を付けないときは見出しと左端をそろえる。
+  @Entry var settingsRowInset: CGFloat = 16
 }
 
 /// 1行。左に項目名と薄い説明、右に操作。
@@ -71,6 +86,7 @@ struct SettingsRow<Leading: View, Control: View>: View {
   var detail: String? = nil
   @ViewBuilder var leading: Leading
   @ViewBuilder var control: Control
+  @Environment(\.settingsRowInset) private var inset
 
   var body: some View {
     HStack(alignment: .center, spacing: 14) {
@@ -87,10 +103,12 @@ struct SettingsRow<Leading: View, Control: View>: View {
             .fixedSize(horizontal: false, vertical: true)
         }
       }
+      // 項目名と説明を1つにまとめて読み上げる。
+      .accessibilityElement(children: .combine)
       Spacer(minLength: 12)
       control
     }
-    .padding(.horizontal, 16)
+    .padding(.horizontal, inset)
     .padding(.vertical, 12)
     .frame(minHeight: 52)
   }
@@ -105,21 +123,10 @@ extension SettingsRow where Leading == EmptyView {
   }
 }
 
-/// 行の右に置く、小さな操作ボタン（「変更」のような見た目）。
+/// 行の右に置く操作ボタン（「変更」のような見た目）。形はアプリ共通のピル（通常）。
 struct QuietButtonStyle: ButtonStyle {
-  @Environment(\.isEnabled) private var isEnabled
-
   func makeBody(configuration: Configuration) -> some View {
-    configuration.label
-      .font(.appCaptionStrong)
-      .foregroundStyle(NeomorphicTheme.ink.opacity(isEnabled ? 1 : 0.4))
-      .padding(.horizontal, 11)
-      .padding(.vertical, 5)
-      .background(
-        RoundedRectangle(cornerRadius: 8, style: .continuous)
-          .fill(configuration.isPressed ? NeomorphicTheme.controlSelected : NeomorphicTheme.control)
-      )
-      .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    PillButtonBody(configuration: configuration, kind: .normal)
   }
 }
 
@@ -189,11 +196,12 @@ struct AppChoiceMenu<Content: View, Label: View>: View {
       }
     } else {
       Button { isPresented.toggle() } label: {
-        HStack(spacing: 8) {
+        HStack(alignment: .center, spacing: 6) {
           label
           Image(systemName: "chevron.down")
-            .font(.system(size: 8, weight: .medium))
+            .font(.system(size: 9, weight: .semibold))
             .foregroundStyle(NeomorphicTheme.muted)
+            .accessibilityHidden(true)
         }
       }
       .buttonStyle(.quiet)
@@ -655,30 +663,92 @@ extension AppNumberStepper where Label == Text {
 /// パネル以外の決定・キャンセル操作も，同じ面と輪郭で統一する。
 struct AppActionButtonStyle: ButtonStyle {
   var isPrimary = false
+
+  func makeBody(configuration: Configuration) -> some View {
+    PillButtonBody(configuration: configuration, kind: isPrimary ? .primary : .normal)
+  }
+}
+
+// MARK: - ボタンの形（アプリ共通）
+//
+// ボタンはすべて，角が完全に丸い横長の形（ピル）にそろえる。枠線は付けない。種類は 3 つだけ。
+//
+//   ( 開始 )      主役：白い塗り・黒い文字（明るい画面では黒い塗り・白い文字）
+//   ( 作り直す )  通常：薄い灰色の面
+//   ( 削除 )      削除：薄い赤の面・赤い文字（role: .destructive）
+//
+// 高さ 32pt・文字 13pt の太字。中は文字だけにそろえる（Label のアイコンは出さない）。
+// ポインタを載せると面が一段明るくなり，押すと少し縮む。
+
+/// ボタンの種類。
+enum PillButtonKind {
+  case primary
+  case normal
+}
+
+/// ピル形のボタンの見た目。各 ButtonStyle から使う（ホバーの状態を持つので View にしてある）。
+struct PillButtonBody: View {
+  let configuration: ButtonStyleConfiguration
+  let kind: PillButtonKind
   @Environment(\.isEnabled) private var isEnabled
   @State private var isHovering = false
 
-  func makeBody(configuration: Configuration) -> some View {
-    let isDestructive = configuration.role == .destructive
-    let foreground: Color = isPrimary
-      ? (isDestructive ? .white : NeomorphicTheme.canvas)
-      : (isDestructive ? .red : NeomorphicTheme.ink)
-    let background: Color = isPrimary
-      ? (isDestructive ? .red : NeomorphicTheme.ink)
-      : (isHovering ? NeomorphicTheme.controlSelected : NeomorphicTheme.control)
-    return configuration.label
-      .font(.appCaptionStrong)
+  static let height: CGFloat = 32
+
+  private var isDestructive: Bool { configuration.role == .destructive }
+
+  private var foreground: Color {
+    switch (kind, isDestructive) {
+    case (.primary, false): return NeomorphicTheme.canvas
+    case (.primary, true): return .white
+    case (.normal, false): return NeomorphicTheme.ink
+    case (.normal, true): return .red
+    }
+  }
+
+  private var background: Color {
+    switch (kind, isDestructive) {
+    case (.primary, false): return NeomorphicTheme.ink.opacity(isHovering ? 0.86 : 1)
+    case (.primary, true): return Color.red.opacity(isHovering ? 0.86 : 1)
+    case (.normal, false): return isHovering ? NeomorphicTheme.controlSelected : NeomorphicTheme.control
+    case (.normal, true): return Color.red.opacity(isHovering ? 0.24 : 0.15)
+    }
+  }
+
+  @Environment(\.isToolbarButton) private var isToolbarButton
+
+  var body: some View {
+    if isToolbarButton {
+      // ツールバーでは macOS が項目ごとにガラスの丸い面を付けるので，こちらでは面を描かない。
+      // 二重の面になって高さが合わず，文字や ⌄ が隣の項目とずれるのを防ぐ。
+      configuration.label
+        .labelStyle(.titleOnly)
+        .font(.system(size: 13, weight: .medium))
+        .lineLimit(1)
+        .foregroundStyle(NeomorphicTheme.ink)
+        .padding(.horizontal, 4)
+        .contentShape(Rectangle())
+        .opacity(isEnabled ? (configuration.isPressed ? 0.6 : 1) : 0.4)
+    } else {
+      pill
+    }
+  }
+
+  private var pill: some View {
+    configuration.label
+      .labelStyle(.titleOnly)
+      .font(.system(size: 13, weight: .semibold))
+      .lineLimit(1)
       .foregroundStyle(foreground)
-      .padding(.horizontal, 12)
-      .padding(.vertical, 8)
-      .background(background, in: RoundedRectangle(cornerRadius: 8))
-      .overlay {
-        RoundedRectangle(cornerRadius: 8)
-          .strokeBorder(NeomorphicTheme.cardBorder, lineWidth: 1)
-      }
-      .contentShape(RoundedRectangle(cornerRadius: 8))
-      .opacity(isEnabled ? (configuration.isPressed ? 0.75 : 1) : 0.4)
-      .onHover { isHovering = $0 }
+      .padding(.horizontal, 16)
+      .frame(minHeight: Self.height)
+      .background(Capsule(style: .continuous).fill(background))
+      .contentShape(Capsule(style: .continuous))
+      .scaleEffect(configuration.isPressed ? 0.97 : 1)
+      .opacity(isEnabled ? 1 : 0.4)
+      .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+      .animation(.easeOut(duration: 0.15), value: isHovering)
+      .onHover { isHovering = $0 && isEnabled }
   }
 }
 
@@ -735,42 +805,79 @@ struct AppToggleStyle: ToggleStyle {
 
   func makeBody(configuration: Configuration) -> some View {
     Button { configuration.isOn.toggle() } label: {
-      HStack(spacing: 8) {
-        if isCheckbox { indicator(configuration.isOn) }
-        configuration.label
-        if !isCheckbox {
-          Spacer(minLength: 8)
-          indicator(configuration.isOn)
-        }
-      }
-      .font(.appBody)
-      .foregroundStyle(NeomorphicTheme.ink)
-      .contentShape(Rectangle())
+      configuration.label
     }
-    .buttonStyle(.plain)
+    .buttonStyle(AppToggleButtonStyle(isOn: configuration.isOn, isCheckbox: isCheckbox))
+    // ボタンではなく，オン・オフを切り替える項目として読み上げる。
+    .accessibilityAddTraits(.isToggle)
     .accessibilityValue(configuration.isOn ? "オン" : "オフ")
   }
+}
 
-  private func indicator(_ isOn: Bool) -> some View {
-    ZStack(alignment: isCheckbox ? .center : (isOn ? .trailing : .leading)) {
-      RoundedRectangle(cornerRadius: isCheckbox ? 4 : 6)
-        .fill(isOn ? NeomorphicTheme.ink : NeomorphicTheme.control)
-      RoundedRectangle(cornerRadius: isCheckbox ? 4 : 6)
-        .strokeBorder(NeomorphicTheme.cardBorder, lineWidth: 1)
-      if isCheckbox {
-        if isOn {
-          Image(systemName: "checkmark")
-            .font(.system(size: 10, weight: .semibold))
-            .foregroundStyle(NeomorphicTheme.canvas)
-        }
-      } else {
-        RoundedRectangle(cornerRadius: 3)
-          .fill(isOn ? NeomorphicTheme.canvas : NeomorphicTheme.muted)
-          .frame(width: 14, height: 14)
-          .padding(3)
+/// 押している間を知るためのボタンの型（スイッチのつまみを押した間だけ伸ばす）。
+private struct AppToggleButtonStyle: ButtonStyle {
+  let isOn: Bool
+  let isCheckbox: Bool
+
+  func makeBody(configuration: Configuration) -> some View {
+    HStack(spacing: 8) {
+      if isCheckbox { CheckboxIndicator(isOn: isOn) }
+      configuration.label
+      if !isCheckbox {
+        Spacer(minLength: 8)
+        SwitchIndicator(isOn: isOn, isPressed: configuration.isPressed)
       }
     }
-    .frame(width: isCheckbox ? 20 : 36, height: 20)
+    .font(.appBody)
+    .foregroundStyle(NeomorphicTheme.ink)
+    .contentShape(Rectangle())
+  }
+}
+
+/// スイッチ。ボタンと同じく丸い形にそろえ，飾りは付けない。
+/// オフは灰色の溝に灰色のつまみ，オンは白い溝に暗いつまみ（明るい画面では色が逆になる）。
+private struct SwitchIndicator: View {
+  let isOn: Bool
+  let isPressed: Bool
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.isEnabled) private var isEnabled
+
+  private static let width: CGFloat = 38
+  private static let height: CGFloat = 22
+  private static let knob: CGFloat = 16
+
+  var body: some View {
+    ZStack(alignment: isOn ? .trailing : .leading) {
+      Capsule(style: .continuous)
+        .fill(isOn ? NeomorphicTheme.ink : NeomorphicTheme.control)
+      Circle()
+        .fill(isOn ? NeomorphicTheme.canvas : NeomorphicTheme.muted)
+        .frame(width: Self.knob, height: Self.knob)
+        .padding(3)
+    }
+    .frame(width: Self.width, height: Self.height)
+    .opacity(isEnabled ? (isPressed ? 0.8 : 1) : 0.4)
+    .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: isOn)
+    .accessibilityHidden(true)
+  }
+}
+
+private struct CheckboxIndicator: View {
+  let isOn: Bool
+
+  var body: some View {
+    ZStack {
+      RoundedRectangle(cornerRadius: 4)
+        .fill(isOn ? NeomorphicTheme.ink : NeomorphicTheme.control)
+      RoundedRectangle(cornerRadius: 4)
+        .strokeBorder(NeomorphicTheme.cardBorder, lineWidth: 1)
+      if isOn {
+        Image(systemName: "checkmark")
+          .font(.system(size: 10, weight: .semibold))
+          .foregroundStyle(NeomorphicTheme.canvas)
+      }
+    }
+    .frame(width: 20, height: 20)
     .accessibilityHidden(true)
   }
 }
@@ -788,5 +895,12 @@ private struct AppChoiceFocusBridge: NSViewRepresentable {
         window?.selectNextKeyView(nil)
       }
     }
+  }
+}
+
+extension View {
+  /// ツールバーに置くボタン・メニュー。macOS のガラスの面に任せ，ピルの面を重ねない。
+  func toolbarButton() -> some View {
+    environment(\.isToolbarButton, true)
   }
 }

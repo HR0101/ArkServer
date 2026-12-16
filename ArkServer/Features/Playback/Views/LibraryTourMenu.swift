@@ -14,13 +14,16 @@ struct LibraryTourMenu: View {
 
   var body: some View {
     Button { isPanelPresented.toggle() } label: {
-      HStack(spacing: 8) {
+      HStack(alignment: .center, spacing: 6) {
         Label("お楽しみ再生", systemImage: "play.rectangle.on.rectangle")
         Image(systemName: "chevron.down")
-          .font(.system(size: 8, weight: .medium))
+          .font(.system(size: 9, weight: .semibold))
+          .foregroundStyle(NeomorphicTheme.muted)
+          .accessibilityHidden(true)
       }
     }
     .buttonStyle(.quiet)
+    .toolbarButton()
     .accessibilityIdentifier("library.tour.open")
     .help("チャンネル・気分ミックス・時間指定・ストック・プレビュー巡回・シーン再生")
     .disabled(videos.isEmpty)

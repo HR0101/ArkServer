@@ -166,9 +166,8 @@ struct SceneExtractionView: View {
         } label: {
           Label("候補を解析", systemImage: "waveform.path.ecg")
         }
-        // この画面の主役の操作なので、ここだけ青の塗りにする。
+        // この画面の主役の操作なので、ここだけ主役のピル（塗り）にする。
         .buttonStyle(AppActionButtonStyle(isPrimary: true))
-        .tint(NeomorphicTheme.accent)
         .disabled(viewModel.videoDocument == nil || viewModel.isLoadingVideo)
       }
 

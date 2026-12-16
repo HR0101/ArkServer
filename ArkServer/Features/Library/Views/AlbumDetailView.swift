@@ -294,6 +294,7 @@ struct AlbumDetailView: View {
                     } label: {
                         Label("整理", systemImage: "wand.and.stars")
                     }
+                    .toolbarButton()
                     .help("重複チェック・似ているもの・差分動画など，アルバムを整理する機能")
                 }
             }
@@ -310,6 +311,7 @@ struct AlbumDetailView: View {
                     } label: {
                         Label("ランダム同時再生", systemImage: "square.grid.2x2")
                     }
+                    .toolbarButton()
                     .help("このアルバムの動画から，選んだ本数だけ無作為に選んで同時再生します")
                 }
             }
@@ -373,6 +375,7 @@ struct AlbumDetailView: View {
                         } label: {
                             Label("選択を再生", systemImage: "play.rectangle.on.rectangle")
                         }
+                        .toolbarButton()
                         .help("選択した動画を同時再生・差分切り替え・スライドショーなどで再生")
                     }
                 }
@@ -490,6 +493,7 @@ struct AlbumDetailView: View {
                     .foregroundStyle(.secondary)
                 HStack(spacing: 16) {
                     Button("キャンセル") { showSplitSheet = false }
+                        .buttonStyle(AppActionButtonStyle())
                         .keyboardShortcut(.cancelAction)
                     Button("再生") {
                         showSplitSheet = false

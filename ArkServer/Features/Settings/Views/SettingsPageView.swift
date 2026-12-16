@@ -79,10 +79,9 @@ struct SettingsPageView: View {
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 76)
                 .multilineTextAlignment(.center)
-              Button {
+              // ボタンは文字だけのピルにそろえる（ホームの「ポートと自動停止」と同じ「戻す」）。
+              Button("戻す") {
                 webServerManager.targetPort = 8080
-              } label: {
-                Image(systemName: "arrow.counterclockwise")
               }
               .buttonStyle(.quiet)
               .help("既定(8080)に戻す")
@@ -126,10 +125,8 @@ struct SettingsPageView: View {
                 Text(webServerManager.authPIN)
                   .font(.system(.body, design: .monospaced).weight(.semibold))
                   .textSelection(.enabled)
-                Button {
+                Button("作り直す") {
                   webServerManager.regeneratePIN()
-                } label: {
-                  Image(systemName: "arrow.triangle.2.circlepath")
                 }
                 .buttonStyle(.quiet)
                 .help("PINを再生成する")

@@ -14,6 +14,8 @@ nonisolated struct HBAccessRecord: Sendable {
 
 nonisolated enum HBHeaderName {
     static let authPIN = HTTPField.Name("X-Auth-PIN")!
+    /// QR の使い捨ての合言葉（`POST /pair`）．
+    static let pairToken = HTTPField.Name("X-Pair-Token")!
     static let origin = HTTPField.Name("Origin")!
     static let wwwAuthenticate = HTTPField.Name("WWW-Authenticate")!
 }

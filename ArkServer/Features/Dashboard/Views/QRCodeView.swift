@@ -55,6 +55,9 @@ struct QRCodeView: View {
         // QR コードの規格が求める「周囲の余白（クワイエットゾーン）」を白で確保する。
         .padding(8)
         .background(Color.white, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        // 画像1つとして読み上げる（中の記号名は読ませない）。
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isImage)
         .accessibilityLabel("接続先のQRコード")
     }
 }
