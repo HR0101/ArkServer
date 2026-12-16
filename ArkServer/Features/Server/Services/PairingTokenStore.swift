@@ -12,6 +12,8 @@ import Security
 ///   前の合言葉も 5 分までは使える．
 /// - PIN を替えたとき・認証を切り替えたとき・サーバーを止めたときは，すべて無効にする．
 /// - HTTP のスレッドと画面の両方から触るので，ロックで守る．
+/// - QR で端末をつなぐ仕組みはこれ 1 つにまとめた（#125 で作り，どこにもつながっていなかった
+///   `DeviceSessionManager` は消した．端末ごとのセッションや閲覧専用の PIN は，必要になったら認証ごと作り直す）．
 nonisolated final class PairingTokenStore: @unchecked Sendable {
     /// 合言葉が使える長さ．
     static let lifetime: TimeInterval = 5 * 60
