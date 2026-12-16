@@ -177,6 +177,7 @@ struct BackupRestoreWizardView: View {
                     .foregroundStyle(candidate.status.isRestorable ? (isSelected ? Color.accentColor : Color.secondary) : Color.secondary.opacity(0.4))
                     .font(.system(size: 16))
                     .padding(.top, 2)
+                    .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
@@ -224,6 +225,7 @@ struct BackupRestoreWizardView: View {
         }
         .buttonStyle(.plain)
         .disabled(!candidate.status.isRestorable)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     @ViewBuilder

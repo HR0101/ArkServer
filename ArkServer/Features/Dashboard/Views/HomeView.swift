@@ -161,6 +161,7 @@ struct HomeView: View {
             if let problem = serverProblem {
                 SettingsRow(title: "問題があります", detail: problem) {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        .accessibilityHidden(true)
                 }
             }
             if let url = webServerManager.serverURL {
@@ -171,6 +172,7 @@ struct HomeView: View {
                             if let target = URL(string: url) { NSWorkspace.shared.open(target) }
                         }
                         .buttonStyle(.quiet)
+                        .accessibilityLabel("ブラウザの接続先を開く")
                     }
                 }
                 pairingRow
@@ -193,6 +195,7 @@ struct HomeView: View {
                         )
                         Button("作り直す") { webServerManager.regeneratePIN() }
                             .buttonStyle(.quiet)
+                            .accessibilityLabel("PINを作り直す")
                     }
                 }
             }
@@ -210,9 +213,11 @@ struct HomeView: View {
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 70)
                         .multilineTextAlignment(.center)
+                        .accessibilityLabel("ポート番号")
                     Button("戻す") { webServerManager.targetPort = 8080 }
                         .buttonStyle(.quiet)
                         .help("既定(8080)に戻す")
+                        .accessibilityLabel("ポート番号を既定(8080)に戻す")
                 }
                 .disabled(webServerManager.isRunning)
             }
@@ -227,7 +232,9 @@ struct HomeView: View {
                             .textFieldStyle(.roundedBorder)
                             .frame(width: 54)
                             .multilineTextAlignment(.trailing)
+                            .accessibilityLabel("終了までの時間（分）")
                         Text("分").font(.appCaption).foregroundStyle(NeomorphicTheme.muted)
+                            .accessibilityHidden(true)
                     }
                     .disabled(webServerManager.isRunning)
                 }
@@ -257,6 +264,7 @@ struct HomeView: View {
                 ) {
                     Button("適用") { webServerManager.applySchedule() }
                         .buttonStyle(.quiet)
+                        .accessibilityLabel("スケジュールを適用")
                 }
             }
         }
@@ -324,6 +332,7 @@ struct HomeView: View {
             SettingsRow(title: "ストレージ管理", detail: "保存先と，ファイルの整理") {
                 Button("開く") { isShowingStorageManager = true }
                     .buttonStyle(.quiet)
+                    .accessibilityLabel("ストレージ管理を開く")
             }
         }
     }
@@ -345,10 +354,12 @@ struct HomeView: View {
                     ProgressView(value: duplicateCheckStatus.progress, total: 1.0)
                         .progressViewStyle(.linear)
                         .frame(width: 120)
+                        .accessibilityLabel("重複チェックの進み具合")
                 } else {
                     Button("チェック") { Task { await dataManager.checkAllAlbumsForDuplicatesNow() } }
                         .buttonStyle(.quiet)
                         .disabled(dataManager.isDuplicateCheckRunning || checked + unchecked == 0)
+                        .accessibilityLabel("すべてのアルバムの重複をチェック")
                 }
             }
         }
@@ -371,10 +382,12 @@ struct HomeView: View {
                     ProgressView(value: Double(scan.processedCount), total: Double(max(scan.totalCount, 1)))
                         .progressViewStyle(.linear)
                         .frame(width: 120)
+                        .accessibilityLabel("リンクフォルダの更新の進み具合")
                 } else {
                     Button("更新") { Task { await dataManager.rescanAllLinkedFolders() } }
                         .buttonStyle(.quiet)
                         .disabled(folderCount == 0)
+                        .accessibilityLabel("リンクフォルダを更新")
                 }
             }
         }
@@ -387,6 +400,7 @@ struct HomeView: View {
                     SettingsRow(title: candidate.folderPath, detail: "\(conflict.albumName) · \(candidate.matchCount)件一致") {
                         Button("選択") { dataManager.confirmLinkedFolderCandidate(candidate) }
                             .buttonStyle(.quiet)
+                            .accessibilityLabel("\(conflict.albumName)にこのフォルダを紐づける")
                     }
                     .help(candidate.folderPath)
                 }
@@ -426,6 +440,7 @@ struct HomeView: View {
                     selection: $logFilter,
                     width: 280
                 )
+                .accessibilityLabel("アクセスの絞り込み")
             }
             if logs.isEmpty {
                 SettingsRow(title: "まだアクセスがありません") { EmptyView() }
@@ -445,6 +460,7 @@ struct HomeView: View {
             SettingsRow(title: "すべてのアクセス") {
                 Button("見る") { isShowingAccessLog = true }
                     .buttonStyle(.quiet)
+                    .accessibilityLabel("すべてのアクセスを見る")
             }
         }
     }
