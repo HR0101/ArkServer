@@ -1068,6 +1068,7 @@ struct MainSidebarView: View {
                     newAlbumName = ""
                     newAlbumType = .video
                 }
+                .buttonStyle(AppActionButtonStyle())
                 .keyboardShortcut(.cancelAction)
 
                 Spacer()

@@ -154,12 +154,12 @@ struct AppUpdateView: View {
                     title: "アップデートを完了できませんでした",
                     detail: message
                 ) {
-                    HStack(spacing: 8) {
+                    actionRow {
                         Button("リリースページを開く") { updater.openReleases() }
                             .buttonStyle(AppActionButtonStyle())
                         Button("再確認") { updater.check(manual: true) }
                             .buttonStyle(AppActionButtonStyle())
-                        Spacer()
+                    } trailing: {
                         if let release = updater.availableRelease, release.downloadURL != nil {
                             Button("DMGのみ保存") { updater.download(release) }
                                 .buttonStyle(AppActionButtonStyle())
@@ -291,15 +291,13 @@ struct AppUpdateView: View {
         .clipShape(RoundedRectangle(cornerRadius: DS.cardCornerRadius, style: .continuous))
 
         // 下部アクションバー
-        HStack(spacing: 8) {
+        actionRow {
             Button("後で") { updater.remindLater() }
                 .buttonStyle(AppActionButtonStyle())
                 .keyboardShortcut(.cancelAction)
             Button("このバージョンをスキップ") { updater.skip(release) }
                 .buttonStyle(AppActionButtonStyle())
-
-            Spacer(minLength: 12)
-
+        } trailing: {
             if release.downloadURL != nil {
                 Button("DMGのみ保存") { updater.download(release) }
                     .buttonStyle(AppActionButtonStyle())
@@ -319,6 +317,30 @@ struct AppUpdateView: View {
                 Button("リリースページを開く") { updater.openReleases() }
                     .buttonStyle(UpdateAccentButtonStyle())
                     .keyboardShortcut(.defaultAction)
+            }
+        }
+    }
+
+    /// 左右に分けたボタンの帯。ピルは 1 行で，入りきらないと文字が途切れるので，
+    /// 窓が狭くて 1 段に収まらないときは，左の組と右の組を 2 段に分ける。
+    private func actionRow<Leading: View, Trailing: View>(
+        @ViewBuilder leading: () -> Leading,
+        @ViewBuilder trailing: () -> Trailing
+    ) -> some View {
+        let leading = leading()
+        let trailing = trailing()
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                leading
+                Spacer(minLength: 12)
+                trailing
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) { leading }
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    trailing
+                }
             }
         }
     }
@@ -502,10 +524,12 @@ struct UpdateSettingsSection: View {
                                 updater.showWindow()
                                 updater.install(release)
                             }
-                            .tint(NeomorphicTheme.accent)
+                            .buttonStyle(UpdateAccentButtonStyle())
                             .accessibilityIdentifier("settingsInstallUpdateButton")
                         }
+                        // ツールバー用のボタンなので，行の中では通常のピルにそろえる。
                         AppUpdateAvailabilityButton()
+                            .buttonStyle(.quiet)
                         Button(updater.isBusy ? "状況を表示" : "今すぐ確認") {
                             updater.check(manual: true)
                         }

@@ -82,10 +82,12 @@ struct PlaybackTourView: View {
             .disabled(model.isFinished)
           Text("残り\(Int(ceil(model.sessionRemaining)))秒").monospacedDigit()
           Spacer()
-          Button(model.isMuted ? "消音を解除" : "消音", systemImage: model.isMuted ? "speaker.slash" : "speaker.wave.2") {
+          // ピルは Label を文字だけにするので，音量スライダーの隣のこれはアイコンだけのラベルにする。
+          Button {
             model.isMuted.toggle()
+          } label: {
+            Image(systemName: model.isMuted ? "speaker.slash" : "speaker.wave.2")
           }
-          .labelStyle(.iconOnly)
           .accessibilityLabel(model.isMuted ? "消音を解除" : "消音")
           Slider(value: Bindable(model).volume, in: 0...1)
             .frame(width: 90)

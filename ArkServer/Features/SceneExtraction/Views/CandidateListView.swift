@@ -221,11 +221,12 @@ struct CandidateListView: View {
           .opacity(0.85)
       }
       .frame(minWidth: 86)
-      .padding(.vertical, 5)
+      // ピルは tint を見ないので，判定の色は文字に直接付ける。
+      // 2 行あるので上下の余白は足さない（足すとピルの高さ 32pt を超えて縦長の丸になる）。
+      .foregroundStyle(labelColor(label))
     }
     // 塗りつぶさず、色は文字と薄い面だけにする（3色の塗りが並ぶと、判定ボタンが画面で一番目立ってしまう）。
     .buttonStyle(AppActionButtonStyle())
-    .tint(labelColor(label))
   }
 
   private func rowLabelButton(

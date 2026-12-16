@@ -287,6 +287,8 @@ struct MusicVideoSourcePickerView: View {
             let isSelected = viewModel.selectedAlbumIDs.contains(id)
             Button(isSelected ? "アルバムの選択を外す" : "このアルバムごと選ぶ") { toggleAlbum(id) }
               .buttonStyle(.quiet)
+              // ピルは 1 行なので，狭いときは左の見出しのほうを省略させる。
+              .fixedSize()
           }
           AppChoiceMenu {
             Button("表示中の動画をすべて選ぶ") { viewModel.selectedVideoIDs.formUnion(videos.map(\.id)) }
@@ -461,6 +463,7 @@ struct MusicVideoSourcePickerView: View {
       }
       Spacer()
       Button("すべて解除") { viewModel.clearSourceSelection() }
+        .buttonStyle(AppActionButtonStyle())
         .disabled(viewModel.selectedAlbumIDs.isEmpty && viewModel.selectedVideoIDs.isEmpty && !viewModel.includeFavorites)
       Button("完了", action: close)
         .buttonStyle(AppActionButtonStyle(isPrimary: true))

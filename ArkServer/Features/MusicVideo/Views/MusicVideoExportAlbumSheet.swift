@@ -174,6 +174,7 @@ struct MusicVideoExportAlbumSheet: View {
         .truncationMode(.middle)
         .frame(maxWidth: .infinity, alignment: .leading)
       Button("キャンセル") { dismiss() }
+        .buttonStyle(AppActionButtonStyle())
         .keyboardShortcut(.cancelAction)
         .accessibilityIdentifier("musicvideo.exportAlbum.cancel")
       Button("書き出して追加") { confirm() }

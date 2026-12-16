@@ -46,7 +46,10 @@ struct SlideshowPlayerView: View {
                     Image(systemName: "xmark.octagon.fill").font(.appLargeTitle).foregroundStyle(.red)
                     Text(message).foregroundStyle(.white).padding()
                     Button("閉じる") { coordinator.close() }
+                        .buttonStyle(AppActionButtonStyle())
                 }
+                // 地はいつも黒なので，明るい外観のときもピルを黒基調の色で描く（黒地に黒いピルにしない）。
+                .environment(\.colorScheme, .dark)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -82,12 +85,15 @@ struct SlideshowPlayerView: View {
             HStack(spacing: 12) {
                 Button("キャンセル") { coordinator.close() }
                     .keyboardShortcut(.cancelAction)
+                    .buttonStyle(AppActionButtonStyle())
                 Button("開始") { startGeneration() }
                     .keyboardShortcut(.defaultAction)
                     .buttonStyle(AppActionButtonStyle(isPrimary: true))
             }
         }
         .padding(40)
+        // 地はいつも黒なので，明るい外観のときもピルを黒基調の色で描く（黒地に黒いピルにしない）。
+        .environment(\.colorScheme, .dark)
     }
 
     private func startGeneration() {
