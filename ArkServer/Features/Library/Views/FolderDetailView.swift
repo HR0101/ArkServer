@@ -93,12 +93,15 @@ struct FolderDetailView: View {
                let video = context.directMedia.first(where: { mediaSelection.contains($0.id) }),
                video.mediaType == .video {
                 ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        onAnalyzeScenes(video)
-                    } label: {
-                        Label("シーン抽出", systemImage: "waveform.path.ecg")
+                    Group {
+                        Button {
+                            onAnalyzeScenes(video)
+                        } label: {
+                            Label("シーン抽出", systemImage: "waveform.path.ecg")
+                        }
+                        .help("選択した動画から候補シーンを抽出します")
                     }
-                    .help("選択した動画から候補シーンを抽出します")
+                    .appToolbarItem()
                 }
             }
         }

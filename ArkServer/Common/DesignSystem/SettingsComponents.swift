@@ -174,6 +174,7 @@ struct AppChoiceMenu<Content: View, Label: View>: View {
   @ViewBuilder var content: Content
   @ViewBuilder var label: Label
   @Environment(\.appChoiceIsNested) private var isNested
+  @Environment(\.isToolbarButton) private var isToolbarButton
   @State private var isPresented = false
   @State private var isExpanded = false
 
@@ -199,7 +200,7 @@ struct AppChoiceMenu<Content: View, Label: View>: View {
         HStack(alignment: .center, spacing: 6) {
           label
           Image(systemName: "chevron.down")
-            .font(.system(size: 9, weight: .semibold))
+            .font(.system(size: isToolbarButton ? AppToolbarMetrics.chevronSize : 9, weight: .semibold))
             .foregroundStyle(NeomorphicTheme.muted)
             .accessibilityHidden(true)
         }
@@ -723,10 +724,10 @@ struct PillButtonBody: View {
       // 二重の面になって高さが合わず，文字や ⌄ が隣の項目とずれるのを防ぐ。
       configuration.label
         .labelStyle(.titleOnly)
-        .font(.system(size: 13, weight: .medium))
+        .font(.system(size: AppToolbarMetrics.fontSize, weight: .medium))
         .lineLimit(1)
         .foregroundStyle(NeomorphicTheme.ink)
-        .padding(.horizontal, 4)
+        .padding(.horizontal, 6)
         .contentShape(Rectangle())
         .opacity(isEnabled ? (configuration.isPressed ? 0.6 : 1) : 0.4)
     } else {
@@ -903,4 +904,21 @@ extension View {
   func toolbarButton() -> some View {
     environment(\.isToolbarButton, true)
   }
+
+  /// ツールバーの項目の大きさ。文字（15pt）・⌄・アイコンをそろって大きめにする（小さくて押しにくかったため）。
+  /// ツールバーの項目は，すべてこれを通す（大きさを 1 か所で決める）。
+  func appToolbarItem() -> some View {
+    self
+      .font(.system(size: AppToolbarMetrics.fontSize, weight: .medium))
+      .imageScale(.large)
+      .controlSize(.large)
+      .environment(\.isToolbarButton, true)
+  }
+}
+
+/// ツールバーの項目の大きさ。
+enum AppToolbarMetrics {
+  static let fontSize: CGFloat = 15
+  /// メニューを開く印（⌄）の大きさ。
+  static let chevronSize: CGFloat = 12
 }
