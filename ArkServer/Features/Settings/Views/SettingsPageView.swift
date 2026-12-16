@@ -239,7 +239,7 @@ struct SettingsPageView: View {
         SettingsGroup {
           SettingsRow(
             title: "バックアップからライブラリを復元",
-            detail: "動画数・アルバム数の差分を確認してから復元します．実行前に現在の library.json は自動退避されます．"
+            detail: "動画数・アルバム数の差分を確認してから復元します．実行前に今のライブラリは自動退避されます．"
           ) {
             Button("復元ウィザードを開く…") {
               showBackupRestoreWizard = true

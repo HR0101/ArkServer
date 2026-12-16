@@ -2,9 +2,9 @@ import Foundation
 import GRDB
 import OSLog
 
-/// ライブラリを SQLite（GRDB，WAL モード）に保存する窓口（#120 の段階 2）．
+/// ライブラリを SQLite（GRDB，WAL モード）に保存する窓口（#120）．
 ///
-/// **まだ既定ではありません．** 既定は `JSONLibraryStore`（`library.json`）のままで，設定 `libraryStore=sqlite` のときだけ使います．
+/// **既定の保存方式です．** 設定 `libraryStore=json` のときだけ，従来の `JSONLibraryStore`（`library.json`）を使います．
 ///
 /// 初めて使うとき（`library.sqlite` が無く `library.json` がある）は，`library.json` を読んで SQLite へ**複製**します（段階 3）:
 /// 一時ファイルに書き，件数・ID・並びが元と一致することを確かめてから，本来の名前に変える．一致しなければ，一時ファイルを捨てて失敗にする．
@@ -106,6 +106,21 @@ nonisolated final class SQLiteLibraryStore: LibraryStore, @unchecked Sendable {
     }
   }
 
+  // MARK: - バックアップから戻す前の退避
+
+  /// 今の `library.sqlite` を，WAL の内容も含めた 1 ファイルとして `library.pre-restore-<stamp>.sqlite` に残す．
+  func preserveBeforeRestore(stamp: String) throws -> URL? {
+    guard FileManager.default.fileExists(atPath: databaseURL.path) else { return nil }
+    let url = databaseURL.deletingLastPathComponent()
+      .appendingPathComponent("\(LibraryBackupRestoreService.preRestorePrefix)\(stamp).sqlite")
+    Self.removeDatabaseFiles(at: url)
+    let queue = try openQueue()
+    try queue.writeWithoutTransaction { db in
+      try db.execute(sql: "VACUUM INTO ?", arguments: [url.path])
+    }
+    return url
+  }
+
   // MARK: - library.json からの移行
 
   /// `library.json` を読み，SQLite へ複製する．成功したら，複製した内容をそのまま読み込み結果にする．
@@ -119,12 +134,9 @@ nonisolated final class SQLiteLibraryStore: LibraryStore, @unchecked Sendable {
     case .failed:
       // 読めない・壊れている library.json は，空の SQLite に置き換えない．理由はそのまま画面に出す．
       return legacyResult
-    case .loadedReadOnly(_, let schemaVersion):
-      return .failed(LibraryLoadFailure(
-        kind: .newerSchemaUnreadable,
-        filePath: legacyJSONURL.path,
-        reason: "library.json は，このアプリより新しい形式（v\(schemaVersion)）です．SQLite へは移行しません．"
-      ))
+    case .loadedReadOnly:
+      // このアプリより新しい形式の library.json は，移さずに読み取り専用で開く（書き戻さない）．
+      return legacyResult
     case .loaded(let container), .recovered(let container):
       source = container
     }
@@ -237,7 +249,8 @@ nonisolated final class SQLiteLibraryStore: LibraryStore, @unchecked Sendable {
   }
 
   /// バックアップを読み取り専用で開き，中身を読む．読めなければ nil．
-  private static func readBackup(at url: URL) -> DataContainer? {
+  /// バックアップから戻す画面も，`.sqlite` の候補をこれで読む．
+  static func readBackup(at url: URL) -> DataContainer? {
     var configuration = Configuration()
     configuration.readonly = true
     do {

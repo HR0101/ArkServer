@@ -288,7 +288,7 @@ struct BackupRestoreWizardView: View {
                     Image(systemName: "lock.shield")
                         .foregroundStyle(.blue)
                         .padding(.top, 2)
-                    Text("復元を実行すると、現在の `library.json` は自動的に `library.pre-restore-*.json` として退避されます。実メディアファイル（Videos フォルダ等）自体は削除されません。")
+                    Text("復元を実行すると、今のライブラリは自動的に `library.pre-restore-*` として退避されます。実メディアファイル（Videos フォルダ等）自体は削除されません。")
                         .font(.appCaption)
                         .foregroundStyle(.secondary)
                 }

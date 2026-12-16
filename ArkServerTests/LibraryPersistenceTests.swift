@@ -48,7 +48,12 @@ struct LibraryPersistenceTests {
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
       }
     )
-    return LibraryViewModel(storageEnvironment: environment)
+    // このテストは library.json の安全策を確かめるので，JSON 版を使う（既定の SQLite 版は SQLiteLibraryStoreTests で確かめる）。
+    let root = appRoot(parent)
+    return LibraryViewModel(
+      storageEnvironment: environment,
+      libraryStore: JSONLibraryStore(dataFileURL: libraryURL(root), appRootURL: root)
+    )
   }
 
   private func appRoot(_ parent: URL) -> URL {
@@ -348,7 +353,7 @@ struct LibraryPersistenceTests {
     for step in 1...50 {
       _ = store.merge(incoming: incoming("a", t: Double(step), at: Double(step)))
     }
-    #expect(!contents(root).contains("websync.json"), "デバウンス中は，更新のたびには書かない")
+    #expect(!contents(root).contains { $0.hasPrefix("websync") }, "デバウンス中は，更新のたびには書かない")
 
     store.flushPendingSave()
     #expect(WebSyncStore(rootURL: root).snapshot().progress["a"]?.t == 50, "最後の内容が 1 回で書かれる")
@@ -366,7 +371,7 @@ struct LibraryPersistenceTests {
   @Test func syncStoreDoesNotCopyTheBackupOnEveryWrite() throws {
     let root = try makeDirectory()
     defer { try? FileManager.default.removeItem(at: root) }
-    let store = WebSyncStore(rootURL: root, saveDelay: 0, backupInterval: 600)
+    let store = WebSyncStore(rootURL: root, saveDelay: 0, backupInterval: 600, storageKind: .json)
     let backupURL = root.appendingPathComponent("websync.backup.json")
 
     _ = store.merge(incoming: incoming("a", t: 1, at: 1))
@@ -383,7 +388,7 @@ struct LibraryPersistenceTests {
   @Test func syncStoreRefreshesTheBackupAfterTheInterval() throws {
     let root = try makeDirectory()
     defer { try? FileManager.default.removeItem(at: root) }
-    let store = WebSyncStore(rootURL: root, saveDelay: 0, backupInterval: 0)
+    let store = WebSyncStore(rootURL: root, saveDelay: 0, backupInterval: 0, storageKind: .json)
     let backupURL = root.appendingPathComponent("websync.backup.json")
     _ = store.merge(incoming: incoming("a", t: 1, at: 1))
     _ = store.merge(incoming: incoming("a", t: 2, at: 2))
@@ -396,7 +401,7 @@ struct LibraryPersistenceTests {
     let root = try makeDirectory()
     defer { try? FileManager.default.removeItem(at: root) }
     let backupURL = root.appendingPathComponent("websync.backup.json")
-    let store = WebSyncStore(rootURL: root, saveDelay: 0, backupInterval: 0)
+    let store = WebSyncStore(rootURL: root, saveDelay: 0, backupInterval: 0, storageKind: .json)
     _ = store.merge(incoming: incoming("a", t: 1, at: 1))
     _ = store.merge(incoming: incoming("a", t: 2, at: 2))
     let goodBackup = try Data(contentsOf: backupURL)
