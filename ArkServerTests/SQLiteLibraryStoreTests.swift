@@ -225,12 +225,12 @@ struct SQLiteLibraryStoreTests {
     let jsonStore = JSONLibraryStore(dataFileURL: legacy, appRootURL: root)
     #expect(jsonStore.save(DataContainer(videos: [makeVideo("x.mp4")], albums: [], duplicateCheckStates: nil, schemaVersion: newer)) == nil)
 
-    guard case .failed(let failure) = makeStore(root).load() else {
-      Issue.record("このアプリより新しい形式の library.json は，移行せずに失敗にするはず")
+    guard case .loadedReadOnly(_, let version) = makeStore(root).load() else {
+      Issue.record("このアプリより新しい形式の library.json は，移さずに読み取り専用で開くはず")
       return
     }
-    #expect(failure.kind == .newerSchemaUnreadable)
-    #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("library.sqlite").path))
+    #expect(version == newer)
+    #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("library.sqlite").path), "移さない")
   }
 
   @Test func staleTemporaryFileFromAnInterruptedMigrationIsDiscarded() throws {
@@ -395,15 +395,15 @@ struct SQLiteLibraryStoreTests {
 
   // MARK: - 切り替え
 
-  @Test func storeKindDefaultsToJSONAndOnlyExactSqliteSelectsSQLite() throws {
+  @Test func storeKindDefaultsToSQLiteAndOnlyExactJSONSelectsJSON() throws {
     let suite = "LibraryStoreKindTests-\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
 
-    #expect(LibraryStoreKind.resolve(defaults: defaults) == .json, "未設定は JSON")
-    defaults.set("sqlite", forKey: LibraryStoreKind.defaultsKey)
-    #expect(LibraryStoreKind.resolve(defaults: defaults) == .sqlite)
-    defaults.set("sqlit", forKey: LibraryStoreKind.defaultsKey)
-    #expect(LibraryStoreKind.resolve(defaults: defaults) == .json, "書き間違いは JSON のまま")
+    #expect(LibraryStoreKind.resolve(defaults: defaults) == .sqlite, "未設定は SQLite（#120）")
+    defaults.set("json", forKey: LibraryStoreKind.defaultsKey)
+    #expect(LibraryStoreKind.resolve(defaults: defaults) == .json, "json を書いたときだけ従来の library.json")
+    defaults.set("jsn", forKey: LibraryStoreKind.defaultsKey)
+    #expect(LibraryStoreKind.resolve(defaults: defaults) == .sqlite, "書き間違いは既定（SQLite）のまま")
   }
 }

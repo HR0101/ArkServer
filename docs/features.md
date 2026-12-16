@@ -49,7 +49,7 @@ Mac アプリ本体でできることの詳しい説明です．再生画面の�
 
 ### 視聴位置と履歴の共有先
 
-実体は `websync.json`（`WebSyncStore`）で、クライアントが `GET/PUT /sync` で読み書きしているものと**同じ保管庫**です。
+実体は `websync.sqlite`（`WebSyncStore`．以前は `websync.json`）で、クライアントが `GET/PUT /sync` で読み書きしているものと**同じ保管庫**です。
 Mac 側の窓口は `Features/Playback/ViewModels/WatchStateStore.swift`。
 
 | | 視聴位置 | 履歴 |

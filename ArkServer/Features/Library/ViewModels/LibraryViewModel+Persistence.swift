@@ -375,7 +375,7 @@ extension LibraryViewModel {
         duplicateCheckStates = container.duplicateCheckStates ?? [:]
     }
 
-    /// 選択されたバックアップファイルを整合性チェック・現在の `library.json` 退避のうえで復元し、メモリ状態へ反映する。
+    /// 選択されたバックアップファイルを整合性チェック・今のライブラリの退避のうえで復元し、メモリ状態へ反映する。
     func restoreLibrary(from candidateURL: URL) async throws -> LibraryRestoreOutcome {
         guard !isSecondaryInstance else {
             throw LibraryBackupRestoreError.safetyBackupFailed("読み取り専用の二重起動インスタンスからは復元できません。")
@@ -389,18 +389,14 @@ extension LibraryViewModel {
 
         saveGeneration += 1
         let targetGeneration = saveGeneration
-        let dataURL = dataFileURL
-        let rootURL = appRootURL
+        let store = libraryStore
         let written = writtenGeneration
 
+        // 今使っている保存方式（SQLite か JSON）へ戻す（#120）．
         let outcome: LibraryRestoreOutcome = try await Task.detached(priority: .userInitiated) {
             try LibraryViewModel.saveQueue.sync {
                 written.value = max(written.value, targetGeneration)
-                return try LibraryBackupRestoreService.restore(
-                    from: candidateURL,
-                    dataFileURL: dataURL,
-                    appRootURL: rootURL
-                )
+                return try LibraryBackupRestoreService.restore(from: candidateURL, into: store)
             }
         }.value
 

@@ -76,12 +76,12 @@ npm run typecheck
 
 | 種類 | パス |
 |---|---|
-| ライブラリ DB | `~/Movies/MacVideoServerData/library.json` |
+| ライブラリ DB | `~/Movies/MacVideoServerData/library.sqlite`（設定で JSON に戻すと `library.json`） |
 | 取り込み動画 | `~/Movies/MacVideoServerData/Videos/` |
 | サムネイル | `~/Movies/MacVideoServerData/Thumbnails/` |
 | プロキシ（一時） | `~/Movies/MacVideoServerData/Proxies/` |
 | 差分検出のフレーム指紋 | `~/Movies/MacVideoServerData/VariantSignatures.json`（作り直せるので消しても可） |
-| 視聴位置・履歴・お気に入り（クライアント共有） | `~/Movies/MacVideoServerData/websync.json`（1世代前は `websync.backup.json`） |
+| 視聴位置・履歴・お気に入り（クライアント共有） | `~/Movies/MacVideoServerData/websync.sqlite`（1世代前は `websync.backup.sqlite`．JSON に戻すと `websync.json`） |
 | ダウンロード取込先 | `~/Downloads/VideoServerForMac_Media/` |
 
 ### 保存先を変える（#174）
@@ -92,7 +92,7 @@ npm run typecheck
 
 - **次回の起動から**新しい場所を使います．選んだ場所は `UserDefaults` の `library.storageParentPath` に保存します．
 - **既存のライブラリは，移動も削除もしません．** 元の場所のデータは，そのまま残ります．
-  選んだ場所に既存の `MacVideoServerData/library.json` があれば，それを開きます．無ければ，空のライブラリで始まります．
+  選んだ場所に既存の `MacVideoServerData/library.sqlite` か `library.json` があれば，それを開きます．無ければ，空のライブラリで始まります．
   これまでのライブラリを新しい場所へ移すときは，Finder で `MacVideoServerData` フォルダごとコピーしてから，保存先を変えてください．
 - 優先順位は，テスト用の環境変数 `ARKSERVER_DATA_PARENT`（常に最優先）→ 利用者が選んだ保存先 → 標準の `~/Movies` です．
 - 選んだ場所が使えない（外付けディスクが未接続など）ときは，空のライブラリで続けず，エラー画面で止まります（上の保護がそのまま働きます）．
@@ -214,23 +214,24 @@ macOS アプリは機能単位の MVVM 構成に加え，ドメイン固有の�
 | `Packages/MediaServerKit/` | サーバーの純粋ロジック（`RequestGuard`, `ServerSecurityPolicy` 等） |
 | `Packages/VoiceSeparationKit/` | 歌声/台詞除去と伴奏/効果音分離エンジン（Core Audio/SoundAnalysis 連携） |
 
-## ライブラリの保存方式を試す（#120 の段階 2・開発者向け）
+## ライブラリと視聴状態の保存方式（#120）
 
-ライブラリの保存先は，既定では `library.json` です．実験として，SQLite（GRDB，WAL モード）に保存する版を選べます．
+ライブラリ（動画・画像・アルバム）は `library.sqlite`，視聴状態（視聴位置・お気に入り・履歴・タグ・評価・スマートアルバム）は `websync.sqlite` に保存します（SQLite，GRDB，WAL モード）．従来の `library.json`・`websync.json` に戻すこともできます．
 
 ```bash
-# 次の起動から SQLite 版を使う（戻すときは json にするか，キーを消す）
-defaults write hr.AllServerForMac libraryStore sqlite
+# 従来の JSON に戻す（次の起動から．もとに戻すときはキーを消す）
+defaults write hr.AllServerForMac libraryStore json
 defaults delete hr.AllServerForMac libraryStore
 ```
 
-起動引数 `-libraryStore sqlite` でも切り替えられます．書き間違い（`sqlit` など）や未設定は，`library.json` のままです．
+起動引数 `-libraryStore json` でも切り替えられます．`json` 以外（未設定・書き間違い）は SQLite です．
 
-- **初めて SQLite 版にすると，`library.json` を `library.sqlite` へ複製します**．一時ファイルに書き，件数・ID・並びの一致を確かめてから本来の名前にします．`library.json` は消さず，書き換えません．壊れている `library.json` は，空の SQLite に置き換えず，読み込みを失敗にします．
-- **移行後の変更は SQLite にだけ保存され，`library.json` は移行時点のまま古くなります．** json に戻すと，その古い内容で開きます．
-- **移行の直前に，`library.json` を `library.pre-sqlite.json` へ複製して残します**（最初の移行のときだけ．上書きしません）．json に戻して古い内容で上書きしてしまったときも，移行時点の内容をここから戻せます．
-- **バックアップの世代管理**: 読み込みに成功するたびに，その時点の内容を `library.backup.sqlite`（`.2`，`.3` まで 3 世代）に残します（`library.json` の `library.backup*.json` と同じ考え方．空のライブラリは，既にバックアップがあれば残しません）．`library.sqlite` が壊れていて，読めるバックアップがあれば，壊れたファイルを `library.corrupted-〇〇.sqlite` に退避して，新しい世代から順に戻します．読めるバックアップが無ければ，何も動かさずに止まります．
-- 手元の本物のライブラリで試す前に，使い捨ての置き場（環境変数 `ARKSERVER_DATA_PARENT`）で試してください．
+- **初めて SQLite で起動すると，`library.json` と `websync.json` を SQLite へ移します**．一時ファイルに書き，中身が元と一致することを確かめてから本来の名前にします．元の JSON は消さず，書き換えません．移す直前に `library.pre-sqlite.json`・`websync.pre-sqlite.json` へ複製も残します（最初の 1 回だけ．上書きしません）．
+- 壊れている `library.json` は，空の SQLite に置き換えず，読み込みを失敗にします．このアプリより新しい形式の `library.json` は，移さずに読み取り専用で開きます．`websync.json` を移せなかったときは，その回は `websync.json` のまま続けます．
+- **移したあとの変更は SQLite にだけ保存され，JSON は移した時点のまま古くなります．** json に戻すと，その古い内容で開きます．
+- **バックアップ**: ライブラリは，読み込みに成功するたびに `library.backup.sqlite`（`.2`，`.3` まで 3 世代）．視聴状態は，10 分に 1 回 `websync.backup.sqlite`（1 世代）．壊れていたら `〇〇.corrupted-〇〇.sqlite` に退避して，バックアップから戻します（視聴状態は，バックアップが無ければ移す前の `websync.json` から）．
+- **バックアップから戻す画面**は，`.sqlite` と `.json` のどちらのバックアップも候補に出し，今の保存方式へ戻します．戻す前に，今の内容を `library.pre-restore-〇〇.sqlite`（JSON なら `.json`）に残します．
+- 本物の規模（動画 1,042・画像 22,161・アルバム 514）の複製で試した結果：ライブラリの移行 約 1.4 秒，視聴状態の移行 約 0.07 秒，中身はすべて一致．
 
 ## 本番のユーザーがいる状態での変更の出し方
 
