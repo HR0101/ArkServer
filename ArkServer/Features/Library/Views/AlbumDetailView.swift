@@ -219,196 +219,235 @@ struct AlbumDetailView: View {
         .searchable(text: $searchText, placement: .toolbar, prompt: "タイトルを検索")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-              LibraryTourMenu(videos: videoItems, dataManager: dataManager, beforePlay: { rememberGridState() })
+                Group {
+                  LibraryTourMenu(videos: videoItems, dataManager: dataManager, beforePlay: { rememberGridState() })
+                }
+                .appToolbarItem()
             }
             ToolbarItem(placement: .primaryAction) {
-                Button(action: importFilesViaDialog) {
-                    Label("インポート", systemImage: "plus.circle")
+                Group {
+                    Button(action: importFilesViaDialog) {
+                        Label("インポート", systemImage: "plus.circle")
+                    }
+                    .help("ファイルまたはフォルダをインポート")
                 }
-                .help("ファイルまたはフォルダをインポート")
+                .appToolbarItem()
             }
 
             if canRemoveItemsFromCurrentAlbum {
                 ToolbarItem(placement: .primaryAction) {
-                    Button(action: isLinkedToFolder ? rescanLinkedFolder : linkFolderViaDialog) {
-                        Label(isLinkedToFolder ? "フォルダ更新" : "フォルダ紐づけ", systemImage: isLinkedToFolder ? "arrow.triangle.2.circlepath" : "folder.badge.plus")
+                    Group {
+                        Button(action: isLinkedToFolder ? rescanLinkedFolder : linkFolderViaDialog) {
+                            Label(isLinkedToFolder ? "フォルダ更新" : "フォルダ紐づけ", systemImage: isLinkedToFolder ? "arrow.triangle.2.circlepath" : "folder.badge.plus")
+                        }
+                        .help(isLinkedToFolder ? "紐づけフォルダを再スキャンして新規メディアを取り込みます" : "このアルバムにFinder上のフォルダを紐づけます")
+                        .disabled(isImporting)
                     }
-                    .help(isLinkedToFolder ? "紐づけフォルダを再スキャンして新規メディアを取り込みます" : "このアルバムにFinder上のフォルダを紐づけます")
-                    .disabled(isImporting)
+                    .appToolbarItem()
                 }
             }
 
             // 重複チェック・似ているもの・差分動画などの整理系ツールは，アイコンだけを5つ並べると
             // 見分けがつかないため，名前付きの1つのメニューにまとめる。
             ToolbarItem(placement: .primaryAction) {
-                if hasOrganizeTools {
-                    AppChoiceMenu {
-                        // 重複チェックはアルバム単位でのみ意味を持つ（すべての動画/画像には全アルバムのメディアが
-                        // 集まっているため、ここで実行すると別アルバム同士のメディアまで重複扱いになってしまう）。
-                        if canRemoveItemsFromCurrentAlbum {
-                            Button(action: runDuplicateCheck) {
-                                Label("重複チェック", systemImage: "checkmark.seal")
+                Group {
+                    if hasOrganizeTools {
+                        AppChoiceMenu {
+                            // 重複チェックはアルバム単位でのみ意味を持つ（すべての動画/画像には全アルバムのメディアが
+                            // 集まっているため、ここで実行すると別アルバム同士のメディアまで重複扱いになってしまう）。
+                            if canRemoveItemsFromCurrentAlbum {
+                                Button(action: runDuplicateCheck) {
+                                    Label("重複チェック", systemImage: "checkmark.seal")
+                                }
+                                .help("このアルバム内の重複メディアを検出してゴミ箱へ移動")
+                                .disabled(isCheckingDuplicates || dataManager.isDuplicateCheckRunning || items.isEmpty)
                             }
-                            .help("このアルバム内の重複メディアを検出してゴミ箱へ移動")
-                            .disabled(isCheckingDuplicates || dataManager.isDuplicateCheckRunning || items.isEmpty)
-                        }
 
-                        // 似ているメディアの整理（重複チェックと違い、完全一致でなくても拾う）
-                        if items.count >= 2 {
-                            Button {
-                                showSimilarMedia = true
-                            } label: {
-                                Label("似ているものを探す", systemImage: "square.on.square.dashed")
+                            // 似ているメディアの整理（重複チェックと違い、完全一致でなくても拾う）
+                            if items.count >= 2 {
+                                Button {
+                                    showSimilarMedia = true
+                                } label: {
+                                    Label("似ているものを探す", systemImage: "square.on.square.dashed")
+                                }
+                                .help("見た目が似ているメディアをまとめて表示し，残す1件を選んで残りを削除します")
                             }
-                            .help("見た目が似ているメディアをまとめて表示し，残す1件を選んで残りを削除します")
-                        }
 
-                        // ラフ画・線画の抽出（画像がある場合のみ）
-                        if items.contains(where: { $0.mediaType == .photo }) {
-                            Button {
-                                showSketchCleanup = true
-                            } label: {
-                                Label("ラフ画・線画を探す", systemImage: "scribble.variable")
+                            // ラフ画・線画の抽出（画像がある場合のみ）
+                            if items.contains(where: { $0.mediaType == .photo }) {
+                                Button {
+                                    showSketchCleanup = true
+                                } label: {
+                                    Label("ラフ画・線画を探す", systemImage: "scribble.variable")
+                                }
+                                .help("このアルバムの画像からラフ画・線画を自動で拾い出して，確認してから削除します")
                             }
-                            .help("このアルバムの画像からラフ画・線画を自動で拾い出して，確認してから削除します")
-                        }
 
-                        if videoItems.count >= 2 {
-                            Divider()
-                            // 差分動画（同じ尺・同じ動きで絵だけ違う書き出し）を探して切り替え再生へ渡す
-                            Button {
-                                openVariantFinder(alignmentMode: .sameTime)
-                            } label: {
-                                Label("差分動画を探す", systemImage: "rectangle.on.rectangle.angled")
-                            }
-                            .help("尺が揃っていて絵だけが違う動画を束にして，選んだぶんを切り替えながら再生します")
+                            if videoItems.count >= 2 {
+                                Divider()
+                                // 差分動画（同じ尺・同じ動きで絵だけ違う書き出し）を探して切り替え再生へ渡す
+                                Button {
+                                    openVariantFinder(alignmentMode: .sameTime)
+                                } label: {
+                                    Label("差分動画を探す", systemImage: "rectangle.on.rectangle.angled")
+                                }
+                                .help("尺が揃っていて絵だけが違う動画を束にして，選んだぶんを切り替えながら再生します")
 
-                            // 尺が違っても，動画内の一部に同じ場面が続く強制差分候補を探す
-                            Button {
-                                openVariantFinder(alignmentMode: .content)
-                            } label: {
-                                Label("強制差分候補を探す", systemImage: "link.badge.plus")
+                                // 尺が違っても，動画内の一部に同じ場面が続く強制差分候補を探す
+                                Button {
+                                    openVariantFinder(alignmentMode: .content)
+                                } label: {
+                                    Label("強制差分候補を探す", systemImage: "link.badge.plus")
+                                }
+                                .help("尺が大きく違っても，一部に同じ場面が続く動画を探します")
                             }
-                            .help("尺が大きく違っても，一部に同じ場面が続く動画を探します")
+                        } label: {
+                            Label("整理", systemImage: "wand.and.stars")
                         }
-                    } label: {
-                        Label("整理", systemImage: "wand.and.stars")
+                        .toolbarButton()
+                        .help("重複チェック・似ているもの・差分動画など，アルバムを整理する機能")
                     }
-                    .toolbarButton()
-                    .help("重複チェック・似ているもの・差分動画など，アルバムを整理する機能")
                 }
+                .appToolbarItem()
             }
 
             // ランダム同時再生（本数を選ぶと、このアルバムからその数だけ無作為に選んで並べる）
             ToolbarItem(placement: .primaryAction) {
-                if videoItems.count >= 2 {
-                    AppChoiceMenu {
-                        ForEach(2...min(9, videoItems.count), id: \.self) { count in
-                            Button("\(count)本") {
-                                startMultiPlayback(Array(videoItems.shuffled().prefix(count)))
+                Group {
+                    if videoItems.count >= 2 {
+                        AppChoiceMenu {
+                            ForEach(2...min(9, videoItems.count), id: \.self) { count in
+                                Button("\(count)本") {
+                                    startMultiPlayback(Array(videoItems.shuffled().prefix(count)))
+                                }
                             }
+                        } label: {
+                            Label("ランダム同時再生", systemImage: "square.grid.2x2")
                         }
-                    } label: {
-                        Label("ランダム同時再生", systemImage: "square.grid.2x2")
+                        .toolbarButton()
+                        .help("このアルバムの動画から，選んだ本数だけ無作為に選んで同時再生します")
                     }
-                    .toolbarButton()
-                    .help("このアルバムの動画から，選んだ本数だけ無作為に選んで同時再生します")
                 }
+                .appToolbarItem()
             }
 
             // ランダム再生（選択不要・このアルバムの動画をシャッフルして連続再生）
             ToolbarItem(placement: .primaryAction) {
-                if !videoItems.isEmpty {
-                    Button {
-                        startRandomPlayback(from: videoItems)
-                    } label: {
-                        Label("ランダム再生", systemImage: "shuffle")
+                Group {
+                    if !videoItems.isEmpty {
+                        Button {
+                            startRandomPlayback(from: videoItems)
+                        } label: {
+                            Label("ランダム再生", systemImage: "shuffle")
+                        }
+                        .help("このアルバムの動画をシャッフルして再生")
                     }
-                    .help("このアルバムの動画をシャッフルして再生")
                 }
+                .appToolbarItem()
             }
 
             if !selection.isEmpty {
                 ToolbarItem(placement: .primaryAction) {
-                    Text("\(selection.count)項目を選択中")
-                        .font(.appMicro)
-                        .foregroundStyle(.secondary)
+                    Group {
+                        Text("\(selection.count)項目を選択中")
+                            .font(.appMicro)
+                            .foregroundStyle(.secondary)
+                    }
+                    .appToolbarItem()
                 }
                 if selectedItems.count == 1, let video = selectedItems.first {
                     ToolbarItem(placement: .primaryAction) {
-                        Button {
-                            onAnalyzeScenes(video)
-                        } label: {
-                            Label("シーン抽出", systemImage: "waveform.path.ecg")
+                        Group {
+                            Button {
+                                onAnalyzeScenes(video)
+                            } label: {
+                                Label("シーン抽出", systemImage: "waveform.path.ecg")
+                            }
+                            .help("選択した動画から候補シーンを抽出します")
                         }
-                        .help("選択した動画から候補シーンを抽出します")
+                        .appToolbarItem()
                     }
                 }
                 // 複数選択時の再生方法は4種類あり，アイコンだけを並べると見分けにくいので1つのメニューにまとめる。
                 ToolbarItem(placement: .primaryAction) {
-                    if selectedItems.count >= 2 {
-                        AppChoiceMenu {
-                            Button {
-                                startMultiPlayback(selectedItems)
+                    Group {
+                        if selectedItems.count >= 2 {
+                            AppChoiceMenu {
+                                Button {
+                                    startMultiPlayback(selectedItems)
+                                } label: {
+                                    Label("同時再生", systemImage: "square.grid.2x2.fill")
+                                }
+                                .help("選択した動画を同期再生（最大9本）")
+                                Button {
+                                    startVariantSwitchPlayback(selectedItems)
+                                } label: {
+                                    Label("差分切り替え再生", systemImage: "rectangle.on.rectangle.angled")
+                                }
+                                .help("選択した動画を同期再生し，一定間隔／キー操作で見せる1本を切り替える（最大9本）")
+                                Button {
+                                    startContentAlignedVariantPlayback(selectedItems)
+                                } label: {
+                                    Label("類似点で合わせる", systemImage: "link")
+                                }
+                                .help("動画内の類似場面を探し，最初に共通位置へ一度だけ合わせて再生する（最大9本）")
+                                Button {
+                                    startSlideshowPlayback(selectedItems)
+                                } label: {
+                                    Label("スライドショー", systemImage: "play.square.stack")
+                                }
+                                .help("選択した動画をスライドショー再生")
                             } label: {
-                                Label("同時再生", systemImage: "square.grid.2x2.fill")
+                                Label("選択を再生", systemImage: "play.rectangle.on.rectangle")
                             }
-                            .help("選択した動画を同期再生（最大9本）")
-                            Button {
-                                startVariantSwitchPlayback(selectedItems)
-                            } label: {
-                                Label("差分切り替え再生", systemImage: "rectangle.on.rectangle.angled")
-                            }
-                            .help("選択した動画を同期再生し，一定間隔／キー操作で見せる1本を切り替える（最大9本）")
-                            Button {
-                                startContentAlignedVariantPlayback(selectedItems)
-                            } label: {
-                                Label("類似点で合わせる", systemImage: "link")
-                            }
-                            .help("動画内の類似場面を探し，最初に共通位置へ一度だけ合わせて再生する（最大9本）")
-                            Button {
-                                startSlideshowPlayback(selectedItems)
-                            } label: {
-                                Label("スライドショー", systemImage: "play.square.stack")
-                            }
-                            .help("選択した動画をスライドショー再生")
-                        } label: {
-                            Label("選択を再生", systemImage: "play.rectangle.on.rectangle")
+                            .toolbarButton()
+                            .help("選択した動画を同時再生・差分切り替え・スライドショーなどで再生")
                         }
-                        .toolbarButton()
-                        .help("選択した動画を同時再生・差分切り替え・スライドショーなどで再生")
                     }
+                    .appToolbarItem()
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    if selectedItems.count == 1, let video = selectedItems.first {
-                        Button {
-                            splitTargetVideo = video
-                            showSplitSheet = true
-                        } label: {
-                            Label("分割再生", systemImage: "rectangle.split.2x2")
+                    Group {
+                        if selectedItems.count == 1, let video = selectedItems.first {
+                            Button {
+                                splitTargetVideo = video
+                                showSplitSheet = true
+                            } label: {
+                                Label("分割再生", systemImage: "rectangle.split.2x2")
+                            }
+                            .help("選択した動画を指定数で分割して同時再生")
                         }
-                        .help("選択した動画を指定数で分割して同時再生")
                     }
+                    .appToolbarItem()
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    Button(action: exportSelectedItems) {
-                        Label("エクスポート", systemImage: "square.and.arrow.up")
+                    Group {
+                        Button(action: exportSelectedItems) {
+                            Label("エクスポート", systemImage: "square.and.arrow.up")
+                        }
+                        .help("選択した項目のコピーを指定フォルダへ書き出す（元ファイルが失われた場合の安全弁）")
                     }
-                    .help("選択した項目のコピーを指定フォルダへ書き出す（元ファイルが失われた場合の安全弁）")
+                    .appToolbarItem()
                 }
                 if canRemoveItemsFromCurrentAlbum {
                     ToolbarItem(placement: .primaryAction) {
-                        Button(action: removeSelectedFromAlbum) {
-                            Label("アルバムから外す", systemImage: "minus.circle")
+                        Group {
+                            Button(action: removeSelectedFromAlbum) {
+                                Label("アルバムから外す", systemImage: "minus.circle")
+                            }
+                            .help("選択した項目をこのアルバムから外す（メディア自体は削除されません）")
                         }
-                        .help("選択した項目をこのアルバムから外す（メディア自体は削除されません）")
+                        .appToolbarItem()
                     }
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    Button(role: .destructive) { showBulkDeleteConfirmation = true } label: {
-                        Label("削除", systemImage: "trash")
+                    Group {
+                        Button(role: .destructive) { showBulkDeleteConfirmation = true } label: {
+                            Label("削除", systemImage: "trash")
+                        }
+                        .help("選択した項目をゴミ箱に入れるか完全に削除します")
                     }
-                    .help("選択した項目をゴミ箱に入れるか完全に削除します")
+                    .appToolbarItem()
                 }
             }
         }
