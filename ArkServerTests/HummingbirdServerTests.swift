@@ -123,6 +123,8 @@ final class HummingbirdServerTests: XCTestCase {
     let library = FakeLibrary()
     let media = FakeMedia()
     let engine = HummingbirdServerEngine()
+    /// 画面の QR に入れる使い捨ての合言葉．
+    let pairing = PairingTokenStore()
     private(set) var port = 0
 
     init(authEnabled: Bool = true, requirePINForDeletion: Bool = true) {
@@ -144,7 +146,8 @@ final class HummingbirdServerTests: XCTestCase {
         media: media.services,
         onAccess: { [records] record in records.value.append(record) },
         accessLog: { [accessLogs] record in accessLogs.value.append(record) },
-        health: { [healthInputs] in healthInputs.value }
+        health: { [healthInputs] in healthInputs.value },
+        pairing: pairing
       )
       port = try await engine.start(port: 0, dependencies: dependencies)
     }
@@ -430,6 +433,56 @@ final class HummingbirdServerTests: XCTestCase {
       )
       XCTAssertEqual(reply.status, 403)
       XCTAssertNil(reply.headers["set-cookie"])
+    }
+  }
+
+  // MARK: - QR から iPhone アプリを接続（PIN を打たない）
+
+  func testPairingTokenReturnsPINOnlyOnce() async throws {
+    try await withServer { server in
+      let token = server.pairing.current()
+
+      let first = try await send(server, method: "POST", path: "/pair", headers: ["X-Pair-Token": token])
+      XCTAssertEqual(first.status, 200)
+      XCTAssertEqual(first.body, #"{"pin":"\#(Self.testPIN)"}"#, "アプリが打ったのと同じに保存する PIN")
+      XCTAssertEqual(first.headers["cache-control"], "no-store")
+      XCTAssertTrue((first.headers["set-cookie"] ?? "").hasPrefix("pin=\(Self.testPIN);"), "ログインと同じ Cookie も付く")
+
+      let again = try await send(server, method: "POST", path: "/pair", headers: ["X-Pair-Token": token])
+      XCTAssertEqual(again.status, 401, "同じ QR は 2 回使えない")
+      XCTAssertFalse(again.body.contains(Self.testPIN))
+      XCTAssertNil(again.headers["set-cookie"])
+    }
+  }
+
+  func testWrongOrMissingPairingTokenIsRejected() async throws {
+    try await withServer { server in
+      _ = server.pairing.current()
+      let wrong = try await send(server, method: "POST", path: "/pair", headers: ["X-Pair-Token": "not-the-token"])
+      XCTAssertEqual(wrong.status, 401)
+      XCTAssertFalse(wrong.body.contains(Self.testPIN))
+
+      let missing = try await send(server, method: "POST", path: "/pair")
+      XCTAssertEqual(missing.status, 401)
+    }
+  }
+
+  func testPairingIsRejectedWhenAuthIsOff() async throws {
+    try await withServer(authEnabled: false) { server in
+      let token = server.pairing.current()
+      let reply = try await send(server, method: "POST", path: "/pair", headers: ["X-Pair-Token": token])
+      XCTAssertEqual(reply.status, 401, "認証がオフなら PIN を渡さない（QR に合言葉も入れない）")
+      XCTAssertFalse(reply.body.contains(Self.testPIN))
+    }
+  }
+
+  func testPairingTokenIsNotWrittenToAccessRecords() async throws {
+    try await withServer { server in
+      let token = server.pairing.current()
+      _ = try await send(server, method: "POST", path: "/pair", headers: ["X-Pair-Token": token])
+      let paths = server.records.value.map(\.path)
+      XCTAssertTrue(paths.contains("/pair"))
+      XCTAssertFalse(paths.contains { $0.contains(token) }, "合言葉はログに残さない")
     }
   }
 
