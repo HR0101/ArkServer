@@ -493,6 +493,7 @@ struct AlbumDetailView: View {
                     .foregroundStyle(.secondary)
                 HStack(spacing: 16) {
                     Button("キャンセル") { showSplitSheet = false }
+                        .buttonStyle(AppActionButtonStyle())
                         .keyboardShortcut(.cancelAction)
                     Button("再生") {
                         showSplitSheet = false

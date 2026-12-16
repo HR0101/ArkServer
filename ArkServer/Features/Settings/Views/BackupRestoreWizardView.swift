@@ -132,6 +132,8 @@ struct BackupRestoreWizardView: View {
                     .keyboardShortcut(.defaultAction)
             }
         }
+        // 主役のピルの隣に標準のボタンが混ざらないよう，残りは通常のピルにする。
+        .buttonStyle(AppActionButtonStyle())
     }
 
     // MARK: - 各ステップ本文

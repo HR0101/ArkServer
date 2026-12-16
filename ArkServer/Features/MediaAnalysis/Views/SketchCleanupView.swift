@@ -173,8 +173,10 @@ struct SketchCleanupView: View {
                 }
                 Spacer()
                 Button("すべて選択") { model.selectAllVisible() }
+                    .buttonStyle(AppActionButtonStyle())
                     .disabled(model.visibleCandidates.isEmpty)
                 Button("選択を解除") { model.deselectAll() }
+                    .buttonStyle(AppActionButtonStyle())
                     .disabled(model.selectedIDs.isEmpty)
                 Button(role: .destructive) {
                     showDeleteConfirmation = true

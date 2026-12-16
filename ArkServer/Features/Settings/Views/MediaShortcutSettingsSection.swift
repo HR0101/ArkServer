@@ -135,7 +135,6 @@ private struct MediaShortcutAssignmentRow: View {
                 }
             } label: {
                 Label(isCapturing ? "キーを押してください" : "キーを追加", systemImage: isCapturing ? "keyboard" : "plus.circle")
-                    .font(.appCaption)
             }
             .buttonStyle(.quiet)
             .help(isCapturing ? "登録したいキーを押してください．Escでキャンセルします．" : "キーを押して追加")

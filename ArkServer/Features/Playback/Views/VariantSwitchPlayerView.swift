@@ -221,6 +221,7 @@ struct VariantSwitchPlayerView: View {
                     .multilineTextAlignment(.center)
                 HStack {
                     Button("閉じる") { close() }
+                        .buttonStyle(AppActionButtonStyle())
                     Button("再試行") { viewModel.retryContentAlignment() }
                         .buttonStyle(AppActionButtonStyle(isPrimary: true))
                 }
@@ -228,6 +229,8 @@ struct VariantSwitchPlayerView: View {
             .foregroundStyle(.white)
             .padding(24)
             .background(.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 14))
+            // 黒い面の上なので，明るい外観のときもピルを黒基調の色で描く（黒地に黒いピルにしない）。
+            .environment(\.colorScheme, .dark)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
@@ -393,7 +396,7 @@ struct VariantSwitchPlayerView: View {
             Text("\(viewModel.markedForDeletionIDs.count)本を選択中")
                 .font(.appCaption.monospacedDigit())
             Button("やめる") { viewModel.isDeleteMode = false }
-                .font(.appCaption)
+                .buttonStyle(AppActionButtonStyle())
             Button(role: .destructive) {
                 showDeleteConfirmation = true
             } label: {
