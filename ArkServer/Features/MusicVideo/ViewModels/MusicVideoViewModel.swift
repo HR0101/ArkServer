@@ -99,7 +99,11 @@ final class MusicVideoViewModel {
   private(set) var musicFolderURL: URL?
   private(set) var recentMusicURLs: [URL] = []
   /// 選んだ素材のうち、条件(動画・ゴミ箱外・長さ)を満たす動画の本数。ファイルの存在は確認していない。
+  /// シーン抽出から区間を受け取っているときは、その区間を含む動画の本数。
   private(set) var candidateCount = 0
+  /// シーン抽出から受け取った区間 (#129)。空でなければ、アルバム・動画の選択の代わりに、この区間だけを素材にする。
+  /// 画面を切り替えても保つが、アプリを終えると消える(元の区間はシーン抽出側に保存されている)。
+  private(set) var sceneClips: [VirtualClipDraft] = [] { didSet { recountCandidates() } }
 
   // MARK: 結果
   /// 曲全体の解析結果。
@@ -153,8 +157,8 @@ final class MusicVideoViewModel {
   private var isRestoringPreferences = false
 
   private var pool: [SourceMotionProfile] = []
-  /// `pool` を作ったときの素材の組み合わせ。変わっていなければ作り直しで再解析しない。
-  private var poolSourceIDs: Set<UUID> = []
+  /// `pool` を作ったときの素材の組み合わせ(使う区間も含む)。変わっていなければ作り直しで再解析しない。
+  private var poolSources: Set<ClipPoolSource> = []
   private var sourceURLs: [UUID: URL] = [:]
   private var sourceItems: [UUID: VideoItem] = [:]
   private var seed: UInt64 = UInt64.random(in: 0...UInt64.max)
@@ -348,6 +352,10 @@ final class MusicVideoViewModel {
 
   private func recountCandidates() {
     guard let dataManager else { candidateCount = 0; return }
+    if !sceneClips.isEmpty {
+      candidateCount = sceneClipVideoIDs(in: dataManager).count
+      return
+    }
     candidateCount = MusicVideoSourceSelection.candidateIDs(
       videos: dataManager.videos,
       albums: dataManager.albums,
@@ -362,6 +370,31 @@ final class MusicVideoViewModel {
     recentMusicURLs = preferences.recentMusicPaths
       .map { URL(fileURLWithPath: $0) }
       .filter { FileManager.default.fileExists(atPath: $0.path) }
+  }
+
+  // MARK: - シーン抽出から受け取った区間 (#129)
+
+  /// シーン抽出で採用した区間を素材として受け取る。前に受け取った区間に足す(大きく重なる区間は置き換える)。
+  /// 受け取った区間で映像を作るので、いまの映像は作り直しが要る状態になる(映像そのものは消さない)。
+  func receiveSceneClips(_ clips: [VirtualClipDraft]) {
+    guard !clips.isEmpty else { return }
+    sceneClips = CreativePipeline.merging(sceneClips, with: clips)
+  }
+
+  /// 受け取った区間をやめて、アルバム・動画の選択に戻す。
+  func clearSceneClips() {
+    sceneClips = []
+  }
+
+  /// 受け取った区間の合計の長さ(秒)。
+  var sceneClipTotalSeconds: Double {
+    sceneClips.reduce(0) { $0 + $1.durationSeconds }
+  }
+
+  /// 受け取った区間を含む動画のうち、ライブラリにある(ゴミ箱外の)動画。
+  private func sceneClipVideoIDs(in dataManager: LibraryViewModel) -> Set<UUID> {
+    let wanted = Set(sceneClips.map(\.sourceVideoID))
+    return Set(dataManager.videos.lazy.filter { wanted.contains($0.id) && !$0.isInTrash && $0.mediaType == .video }.map(\.id))
   }
 
   func clearSourceSelection() {
@@ -445,9 +478,9 @@ final class MusicVideoViewModel {
     let render = currentRenderSettings
     let audioSeparator = self.audioSeparator
     let failurePolicy: SourceAudioSeparationFailurePolicy = allowOriginalAudioFallback ? .fallbackToOriginal : .fail
-    let sourceIDs = Set(sources.map(\.videoID))
-    // 素材の組み合わせも、素材の本数の上限も前回と同じなら、解析済みの動きを使い回す。
-    let reusablePool = (sourceIDs == poolSourceIDs && sourceLimit == poolSourceLimit && !pool.isEmpty) ? pool : nil
+    let sourceSet = Set(sources)
+    // 素材の組み合わせ(使う区間も含む)も、素材の本数の上限も前回と同じなら、解析済みの動きを使い回す。
+    let reusablePool = (sourceSet == poolSources && sourceLimit == poolSourceLimit && !pool.isEmpty) ? pool : nil
     let cacheDirectory = dataManager.appRootURL.appendingPathComponent("MusicVideoCache")
     let items = resolved.items
 
@@ -495,7 +528,7 @@ final class MusicVideoViewModel {
 
         guard let self else { return }
         self.pool = motion
-        self.poolSourceIDs = sourceIDs
+        self.poolSources = sourceSet
         self.poolSourceLimit = sourceLimit
         self.analysis = analysis
         self.appliedSettings = settings
@@ -921,6 +954,7 @@ final class MusicVideoViewModel {
 
   /// 選択内容から、実際に使える動画(実ファイルがあり、除外していない)を集める。映像を作る直前にだけ呼ぶ。
   func resolveSources(dataManager: LibraryViewModel) -> (sources: [ClipPoolSource], items: [UUID: VideoItem], missing: Int) {
+    if !sceneClips.isEmpty { return resolveSceneClipSources(dataManager: dataManager) }
     let ids = MusicVideoSourceSelection.candidateIDs(
       videos: dataManager.videos,
       albums: dataManager.albums,
@@ -938,6 +972,22 @@ final class MusicVideoViewModel {
       sources.append(ClipPoolSource(videoID: item.id, url: url, duration: item.duration))
       items[item.id] = item
     }
+    return (sources, items, missing)
+  }
+
+  /// 受け取った区間から素材を作る。動画ごとに、使ってよい区間を `segments` に入れる。
+  private func resolveSceneClipSources(dataManager: LibraryViewModel) -> (sources: [ClipPoolSource], items: [UUID: VideoItem], missing: Int) {
+    let segmentsByVideo = CreativePipeline.segmentsByVideo(sceneClips)
+    let wanted = sceneClipVideoIDs(in: dataManager).subtracting(excludedVideoIDs)
+    var sources: [ClipPoolSource] = []
+    var items: [UUID: VideoItem] = [:]
+    for item in dataManager.videos where wanted.contains(item.id) {
+      guard let url = dataManager.fileURL(for: item) else { continue }
+      sources.append(ClipPoolSource(videoID: item.id, url: url, duration: item.duration, segments: segmentsByVideo[item.id] ?? []))
+      items[item.id] = item
+    }
+    // 実ファイルが無い動画に加え、ライブラリから消えた(またはゴミ箱へ移した)動画も、見つからなかった数に入れる。
+    let missing = Set(segmentsByVideo.keys).subtracting(excludedVideoIDs).subtracting(items.keys).count
     return (sources, items, missing)
   }
 

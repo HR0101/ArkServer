@@ -55,6 +55,8 @@ final class VideoPlayerViewModel {
     @ObservationIgnored private var preloadTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var assetCache: [UUID: AVURLAsset] = [:]
     private var isSliderEditing = false
+    /// つまみを動かし始めたときの再生位置。離したときに，どこからどこへ移ったかを視聴シグナルにする (#135)。
+    private var sliderEditStartTime: Double?
     @ObservationIgnored private var resumeNoticeTask: Task<Void, Never>?
     @ObservationIgnored private var audibleGroup: AVMediaSelectionGroup?
     @ObservationIgnored private var legibleGroup: AVMediaSelectionGroup?
@@ -264,6 +266,16 @@ final class VideoPlayerViewModel {
         let baseSeconds = player.currentTime().seconds
         guard baseSeconds.isFinite else { return }
         seek(toSeconds: baseSeconds + seconds)
+        recordSeekSignal(from: baseSeconds, to: currentTime)
+    }
+
+    /// 利用者が戻って見直した・先へ飛ばした区間を，おまかせリミックスの学習用に記録する (#135)。
+    /// 動画ごとに記録するので，別の動画のシグナルとは混ざらない。
+    private func recordSeekSignal(from: Double, to: Double) {
+        guard let event = WatchBehaviorSignalDetector.event(
+            videoID: currentVideo.id, seekFrom: from, to: to, duration: duration
+        ) else { return }
+        WatchBehaviorStore.record(event)
     }
 
     func seek(toPercentage percentage: Double) {
@@ -328,8 +340,15 @@ final class VideoPlayerViewModel {
 
     func playbackSliderEditingChanged(isEditing: Bool) {
         isSliderEditing = isEditing
-        guard !isEditing else { return }
+        guard !isEditing else {
+            if sliderEditStartTime == nil { sliderEditStartTime = currentTime }
+            return
+        }
         seek(toSeconds: currentTime)
+        if let start = sliderEditStartTime {
+            recordSeekSignal(from: start, to: currentTime)
+        }
+        sliderEditStartTime = nil
     }
 
     /// 再生する動画を差し替える。

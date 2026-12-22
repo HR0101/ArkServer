@@ -20,6 +20,13 @@ struct StockMomentButton: View {
       do {
         guard let url = dataManager.fileURL(for: video) else { throw PlaybackTourError.missingFile }
         try HighlightStore.capture(url: url, time: time, duration: duration)
+        // おまかせリミックス (#135) の学習に使う．保存した前後の区間を「好きな場面」として記録する．
+        WatchBehaviorStore.record(WatchBehaviorEvent(
+          videoID: video.id,
+          startSeconds: max(0, time - HighlightStore.beforeSeconds),
+          endSeconds: min(duration, time + HighlightStore.afterSeconds),
+          kind: .favorited
+        ))
         notice = "前後10秒を保存しました．一覧の「お楽しみ再生 → ストックした場面を再生」から見返せます．"
       } catch {
         errorMessage = "場面を保存できませんでした．\(error.localizedDescription)"

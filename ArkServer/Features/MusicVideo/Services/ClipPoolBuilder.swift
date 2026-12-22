@@ -3,11 +3,21 @@
 import Foundation
 
 /// 解析対象の素材動画1本。
-nonisolated struct ClipPoolSource: Sendable {
+nonisolated struct ClipPoolSource: Hashable, Sendable {
   let videoID: UUID
   let url: URL
   /// ライブラリに記録されている動画の長さ（秒）。
   let duration: Double
+  /// 使ってよい区間（秒）。空なら動画のどこを使ってもよい。
+  /// シーン抽出で採用した区間だけで MV を作るとき (#129) は，ここに区間を入れる。カットはこの中からだけ選ぶ。
+  let segments: [ClosedRange<Double>]
+
+  init(videoID: UUID, url: URL, duration: Double, segments: [ClosedRange<Double>] = []) {
+    self.videoID = videoID
+    self.url = url
+    self.duration = duration
+    self.segments = segments
+  }
 }
 
 nonisolated enum ClipPoolError: LocalizedError {
@@ -121,6 +131,38 @@ nonisolated struct ClipPoolBuilder: Sendable {
 
   // MARK: - 窓の配置
 
+  /// 素材から、解析する窓の (開始位置, 長さ) を決める。
+  /// 区間の指定があればその区間を（動画の長さに収め、重なりをまとめて）そのまま窓にする。無ければ動画全体に並べる。
+  func windowRanges(for source: ClipPoolSource) -> [(offset: Double, length: Double)] {
+    guard !source.segments.isEmpty else { return windowRanges(forDuration: source.duration) }
+    return Self.normalizedSegments(source.segments, duration: source.duration).map {
+      ($0.lowerBound, $0.upperBound - $0.lowerBound)
+    }
+  }
+
+  /// 指定の区間を動画の長さ `duration` に収め、位置順に並べて、重なる・接する区間をまとめる。
+  /// 短すぎる区間(0.5秒未満)は動きを測れないので捨てる。
+  static func normalizedSegments(_ segments: [ClosedRange<Double>], duration: Double) -> [ClosedRange<Double>] {
+    let upper = duration.isFinite && duration > 0 ? duration : Double.infinity
+    let clamped = segments.compactMap { segment -> ClosedRange<Double>? in
+      guard segment.lowerBound.isFinite, segment.upperBound.isFinite else { return nil }
+      let start = max(0, segment.lowerBound)
+      let end = min(upper, segment.upperBound)
+      return end > start ? start...end : nil
+    }
+    .sorted { $0.lowerBound < $1.lowerBound }
+
+    var merged: [ClosedRange<Double>] = []
+    for segment in clamped {
+      if let last = merged.last, segment.lowerBound <= last.upperBound {
+        merged[merged.count - 1] = last.lowerBound...max(last.upperBound, segment.upperBound)
+      } else {
+        merged.append(segment)
+      }
+    }
+    return merged.filter { $0.upperBound - $0.lowerBound >= 0.5 }
+  }
+
   /// 動画の長さから、解析する窓の (開始位置, 長さ) を決める。
   /// 冒頭と末尾の5%は(タイトルやエンドロールが多いので)避け、残りに均等に並べる。
   func windowRanges(forDuration duration: Double) -> [(offset: Double, length: Double)] {
@@ -150,6 +192,8 @@ nonisolated struct ClipPoolBuilder: Sendable {
     var maxWindowsPerVideo: Int
     var framesPerSecond: Double
     var duration: Double
+    /// 区間を指定して解析したときの区間。動画全体のときは nil（古いキャッシュにも無い）。
+    var segments: [ClosedRange<Double>]?
     var windows: [RawMotionWindow]
   }
 
@@ -158,14 +202,17 @@ nonisolated struct ClipPoolBuilder: Sendable {
     let fileSize = (attributes?[.size] as? NSNumber)?.int64Value ?? -1
     let modificationTime = (attributes?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
 
-    if let cached = loadCache(for: source.videoID),
+    let ranges = windowRanges(for: source)
+    let segments = source.segments.isEmpty ? nil : ranges.map { $0.offset...($0.offset + $0.length) }
+    if let cached = loadCache(for: source),
        cached.version == Self.cacheVersion,
        cached.fileSize == fileSize,
        abs(cached.modificationTime - modificationTime) < 0.001,
        cached.windowDuration == windowDuration,
        cached.maxWindowsPerVideo == maxWindowsPerVideo,
        cached.framesPerSecond == analysisFramesPerSecond,
-       abs(cached.duration - source.duration) < 0.001 {
+       abs(cached.duration - source.duration) < 0.001,
+       cached.segments == segments {
       return cached.windows
     }
 
@@ -175,7 +222,7 @@ nonisolated struct ClipPoolBuilder: Sendable {
     let hop = 1 / analysisFramesPerSecond
 
     var windows: [RawMotionWindow] = []
-    for range in windowRanges(forDuration: source.duration) {
+    for range in ranges {
       try Task.checkCancellation()
       let points = try await analyzer.analyze(
         url: source.url,
@@ -198,9 +245,10 @@ nonisolated struct ClipPoolBuilder: Sendable {
           maxWindowsPerVideo: maxWindowsPerVideo,
           framesPerSecond: analysisFramesPerSecond,
           duration: source.duration,
+          segments: segments,
           windows: windows
         ),
-        for: source.videoID
+        for: source
       )
     }
     return windows
@@ -228,17 +276,19 @@ nonisolated struct ClipPoolBuilder: Sendable {
     return values
   }
 
-  private func cacheURL(for videoID: UUID) -> URL? {
-    cacheDirectory?.appendingPathComponent("\(videoID.uuidString).json")
+  /// 区間を指定した解析は、動画全体の解析のキャッシュを上書きしないよう別のファイルに置く。
+  private func cacheURL(for source: ClipPoolSource) -> URL? {
+    let suffix = source.segments.isEmpty ? "" : "-segments"
+    return cacheDirectory?.appendingPathComponent("\(source.videoID.uuidString)\(suffix).json")
   }
 
-  private func loadCache(for videoID: UUID) -> CacheFile? {
-    guard let url = cacheURL(for: videoID), let data = try? Data(contentsOf: url) else { return nil }
+  private func loadCache(for source: ClipPoolSource) -> CacheFile? {
+    guard let url = cacheURL(for: source), let data = try? Data(contentsOf: url) else { return nil }
     return try? JSONDecoder().decode(CacheFile.self, from: data)
   }
 
-  private func saveCache(_ cache: CacheFile, for videoID: UUID) {
-    guard let directory = cacheDirectory, let url = cacheURL(for: videoID) else { return }
+  private func saveCache(_ cache: CacheFile, for source: ClipPoolSource) {
+    guard let directory = cacheDirectory, let url = cacheURL(for: source) else { return }
     try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     if let data = try? JSONEncoder().encode(cache) {
       try? data.write(to: url, options: .atomic)

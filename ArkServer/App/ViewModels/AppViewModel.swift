@@ -61,6 +61,8 @@ final class AppViewModel {
 
   @ObservationIgnored private var cancellables = Set<AnyCancellable>()
   @ObservationIgnored private var sceneExtractionReturnSelection: NavigationSelection = .home
+  /// シーン抽出の画面へ渡したライブラリの動画。採用区間を MV へ送るとき (#129) の動画 ID の手がかりにする。
+  @ObservationIgnored private var sceneExtractionItem: VideoItem?
   @ObservationIgnored private var settingsRouting = SettingsRouting()
 
   convenience init() {
@@ -150,9 +152,45 @@ final class AppViewModel {
       sceneExtractionReturnSelection = selection ?? .home
     }
     selection = .sceneExtraction
+    sceneExtractionItem = item
     Task {
       await sceneExtraction.loadVideo(from: url)
     }
+  }
+
+  /// シーン抽出で採用した区間を，ミュージックビデオの素材として送り，その画面を開きます (#129)．
+  ///
+  /// シーン抽出は動画をファイルの場所で扱うので，ここでライブラリの動画に対応づけます．
+  /// MV 側は受け取った区間の中からだけカットを選びます．
+  func sendAcceptedScenesToMusicVideo() {
+    let sceneExtraction = self.sceneExtraction
+    guard let document = sceneExtraction.videoDocument else {
+      sceneExtraction.errorMessage = "動画が開かれていません．"
+      return
+    }
+    let dataManager = self.dataManager
+    let sourceKey = AcceptedSceneStore.sourceKey(document.url)
+    guard let item = CreativePipeline.libraryVideo(
+      matching: sourceKey,
+      preferred: sceneExtractionItem,
+      in: dataManager.videos,
+      keyForVideo: { item in dataManager.fileURL(for: item).map { AcceptedSceneStore.sourceKey($0) } }
+    ) else {
+      sceneExtraction.errorMessage = "この動画がライブラリに見つかりません．MV の素材にできるのはライブラリの動画だけです．"
+      return
+    }
+    let clips = CreativePipeline.drafts(
+      fromAccepted: sceneExtraction.candidates,
+      videoID: item.id,
+      videoDuration: document.duration
+    )
+    guard !clips.isEmpty else {
+      sceneExtraction.errorMessage = "採用した区間がありません．候補を「採用」にしてから送ってください（1秒未満の区間は送りません）．"
+      return
+    }
+    sceneExtraction.pause()
+    musicVideo.receiveSceneClips(clips)
+    selection = .musicVideo
   }
 
   /// 解析結果を保持したまま，元のライブラリ画面へ戻します．
