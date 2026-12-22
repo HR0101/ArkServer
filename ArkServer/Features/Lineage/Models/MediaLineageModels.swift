@@ -6,6 +6,16 @@ nonisolated enum MediaLineageKind: String, Codable, CaseIterable, Hashable, Send
   case musicVideo
   case proxy
   case manualEdit
+
+  /// 画面に出す種別名。
+  var displayName: String {
+    switch self {
+    case .sceneClip: return "シーンの切り出し"
+    case .musicVideo: return "ミュージックビデオ"
+    case .proxy: return "プロキシ"
+    case .manualEdit: return "手動編集"
+    }
+  }
 }
 
 /// 生成タイムライン上の 1 区間を表す非破壊レシピ要素。

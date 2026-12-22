@@ -35,6 +35,8 @@ struct MediaGridItem: View {
     var onRemoveFromList: (label: String, action: () -> Void)?
 
     @Environment(WatchStateStore.self) private var watchState
+    /// タグと星（#121）。環境に無い画面（プレビューなど）では出さない。
+    @Environment(MediaMetadataStore.self) private var mediaMetadata: MediaMetadataStore?
     @Environment(\.openWindow) private var openWindow
 
     /// お気に入りか。置き場(`WatchStateStore`)へ問い合わせる。
@@ -45,6 +47,26 @@ struct MediaGridItem: View {
 
     @State private var isHovering = false
     @State private var showDeleteConfirmation = false
+    @State private var showTagEditor = false
+
+    private var rating: Int { mediaMetadata?.rating(for: video.id) ?? 0 }
+    private var tags: [String] { mediaMetadata?.tags(for: video.id) ?? [] }
+
+    /// メニューの「星の数」で，いま付いている数に印を付けるための値。複数選択でばらばらなら nil。
+    private var sharedRatingOfTargets: Int? {
+        guard let mediaMetadata else { return nil }
+        let ratings = Set(deletionTargets.map { mediaMetadata.rating(for: $0.id) })
+        return ratings.count == 1 ? ratings.first : nil
+    }
+
+    @State private var showLineage = false
+
+    /// 由来の記録（このメディアの作り方か，このメディアから作ったもの）があるか（#136）。
+    private var hasLineage: Bool {
+        let store = dataManager.lineageStore
+        return store.record(forOutputVideoID: video.id) != nil
+            || !store.derivedRecords(fromSourceVideoID: video.id).isEmpty
+    }
 
     /// サムネイル下端に出す視聴済みバーの割合（0...1）。まだ観ていなければ 0。
     private var watchedFraction: Double {
@@ -152,7 +174,7 @@ struct MediaGridItem: View {
                     }
                 }
 
-            if showTitle || showImportDate {
+            if showTitle || showImportDate || rating > 0 || !tags.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
                     if showTitle {
                         Text(video.originalFilename)
@@ -166,6 +188,10 @@ struct MediaGridItem: View {
                         Text(MediaGridItem.itemFormatter.string(from: video.importDate))
                             .font(.appMicro)
                             .foregroundStyle(.secondary)
+                    }
+
+                    if rating > 0 || !tags.isEmpty {
+                        metadataLine
                     }
                 }
                 .padding(.horizontal, 4)
@@ -209,6 +235,9 @@ struct MediaGridItem: View {
             }
             Button("外部プレイヤーで開く") { onOpenExternal() }
             Button("Finderで表示") { onReveal() }
+            if hasLineage {
+                Button("由来とレシピ…") { showLineage = true }
+            }
             Button("フォルダにエクスポート…") { exportThisItem() }
             Divider()
             if isTrashView {
@@ -216,6 +245,24 @@ struct MediaGridItem: View {
                 Button("完全に削除…", role: .destructive) { showDeleteConfirmation = true }
             } else {
                 Button(isFavorite ? "お気に入りから外す" : "お気に入りに追加") { onToggleFavorite() }
+                if let mediaMetadata {
+                    AppChoiceMenu("星の数") {
+                        ForEach(0...5, id: \.self) { stars in
+                            Button {
+                                mediaMetadata.setRating(stars, for: deletionTargets.map(\.id))
+                            } label: {
+                                HStack {
+                                    Text(stars == 0 ? "評価なし" : RatingFormatting.stars(stars))
+                                    if sharedRatingOfTargets == stars {
+                                        Spacer()
+                                        Image(systemName: "checkmark")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Button("タグと星を編集…") { showTagEditor = true }
+                }
                 AppChoiceMenu("アルバムに移動") {
                     ForEach(moveTargetAlbums) { album in
                         Button(album.name) { onMoveToAlbum(album.id) }
@@ -233,6 +280,18 @@ struct MediaGridItem: View {
                 Button("削除…", role: .destructive) { showDeleteConfirmation = true }
             }
         }
+        .sheet(isPresented: $showTagEditor) {
+            if let mediaMetadata {
+                MediaTagEditorSheet(
+                    items: deletionTargets,
+                    metadata: mediaMetadata,
+                    onClose: { showTagEditor = false }
+                )
+            }
+        }
+        .sheet(isPresented: $showLineage) {
+            MediaLineageSheet(video: video, dataManager: dataManager)
+        }
         .sheet(isPresented: $showDeleteConfirmation) {
             MediaDeletionConfirmationSheet(
                 items: deletionTargets,
@@ -242,6 +301,26 @@ struct MediaGridItem: View {
                 onMoveToSystemTrash: onMoveToSystemTrash
             )
         }
+    }
+
+    /// タイトルの下に出す星とタグ（付いているときだけ）。
+    private var metadataLine: some View {
+        HStack(spacing: 6) {
+            if rating > 0 {
+                Text(RatingFormatting.stars(rating))
+                    .font(.appMicro)
+                    .foregroundStyle(Color.yellow)
+                    .accessibilityLabel("星\(rating)")
+            }
+            if !tags.isEmpty {
+                Text(tags.map { "#\($0)" }.joined(separator: " "))
+                    .font(.appMicro)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+        }
+        .help(tags.isEmpty ? "★\(rating)" : tags.joined(separator: "、"))
     }
 
     /// この1件を選んだフォルダへコピーとして書き出す（元ファイルを万一失っても手元にコピーが残る安全弁）。
@@ -274,6 +353,6 @@ struct MediaGridItem: View {
             durationSeconds: video.duration,
             isFavorite: isFavorite,
             isInTrash: isTrashView
-        )
+        ) + (rating > 0 ? "、星\(rating)" : "") + (tags.isEmpty ? "" : "、タグ \(tags.joined(separator: " "))")
     }
 }

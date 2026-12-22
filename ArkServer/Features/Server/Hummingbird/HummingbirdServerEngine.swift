@@ -151,6 +151,7 @@ nonisolated enum HBRouterFactory {
         }
 
         addLibraryRoutes(to: standard, services: dependencies.library)
+        addCompanionRoutes(to: standard, services: dependencies.library.companion)
         addMediaRoutes(to: standard, library: dependencies.library, media: dependencies.media)
 
         // 削除系は，PIN 認証をオフにしていても「削除時のみ PIN」がオンなら PIN を求める．

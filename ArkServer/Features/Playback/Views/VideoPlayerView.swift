@@ -367,10 +367,15 @@ struct VideoPlayerView: View {
     @State private var cornerControlsActivityID = UUID()
     @State private var isUpNextPanelVisible = false
     @State private var isMiniControlsVisible = false
+    /// 声 / BGM / 環境音のステムミキサーのパネル（#144）。
+    @State private var isStemPanelVisible = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     // マウスドラッグで範囲選択してその領域へズームする状態。
     @State private var videoZoom = MarqueeZoomState()
     @State private var videoMarqueeStart: CGPoint?
     @State private var videoMarqueeCurrent: CGPoint?
+    /// 最後に囲んだ範囲（ズーム前の座標）。範囲ズームの追尾で被写体の枠に使う（#141）。
+    @State private var videoZoomSelection: CGRect?
     @AppStorage(MediaShortcutSettings.versionKey) private var shortcutSettingsVersion = 0
     /// 自動再生・リピート・シャッフル・再生速度。ViewModel が持つのと同じ実体。
     /// AppViewModel が持つ再生設定（@Observable．#109）。トグルの束縛を作るので @Bindable で持つ。
@@ -381,6 +386,8 @@ struct VideoPlayerView: View {
     @State private var scrubPreview = ScrubPreviewGenerator()
     /// なぞっている位置（0...1）。なぞっていなければ nil。
     @State private var scrubHoverFraction: Double?
+    /// ⌥ を押したまま左右になぞって先のフレームをのぞき見る（#139）。
+    @State private var elasticPeek = ElasticPeekScrubController()
     @State private var seekBarWidth: CGFloat = 0
     private let sidebarWidth: CGFloat = 240
     private let triggerWidth: CGFloat = 10
@@ -409,6 +416,7 @@ struct VideoPlayerView: View {
         dataManager: LibraryViewModel,
         watchState: WatchStateStore,
         settings: PlaybackSettings,
+        heatmapStore: HoldBoostHeatmapStore,
         initialStartTime: Double? = nil
     ) {
         self.dataManager = dataManager
@@ -420,6 +428,7 @@ struct VideoPlayerView: View {
                 dataManager: dataManager,
                 watchState: watchState,
                 settings: settings,
+                heatmapStore: heatmapStore,
                 initialStartTime: initialStartTime
             )
         )
@@ -457,6 +466,7 @@ struct VideoPlayerView: View {
             ],
             extraItems: [
                 ("Space 長押し", "押している間だけ速く再生（設定で変更）"),
+                ("⌥ ＋ 左右スワイプ", "先のフレームをのぞき見（⌥ を離すと元の位置へ，Space で移動）"),
                 ("0〜9", "動画の 0%〜90% の位置へジャンプ"),
                 ("?", "ショートカット一覧を表示"),
                 ("画面左端にマウス", "10分割サムネイルを表示"),
@@ -490,12 +500,15 @@ struct VideoPlayerView: View {
         .onChange(of: viewModel.currentVideo.id) { _, _ in
             videoZoom.reset()
             scrubHoverFraction = nil
+            elasticPeek.cancel()
             scrubPreview.prepare(asset: viewModel.currentAsset, videoID: viewModel.currentVideo.id)
         }
         // 一時停止したまま離席したときに画面が点きっぱなしにならないよう、
         // 実際の再生状態をコーディネーター（スリープ抑止の持ち主）へ伝える。
         .onChange(of: viewModel.isPlaybackPlaying) { _, isPlaying in
             coordinator.setPlaybackActive(isPlaying)
+            // 一時停止中の余韻（Living Pause）に入る・出る。
+            viewModel.stemMix.playbackStateChanged(isPlaying: isPlaying, reduceMotion: reduceMotion)
         }
         // 小窓へ移る・戻るとウィンドウのフォーカスが動き、スペースキーを離したことが届かないことがある。
         .onChange(of: pictureInPicture.isActive) { _, _ in
@@ -560,12 +573,32 @@ struct VideoPlayerView: View {
                 resumeNoticeBadge(notice)
             }
 
+            // 続きから観るときの「前回までのあらすじ」(#145)。Return かボタンで飛ばせる。
+            if viewModel.autoRecap.isActive {
+                AutoRecapBadge(
+                    segmentNumber: viewModel.autoRecap.segmentNumber,
+                    segmentCount: viewModel.autoRecap.segmentCount
+                ) {
+                    viewModel.skipAutoRecap()
+                }
+                .padding(24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+
             // 速度・リピート・シャッフル・消音がオンのままなのを，操作の帯が隠れていても分かるようにする。
             // 左上の動画名の下に置く(動画名は操作の帯と同時に出入りするので，重ならないよう下へずらす)。
             SinglePlaybackStatusBadges(settings: viewModel.settings, isMuted: viewModel.isMuted)
                 .padding(.horizontal, 16)
                 .padding(.top, PlayerCornerControls.titlebarClearance + 16 + 32 + 8)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+
+            // 手元の端末で字幕をタップして始めた A-B ループ（#147）。押すとやめる。
+            if let abLoop = viewModel.abLoop {
+                ABLoopBadge(range: abLoop) { viewModel.clearABLoop() }
+                    .padding(.horizontal, 16)
+                    .padding(.top, PlayerCornerControls.titlebarClearance + 16 + 32 + 8 + 32 + 8)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
 
             // スペースキー長押しで速く再生している間だけ「2x ▶▶」を出す。
             HoldBoostIndicatorOverlay(controller: viewModel.holdBoost)
@@ -696,6 +729,12 @@ struct VideoPlayerView: View {
                 ) { layer in
                     pictureInPicture.attach(playerLayer: layer)
                 }
+                // Living Pause（#144）：一時停止中だけ，ゆっくり少し寄せる。再開したらすぐ戻す。
+                .scaleEffect(viewModel.stemMix.livingPause.microZoomScale)
+                .animation(
+                    viewModel.stemMix.livingPause.isActive ? .easeInOut(duration: 8) : .easeOut(duration: 0.35),
+                    value: viewModel.stemMix.livingPause.microZoomScale
+                )
                 .scaleEffect(x: videoZoom.scaleX, y: videoZoom.scaleY, anchor: .topLeading)
                 .offset(videoZoom.offset)
 
@@ -707,6 +746,9 @@ struct VideoPlayerView: View {
                             .contentShape(Rectangle())
                             .gesture(
                                 marqueeZoomGesture(start: $videoMarqueeStart, current: $videoMarqueeCurrent, containerSize: geo.size) { rect in
+                                    if rect.width > 8, rect.height > 8 {
+                                        videoZoomSelection = ZoomLoupeGeometry.contentRect(fromDisplayRect: rect, zoom: videoZoom)
+                                    }
                                     withAnimation(.easeInOut(duration: 0.2)) {
                                         videoZoom.zoom(into: rect, containerSize: geo.size)
                                     }
@@ -720,6 +762,15 @@ struct VideoPlayerView: View {
                         if let s = videoMarqueeStart, let c = videoMarqueeCurrent {
                             MarqueeRectangleShape(start: s, current: c)
                         }
+                        // ズーム中の「追尾」（#141）と「小窓」への切り出し（#142）。
+                        ZoomLoupeControls(
+                            zoom: $videoZoom,
+                            selection: videoZoomSelection,
+                            containerSize: geo.size,
+                            player: viewModel.player,
+                            fillsContainer: viewModel.videoGravity == .resizeAspectFill,
+                            videoID: viewModel.currentVideo.id
+                        )
                     }
                 }
             }
@@ -735,7 +786,13 @@ struct VideoPlayerView: View {
             .allowsHitTesting(false)
 
             // 外部の字幕ファイル（.srt / .vtt）の字幕。下の操作帯が出ても隠れない高さに置く。
-            ExternalSubtitleOverlay(subtitles: viewModel.externalSubtitles, time: viewModel.currentTime)
+            // 手元の端末で字幕を読んでいる間は，Mac の画面には出さない（#147）。
+            if !viewModel.isSubtitleOverlayHidden {
+                ExternalSubtitleOverlay(subtitles: viewModel.externalSubtitles, time: viewModel.currentTime)
+            }
+
+            // 同じ部屋の人が手元から送ったリアクション（#153）。
+            LiveReactionOverlay(companion: remotePlaybackSession.companion)
 
             // 再生・前後移動などのボタンをクリックするとSwiftUIのフォーカスがそちらへ移り、
             // .onKeyPress側の数字キー判定が届かなくなるため、ウィンドウレベルのイベント監視で拾う。
@@ -751,6 +808,42 @@ struct VideoPlayerView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .allowsHitTesting(false)
 
+            // ⌥ を押したまま左右になぞると，再生位置を動かさずに先のフレームを扇状に並べて見せる（#139）。
+            ElasticPeekScrubEventMonitor(controller: elasticPeek) {
+                guard viewModel.player != nil, viewModel.duration > 0 else { return nil }
+                return ElasticPeekScrubContext(
+                    anchorSeconds: viewModel.currentTime,
+                    durationSeconds: viewModel.duration,
+                    chapters: viewModel.chapterPoints,
+                    asset: viewModel.currentAsset,
+                    videoID: viewModel.currentVideo.id
+                )
+            } onCommit: { target in
+                viewModel.seek(toSeconds: target)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .allowsHitTesting(false)
+
+            if elasticPeek.isPresented {
+                ElasticPeekScrubOverlayView(
+                    frames: elasticPeek.frames,
+                    thumbnails: elasticPeek.thumbnails,
+                    speedMultiplier: elasticPeek.speedMultiplier,
+                    anchorSeconds: elasticPeek.anchorSeconds,
+                    previewSeconds: elasticPeek.previewSeconds,
+                    elasticOffset: elasticPeek.elasticOffset,
+                    onCommit: {
+                        if let target = elasticPeek.commit() {
+                            viewModel.seek(toSeconds: target)
+                        }
+                    },
+                    onSnapBack: { elasticPeek.snapBack() }
+                )
+                .padding(.bottom, 120)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                .transition(.opacity)
+            }
+
             if showsCornerControls || showShortcutHelp || isVideoStripVisible {
                 VStack(spacing: 10) {
                     Spacer()
@@ -764,8 +857,44 @@ struct VideoPlayerView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+
+            // ステムミキサーは，操作の帯が隠れても閉じるまで出しておく（フェーダーを動かしながら聴き比べるため）。
+            if isStemPanelVisible {
+                StemMixControlBarView(session: viewModel.stemMix) {
+                    withAnimation(.easeOut(duration: 0.18)) { isStemPanelVisible = false }
+                    isViewFocused = true
+                }
+                .frame(maxWidth: 520)
+                .padding(.trailing, playbackControlsHorizontalPadding)
+                .padding(.bottom, 96)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
         }
         .clipped()
+    }
+
+    /// シークバーを動かしたときに，盛り上がり・章の近くで吸い付かせる (#145)。
+    private var snappingTimeBinding: Binding<Double> {
+        Binding(
+            get: { viewModel.currentTime },
+            set: { viewModel.setScrubPosition($0, trackWidth: Double(seekBarWidth)) }
+        )
+    }
+
+    /// シークバーの上に，盛り上がり（採用したシーン・ストックした場面）の位置を小さく示す。
+    private var climaxMarkers: some View {
+        let duration = max(viewModel.duration, minimumSliderDuration)
+        return ZStack(alignment: .topLeading) {
+            ForEach(Array(viewModel.climaxMarkerSeconds.enumerated()), id: \.offset) { _, seconds in
+                Circle()
+                    .fill(Color.orange.opacity(0.9))
+                    .frame(width: 4, height: 4)
+                    .offset(x: seekBarWidth * min(max(seconds / duration, 0), 1) - 2, y: -5)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     /// 前回の続きから始まったことを数秒だけ知らせる札。
@@ -853,6 +982,8 @@ struct VideoPlayerView: View {
 
     private func handlePlaybackScroll(deltaY: CGFloat) {
         guard abs(deltaY) >= videoStripScrollThreshold else { return }
+        // ⌥ を押してのぞき見ている間のホイールは，のぞき見の操作に使う。
+        guard !elasticPeek.isPresented else { return }
         revealCornerControls()
         guard !viewModel.otherVideos.isEmpty else { return }
         if !isVideoStripVisible {
@@ -900,15 +1031,24 @@ struct VideoPlayerView: View {
                 .frame(minWidth: 48, alignment: .trailing)
 
             Slider(
-                value: Bindable(viewModel).currentTime,
+                value: snappingTimeBinding,
                 in: 0...max(viewModel.duration, minimumSliderDuration)
             ) { isEditing in
                 viewModel.playbackSliderEditingChanged(isEditing: isEditing)
             }
             .tint(.white.opacity(0.92))
+            // 視聴の記録の帯（#143）。記録のある動画だけに出す。
+            .overlay(alignment: .bottom) {
+                if let profile = viewModel.currentHeatmapProfile {
+                    HeatmapStripView(profile: profile)
+                        .frame(height: 3)
+                        .offset(y: 6)
+                }
+            }
             .accessibilityLabel("再生位置")
             .accessibilityValue("\(formatTime(viewModel.currentTime))、全体 \(formatTime(viewModel.duration))")
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { seekBarWidth = $0 }
+            .overlay(alignment: .topLeading) { climaxMarkers }
             .onContinuousHover(coordinateSpace: .local) { phase in
                 handleSeekBarHover(phase)
             }
@@ -978,6 +1118,15 @@ struct VideoPlayerView: View {
                 .disabled(!pictureInPicture.isPossible && !pictureInPicture.isActive)
             }
 
+            PlayerIconButton(
+                systemImage: "slider.vertical.3",
+                isActive: isStemPanelVisible || viewModel.stemMix.isSeparationEnabled,
+                help: isStemPanelVisible ? "ステムミキサーを閉じる" : "ステムミキサー（声・BGM・環境音）",
+                accessibilityLabel: "ステムミキサー"
+            ) {
+                withAnimation(.easeOut(duration: 0.18)) { isStemPanelVisible.toggle() }
+            }
+
             playbackOptionsMenu
         }
         .padding(.horizontal, 14)
@@ -997,6 +1146,24 @@ struct VideoPlayerView: View {
                 ForEach(PlaybackSettings.availableRates, id: \.self) { value in
                     Text(PlaybackSettings.label(forRate: value)).tag(value)
                 }
+            }
+
+            // オートグライド（#143）と時間の予算（#149）。
+            AppChoicePicker("自動テンポ", selection: adaptiveTempoBinding) {
+                ForEach(AdaptiveTempoMode.menuChoices, id: \.self) { mode in
+                    Text(mode.title(durationSeconds: viewModel.duration)).tag(mode)
+                }
+            }
+            if let progress = viewModel.adaptiveTempo.analysisProgress {
+                Text("解析中 \(Int((progress * 100).rounded()))%")
+                    .font(.system(size: 11))
+                    .foregroundStyle(NeomorphicTheme.muted)
+            } else if viewModel.adaptiveTempo.isActive, let status = viewModel.adaptiveTempo.statusText {
+                Text(status)
+                    .font(.system(size: 11))
+                    .foregroundStyle(NeomorphicTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: 260, alignment: .leading)
             }
 
 
@@ -1032,8 +1199,13 @@ struct VideoPlayerView: View {
                     Image(systemName: "captions.bubble")
                         .font(.system(size: 11, weight: .regular))
                 }
-                Text(settings.rateLabel)
-                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                if viewModel.adaptiveTempo.isActive {
+                    Text("自動")
+                        .font(.system(size: 12, weight: .medium))
+                } else {
+                    Text(settings.rateLabel)
+                        .font(.system(size: 12, weight: .medium).monospacedDigit())
+                }
             }
             .foregroundStyle(PlayerChrome.icon)
             .padding(.horizontal, 6)
@@ -1043,7 +1215,7 @@ struct VideoPlayerView: View {
         // メニューの文字がアクセントの青になるのを避け、他のボタンと同じ白にそろえる。
         .tint(PlayerChrome.icon)
         .fixedSize()
-        .help("再生速度・音声・字幕・自動再生")
+        .help("再生速度・自動テンポ・音声・字幕・自動再生")
         .accessibilityLabel("再生の設定")
     }
 
@@ -1151,6 +1323,13 @@ struct VideoPlayerView: View {
     }
 
     /// 速度の変更は ViewModel 経由。再生中のプレイヤーへ即座に効かせる必要がある。
+    private var adaptiveTempoBinding: Binding<AdaptiveTempoMode> {
+        Binding(
+            get: { viewModel.adaptiveTempo.mode },
+            set: { viewModel.setAdaptiveTempoMode($0) }
+        )
+    }
+
     private var rateBinding: Binding<Double> {
         Binding(
             get: { settings.rate },

@@ -1,113 +1,66 @@
 // ArkServer/Features/Playback/MultiView/SpatialFocusAudioMixer.swift
 
-import AVFoundation
+import CoreGraphics
 import Foundation
 
-/// 出力デバイス種別に応じた `AVAudio3DMixingRenderingAlgorithm` 選択 (#150)。
-nonisolated enum AudioOutputRouteKind: Equatable, Sendable {
-    case headphones
-    case builtInSpeakers
-
-    var preferredRenderingAlgorithm: AVAudio3DMixingRenderingAlgorithm {
-        switch self {
-        case .headphones:
-            return .HRTFHQ
-        case .builtInSpeakers:
-            return .equalPowerPanning
-        }
-    }
-}
-
-/// グリッド上の 1 タイルの 3D 音響定位・音量・ボーカル成分比率。
+/// グリッド上の 1 タイルの定位・音量・声の帯域の倍率（#150）。
 nonisolated struct GridTileAudioMix: Equatable, Sendable {
     let tileIndex: Int
-    let position: AVAudio3DPoint
+    /// -1（完全に左）〜 0（中央）〜 +1（完全に右）。カーソルから見たタイルの方向。
+    let pan: Float
+    /// カーソルからの距離で決まる音量の倍率（0.15〜1）。
     let masterGain: Float
-    let vocalStemGain: Float
+    /// 声の帯域に掛ける倍率。フォーカス中のタイルは 1，ほかは距離に応じて下がる。
+    let vocalGain: Float
     let isFocused: Bool
-
-    static func == (lhs: GridTileAudioMix, rhs: GridTileAudioMix) -> Bool {
-        lhs.tileIndex == rhs.tileIndex
-            && lhs.position.x == rhs.position.x
-            && lhs.position.y == rhs.position.y
-            && lhs.position.z == rhs.position.z
-            && lhs.masterGain == rhs.masterGain
-            && lhs.vocalStemGain == rhs.vocalStemGain
-            && lhs.isFocused == rhs.isFocused
-    }
 }
 
-/// `MultiVideoPlayerView` のカーソル連動 3D 音響定位＆フォーカス外ボーカル減衰ミキサ (#150)。
+/// 同時再生のカーソル連動の定位＆フォーカス外の声の減衰（#150）。
+///
+/// カーソルを聞き手の位置とみなし，各タイルの中心がカーソルから見て左右どちらにあるかで定位を，
+/// 距離で音量を決める。カーソルのあるタイル（どのタイルにも入っていなければ最も近いタイル）を
+/// フォーカスとし，それ以外のタイルは声の帯域だけを下げて，フォーカスの声が聞き取りやすいようにする。
 nonisolated struct SpatialFocusAudioMixer: Equatable, Sendable {
-    let rows: Int
-    let columns: Int
-    let outputRoute: AudioOutputRouteKind
-    /// フォーカス外タイルの声成分減衰下限。
+    /// フォーカス外タイルの声の帯域の倍率の下限。
     let offFocusVocalFloor: Float
-    /// 距離減衰の鋭さ。
+    /// 距離による減衰の鋭さ。
     let focusSharpness: Float
 
-    init(
-        rows: Int,
-        columns: Int,
-        outputRoute: AudioOutputRouteKind = .headphones,
-        offFocusVocalFloor: Float = 0.15,
-        focusSharpness: Float = 1.8
-    ) {
-        self.rows = max(1, rows)
-        self.columns = max(1, columns)
-        self.outputRoute = outputRoute
+    init(offFocusVocalFloor: Float = 0.15, focusSharpness: Float = 1.8) {
         self.offFocusVocalFloor = min(max(offFocusVocalFloor, 0), 1)
         self.focusSharpness = max(focusSharpness, 0.2)
     }
 
-    var renderingAlgorithm: AVAudio3DMixingRenderingAlgorithm {
-        outputRoute.preferredRenderingAlgorithm
-    }
+    /// 正規化したカーソル位置（`0...1` × `0...1`）と，正規化したタイルの枠（並びは `players` と同じ）から，
+    /// 全タイルの定位・音量・声の倍率を求める。
+    func computeMix(normalizedCursor: CGPoint, tileFrames: [CGRect]) -> [GridTileAudioMix] {
+        guard !tileFrames.isEmpty else { return [] }
 
-    /// 正規化カーソル座標 `normalizedCursor` (`0...1` x `0...1`) から全タイルの 3D 定位とボーカル減衰を算出する。
-    func computeMix(normalizedCursor: CGPoint, tileCount: Int) -> [GridTileAudioMix] {
-        let count = max(0, min(tileCount, rows * columns))
-        guard count > 0 else { return [] }
+        let cx = Float(min(max(normalizedCursor.x, 0), 1))
+        let cy = Float(min(max(normalizedCursor.y, 0), 1))
+        let cursor = CGPoint(x: CGFloat(cx), y: CGFloat(cy))
 
-        let cx = min(max(Float(normalizedCursor.x), 0), 1)
-        let cy = min(max(Float(normalizedCursor.y), 0), 1)
-
-        var distances: [(index: Int, dist: Float, dx: Float, dy: Float)] = []
-        distances.reserveCapacity(count)
-
-        for idx in 0..<count {
-            let r = idx / columns
-            let c = idx % columns
-            let tileCenterX = (Float(c) + 0.5) / Float(columns)
-            let tileCenterY = (Float(r) + 0.5) / Float(rows)
-            let dx = tileCenterX - cx
-            let dy = tileCenterY - cy
-            let dist = hypot(dx, dy)
-            distances.append((idx, dist, dx, dy))
+        let distances: [Float] = tileFrames.map { frame in
+            hypot(Float(frame.midX) - cx, Float(frame.midY) - cy)
         }
+        let containing = tileFrames.firstIndex { $0.contains(cursor) }
+        let nearest = distances.indices.min { distances[$0] < distances[$1] } ?? 0
+        let focusedIndex = containing ?? nearest
 
-        let focusedIndex = distances.min(by: { $0.dist < $1.dist })?.index ?? 0
-
-        return distances.map { entry in
-            let falloff = exp(-entry.dist * focusSharpness * 2.5)
-            let masterGain = min(max(0.25 + 0.75 * falloff, 0.15), 1.0)
-            let isFocused = (entry.index == focusedIndex)
-            let vocalStemGain = isFocused
-                ? 1.0
-                : max(offFocusVocalFloor, falloff * 0.75)
-
-            // カーソルをリスナー原点 (0,0,0) とみなし、左右パン (X)・奥行き (Z) へ写像。
-            let pos = AVAudio3DPoint(
-                x: entry.dx * 3.0,
-                y: -entry.dy * 1.5,
-                z: -(1.0 + entry.dist * 2.5)
-            )
+        return tileFrames.indices.map { index in
+            let dist = distances[index]
+            let dx = Float(tileFrames[index].midX) - cx
+            let falloff = exp(-dist * focusSharpness * 2.5)
+            let isFocused = (index == focusedIndex)
+            let masterGain: Float = isFocused ? 1.0 : min(max(0.25 + 0.75 * falloff, 0.15), 1.0)
+            let vocalGain: Float = isFocused ? 1.0 : max(offFocusVocalFloor, falloff * 0.75)
+            // 画面の半分ぶん右にあれば完全に右から鳴らす。フォーカス中のタイルは中央寄りに置く。
+            let pan = min(max(dx * 2, -1), 1)
             return GridTileAudioMix(
-                tileIndex: entry.index,
-                position: pos,
+                tileIndex: index,
+                pan: isFocused ? pan * 0.5 : pan,
                 masterGain: masterGain,
-                vocalStemGain: vocalStemGain,
+                vocalGain: vocalGain,
                 isFocused: isFocused
             )
         }

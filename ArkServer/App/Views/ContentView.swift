@@ -90,6 +90,7 @@ struct ContentView: View {
         .environment(viewModel.remotePlaybackSession)
         .environment(appSettings)
         .environment(viewModel.watchState)
+        .environment(viewModel.mediaMetadata)
         .focusedSceneValue(
             \.appMenuContext,
             dataManager.isStorageReady ? appMenuContext : nil
@@ -219,6 +220,7 @@ struct ContentView: View {
                 dataManager: dataManager,
                 watchState: viewModel.watchState,
                 settings: viewModel.playbackSettings,
+                heatmapStore: viewModel.heatmapStore,
                 initialStartTime: playbackCoordinator.singleStartTime
             )
                 .id(current.id)
@@ -327,6 +329,19 @@ struct ContentView: View {
                             onAnalyzeScenes: viewModel.openSceneExtraction
                         )
                             .navigationTitle("再生履歴")
+                    case .smartAlbum(let id):
+                        if let rule = viewModel.mediaMetadata.smartAlbum(id: id) {
+                            LibraryCategoryView(
+                                kind: .smartAlbum(id),
+                                dataManager: dataManager,
+                                onAnalyzeScenes: viewModel.openSceneExtraction
+                            )
+                                .navigationTitle(rule.name)
+                                // 別のスマートアルバムへ移ったら，選択や検索を持ち越さない。
+                                .id(id)
+                        } else {
+                            ContentUnavailableView("スマートアルバムが見つかりません", systemImage: "questionmark.folder")
+                        }
                     case .trash:
                         LibraryCategoryView(
                             kind: .trash,
@@ -337,13 +352,20 @@ struct ContentView: View {
                     case .sceneExtraction:
                         SceneExtractionView(
                             viewModel: viewModel.sceneExtraction,
-                            onClose: viewModel.closeSceneExtraction
+                            onClose: viewModel.closeSceneExtraction,
+                            onSendToMusicVideo: viewModel.sendAcceptedScenesToMusicVideo
                         )
                     case .musicVideo:
                         MusicVideoView(
                             viewModel: viewModel.musicVideo,
                             dataManager: dataManager
                         )
+                    case .sceneSearch:
+                        SceneSearchView(
+                            viewModel: viewModel.sceneSearch,
+                            dataManager: dataManager
+                        )
+                            .navigationTitle("シーン検索")
                     case .albums:
                         AlbumOverviewView(
                             dataManager: dataManager,

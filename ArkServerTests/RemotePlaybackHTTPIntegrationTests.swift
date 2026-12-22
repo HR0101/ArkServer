@@ -354,7 +354,7 @@ final class RemotePlaybackHTTPIntegrationTests: XCTestCase {
             currentVideo: open.current,
             dataManager: library,
             watchState: watchState,
-            settings: playbackSettings
+            settings: playbackSettings, heatmapStore: HoldBoostHeatmapStore(rootURL: FileManager.default.temporaryDirectory, persistenceEnabled: false)
           )
           vm.setupPlayer()
           self.activePlayerVM = vm

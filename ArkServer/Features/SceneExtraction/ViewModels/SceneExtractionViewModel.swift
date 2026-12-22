@@ -63,6 +63,11 @@ final class SceneExtractionViewModel {
     videoDocument?.duration ?? 0
   }
 
+  /// 採用した候補の数。
+  var acceptedCandidateCount: Int {
+    candidates.filter { $0.userLabel == .accepted }.count
+  }
+
   var selectedCandidate: CandidateSegment? {
     guard let selectedCandidateID else { return nil }
     return candidates.first { $0.id == selectedCandidateID }

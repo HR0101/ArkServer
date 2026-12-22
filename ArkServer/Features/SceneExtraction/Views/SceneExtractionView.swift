@@ -7,6 +7,8 @@ struct SceneExtractionView: View {
   /// AppViewModel が持つ状態（#109）．設定とトグルの束縛を作るので @Bindable で受け取る．
   @Bindable var viewModel: SceneExtractionViewModel
   let onClose: () -> Void
+  /// 採用した区間を MV の素材として送る (#129)。
+  let onSendToMusicVideo: () -> Void
   @AppStorage("sceneExtraction.tutorialVersion") private var seenTutorialVersion = 0
   @State private var isShowingTutorial = false
 
@@ -131,6 +133,15 @@ struct SceneExtractionView: View {
           Label("書き出しをキャンセル", systemImage: "xmark.circle")
         }
       }
+
+      Button {
+        onSendToMusicVideo()
+      } label: {
+        Label("採用区間をMVの素材に送る（\(viewModel.acceptedCandidateCount)）", systemImage: "music.note.tv")
+      }
+      .help("採用した区間だけを素材にして，ミュージックビデオの画面で映像を作ります")
+      .accessibilityIdentifier("sceneExtraction.sendToMusicVideo")
+      .disabled(viewModel.videoDocument == nil || viewModel.acceptedCandidateCount == 0)
 
       Button {
         viewModel.exportDataset()

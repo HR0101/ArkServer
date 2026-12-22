@@ -75,4 +75,114 @@ struct StemMixAndLivingPauseTests {
     #expect(controller.ambientLoopGain == LivingPauseController.activeAmbientGain)
     #expect(controller.microZoomScale == 1.0)
   }
+
+  // MARK: - 再生画面へのつなぎ込み（#138 / #144）
+
+  @Test func chunkPlanCoversWholeDurationAndFoldsShortTail() {
+    let plan = StemChunkPlan(duration: 61, chunkLength: 20)
+    // 61 秒 = 20 + 20 + 21（最後の 1 秒は短すぎるので 3 つ目へ含める）。
+    #expect(plan.count == 3)
+    #expect(plan.range(at: 0).start == 0)
+    #expect(plan.range(at: 0).end == 20)
+    #expect(plan.range(at: 2).start == 40)
+    #expect(plan.range(at: 2).end == 61)
+    #expect(plan.index(containing: 60.5) == 2)
+    #expect(plan.index(containing: 61.5) == nil)
+
+    let longTail = StemChunkPlan(duration: 65, chunkLength: 20)
+    #expect(longTail.count == 4)
+    #expect(longTail.range(at: 3).start == 60)
+    #expect(longTail.range(at: 3).end == 65)
+
+    #expect(StemChunkPlan(duration: 0).count == 0)
+    #expect(StemChunkPlan(duration: 5, chunkLength: 20).count == 1)
+  }
+
+  @Test func chunkPlanSeparatesFromPlayheadThenWrapsAround() {
+    let plan = StemChunkPlan(duration: 100, chunkLength: 20)
+    #expect(plan.nextIndex(excluding: [], priorityTime: 45) == 2)
+    #expect(plan.nextIndex(excluding: [2], priorityTime: 45) == 3)
+    #expect(plan.nextIndex(excluding: [2, 3, 4], priorityTime: 45) == 0)
+    #expect(plan.nextIndex(excluding: [0, 1, 2, 3, 4], priorityTime: 45) == nil)
+    // 範囲外の位置は端へ寄せる。
+    #expect(plan.nextIndex(excluding: [], priorityTime: 500) == 4)
+    #expect(plan.nextIndex(excluding: [], priorityTime: -3) == 0)
+  }
+
+  @Test func crossSplitTargetsFollowHandleAndAvoidHalfLockedVocals() {
+    // 境界が真ん中なら左右同じ割合（等パワー）。
+    let center = StemCrossSplitTargets.targets(
+      leftVisibleFraction: 0.5, mode: .blend, stemsEnabled: true, bothStemsReady: true
+    )
+    #expect(abs(center.left.original - center.right.original) < 0.001)
+    #expect(center.left.useStems && center.right.useStems)
+
+    // 左が全部見えていれば左の音だけ。
+    let leftOnly = StemCrossSplitTargets.targets(
+      leftVisibleFraction: 1, mode: .blend, stemsEnabled: false, bothStemsReady: false
+    )
+    #expect(abs(leftOnly.left.original - 1) < 0.001)
+    #expect(abs(leftOnly.right.original) < 0.001)
+    #expect(!leftOnly.left.useStems)
+
+    // 左ボーカル固定：左の声は常に 1、右の声は 0。伴奏は境界に従う。
+    let locked = StemCrossSplitTargets.targets(
+      leftVisibleFraction: 0.2, mode: .vocalLockSwapLeft, stemsEnabled: true, bothStemsReady: true
+    )
+    #expect(locked.left.voice == 1)
+    #expect(locked.right.voice == 0)
+    #expect(locked.right.music > locked.left.music)
+    #expect(locked.left.useStems && locked.right.useStems)
+
+    // 片方の分離が済んでいないうちは、ボーカル固定を効かせず、両方とも元の音を配合する。
+    let notReady = StemCrossSplitTargets.targets(
+      leftVisibleFraction: 0.2, mode: .vocalLockSwapLeft, stemsEnabled: true, bothStemsReady: false
+    )
+    #expect(!notReady.left.useStems && !notReady.right.useStems)
+    #expect(abs(notReady.left.original - center.left.original) > 0.01)
+  }
+
+  @Test func activityTimelineMeasuresSpeechShareAndClimax() {
+    let rate = 100.0
+    // 0.5 秒（50 サンプル）ごとに、声だけ → 音楽だけ（大きい）。
+    let voice = [Float](repeating: 0.5, count: 50) + [Float](repeating: 0, count: 50)
+    let music = [Float](repeating: 0, count: 50) + [Float](repeating: 1, count: 50)
+    let effects = [Float](repeating: 0, count: 100)
+    let levels = StemActivityTimeline.levels(voice: voice, music: music, effects: effects, sampleRate: rate)
+    #expect(levels.count == 2)
+
+    var timeline = StemActivityTimeline()
+    timeline.record(startTime: 10, levels: levels)
+    let speaking = timeline.sample(at: 10.2)
+    #expect(abs(speaking.speech - 1) < 0.001)
+    let loud = timeline.sample(at: 10.7)
+    #expect(loud.speech < 0.001)
+    #expect(loud.climax > speaking.climax)
+    // 測っていない位置は中立。
+    #expect(timeline.sample(at: 3) == .neutral)
+  }
+
+  @Test func livingPauseLoopUsesAudioJustBeforeThePause() {
+    // 区間 20〜40 秒の 30 秒で止めた → 22〜30 秒（区間の先頭から 2 秒目から 8 秒）。
+    let window = StemLivingPauseLoop.window(pauseTime: 30, chunkStart: 20, chunkEnd: 40)
+    #expect(window?.start == 2)
+    #expect(window?.duration == 8)
+
+    // 区間の頭で止めた（直前が短い）ときは、区間の先頭から取る。
+    let atHead = StemLivingPauseLoop.window(pauseTime: 20.5, chunkStart: 20, chunkEnd: 40)
+    #expect(atHead?.start == 0)
+    #expect(atHead?.duration == 8)
+
+    #expect(StemLivingPauseLoop.window(pauseTime: 1, chunkStart: 0, chunkEnd: 1)?.duration == nil)
+  }
+
+  @Test func sourceLevelLowersOnlyTheOriginalTrack() {
+    let settings = AudioTapSettings()
+    settings.update(volume: 0.8, isMuted: false, pan: 0)
+    settings.setSourceLevel(0.25)
+    #expect(abs(settings.gains.left - 0.2) < 0.001)
+    #expect(abs(settings.channelGains.left - 0.8) < 0.001)
+    settings.setSourceLevel(.nan)
+    #expect(abs(settings.gains.left - 0.8) < 0.001)
+  }
 }

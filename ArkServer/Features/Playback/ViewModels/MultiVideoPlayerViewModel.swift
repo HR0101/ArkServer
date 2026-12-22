@@ -48,8 +48,61 @@ final class MultiVideoPlayerViewModel {
     }
 
     var tileAudio: [TileAudio] = []
+
+    // MARK: 分割比較（#138）
+
+    /// 2 本を重ね，境界ハンドルで左右の見える割合を変える表示。
+    private(set) var isCompareMode = false
+    /// 画面のうち左（1 本目）の動画が見えている割合（0〜1）。音の配合もこれで決まる。
+    var compareLeftFraction: Double = 0.5
+    /// ボーカル・伴奏の配合モード。
+    var crossSplitMode: StemCrossSplitMode = .blend
+    /// 2 本それぞれの音を，声と伴奏に分けて鳴らす係。比較表示の間だけ作る。
+    private(set) var stemMixers: [StemPlaybackMixer] = []
+    @ObservationIgnored private var pansBeforeCompare: [Float]?
+
+    /// 比較表示は 2 本のときだけ使える。
+    var canCompare: Bool { players.count == 2 && tapSettings.count == 2 }
+
+    /// 声と伴奏に分けた音を使うか。オンにすると 2 本とも分離を始める。
+    var isCompareStemEnabled: Bool {
+        get { stemMixers.first?.isSeparationEnabled ?? false }
+        set { stemMixers.forEach { $0.setSeparationEnabled(newValue) } }
+    }
+
+    /// 2 本とも，いまの位置で分けた音を鳴らせるか（ボーカル固定モードはこのときだけ効く）。
+    var areBothStemsPlayable: Bool {
+        stemMixers.count == 2 && stemMixers.allSatisfy { $0.canPlayStemsAtPlayhead }
+    }
     /// 処理タップへ値を渡す箱。`tileAudio` と同じ並び。
     @ObservationIgnored private var tapSettings: [AudioTapSettings] = []
+
+    // MARK: 空間フォーカス（#150）
+    /// カーソルのあるタイルへ音を寄せ，ほかのタイルの声を下げる。
+    private(set) var isSpatialFocusEnabled = false
+    /// 空間フォーカスでいま聴いているタイル（枠を光らせる）。
+    private(set) var spatialFocusedIndex: Int?
+    @ObservationIgnored private var spatialMix: [GridTileAudioMix] = []
+    @ObservationIgnored private var lastNormalizedCursor: CGPoint?
+    @ObservationIgnored private let spatialMixer = SpatialFocusAudioMixer()
+
+    // MARK: 声紋レーダー・オートディレクター（#151）
+    /// 各タイルの声の大きさのレーンを出す。
+    private(set) var isVoiceRadarVisible = false
+    /// 話している動画を自動で大きく映す（2 人が同時に話せば 2 分割）。
+    private(set) var isAutoDirectorEnabled = false
+    /// オートディレクターがいま選んでいる並び。nil ならいつものグリッド。
+    private(set) var directorLayout: AutoDirectorLayout?
+    /// 各動画の声の大きさ（並びは `players` と同じ）。解析は先頭から少しずつ進む。
+    private(set) var vocalEnvelopes: [VocalEnvelope] = []
+    private(set) var isAnalyzingVoice = false
+    @ObservationIgnored private var voiceAnalysisTask: Task<Void, Never>?
+    @ObservationIgnored private var directorTask: Task<Void, Never>?
+    @ObservationIgnored private var director = VoiceprintAutoDirector()
+    /// 声の解析を同時に走らせる本数（デコードと音分類が重いので絞る）。
+    nonisolated private static let maxConcurrentVoiceAnalyses = 2
+    /// オートディレクターが声の大きさを見る間隔（10Hz）。
+    private static let directorTickInterval: Duration = .milliseconds(100)
 
     init(videos: [VideoItem], dataManager: LibraryViewModel, holdBoost: HoldBoostController? = nil) {
         self.holdBoost = holdBoost ?? HoldBoostController()
@@ -118,7 +171,14 @@ final class MultiVideoPlayerViewModel {
     func applyTileAudio(at index: Int) {
         guard tileAudio.indices.contains(index), tapSettings.indices.contains(index) else { return }
         let tile = tileAudio[index]
-        tapSettings[index].update(volume: tile.volume, isMuted: tile.isMuted, pan: tile.pan)
+        // 空間フォーカス中は，カーソルからの距離で音量を掛け，定位はカーソルから見た方向にする。
+        let mix = isSpatialFocusEnabled && spatialMix.indices.contains(index) ? spatialMix[index] : nil
+        tapSettings[index].update(
+            volume: tile.volume * (mix?.masterGain ?? 1),
+            isMuted: tile.isMuted,
+            pan: mix?.pan ?? tile.pan
+        )
+        tapSettings[index].updateVocalGain(mix?.vocalGain ?? 1)
     }
 
     /// 全タイルの定位を、いまの並びから決まる既定値へ戻す（音量・ミュートはそのまま）。
@@ -234,13 +294,249 @@ final class MultiVideoPlayerViewModel {
         group.resetTimelineAlignment(seekTo: 0)
     }
 
+    /// 分割比較の表示を切り替える。比較中は定位を中央にそろえ（左右の振り分けは境界の位置で決まる），
+    /// やめたら元の定位へ戻す。
+    func setCompareMode(_ enabled: Bool) {
+        guard enabled != isCompareMode else { return }
+        if enabled {
+            guard canCompare else { return }
+            pansBeforeCompare = tileAudio.map(\.pan)
+            for index in tileAudio.indices {
+                tileAudio[index].pan = 0
+                applyTileAudio(at: index)
+            }
+            stemMixers = players.indices.map { index in
+                // 元の音の処理タップは同時再生が先に挟んでいるので，同じ設定（tapSettings）を共有して使う。
+                let mixer = StemPlaybackMixer(channel: tapSettings[index], attachesSourceTap: false)
+                mixer.targetProvider = { [weak self] _ in
+                    self?.compareTarget(for: index) ?? .passthrough
+                }
+                mixer.bind(player: players[index])
+                return mixer
+            }
+            isCompareMode = true
+        } else {
+            stemMixers.forEach { $0.unbind() }
+            stemMixers = []
+            if let pans = pansBeforeCompare {
+                for index in tileAudio.indices where index < pans.count {
+                    tileAudio[index].pan = pans[index]
+                    applyTileAudio(at: index)
+                }
+            }
+            pansBeforeCompare = nil
+            isCompareMode = false
+        }
+    }
+
+    /// 境界の位置と配合モードから，`index` 本目の音の目標値を決める。
+    private func compareTarget(for index: Int) -> StemMixTarget {
+        let targets = StemCrossSplitTargets.targets(
+            leftVisibleFraction: compareLeftFraction,
+            mode: crossSplitMode,
+            stemsEnabled: isCompareStemEnabled,
+            bothStemsReady: areBothStemsPlayable
+        )
+        return index == 0 ? targets.left : targets.right
+    }
+
     func cleanup() {
+        stemMixers.forEach { $0.unbind() }
+        stemMixers = []
+        isCompareMode = false
         audioAlignmentTask?.cancel()
         audioAlignmentTask = nil
+        voiceAnalysisTask?.cancel()
+        voiceAnalysisTask = nil
+        directorTask?.cancel()
+        directorTask = nil
         holdBoost.reset()
         // 一度も作っていなければ，片付けのためだけに作らない。
         createdGroup?.cleanup()
         players.removeAll()
+    }
+}
+
+// MARK: - 空間フォーカス（#150）
+
+extension MultiVideoPlayerViewModel {
+    /// いま画面に出ているタイルの枠（画面全体を `0...1` × `0...1` とした座標。並びは `players` と同じ）。
+    var tileFrames: [CGRect] {
+        let count = tileAudio.count
+        if let directorLayout {
+            return MultiViewStageLayout.directedFrames(count: count, layout: directorLayout)
+        }
+        return MultiViewStageLayout.gridFrames(rows: MultiPlayerLayout.rows(for: count), count: count)
+    }
+
+    func setSpatialFocusEnabled(_ enabled: Bool) {
+        guard enabled != isSpatialFocusEnabled else { return }
+        isSpatialFocusEnabled = enabled
+        if enabled {
+            // まだカーソルが乗っていなければ，画面の中央にいるものとして始める。
+            updateSpatialMix(cursor: lastNormalizedCursor ?? CGPoint(x: 0.5, y: 0.5))
+        } else {
+            spatialMix = []
+            spatialFocusedIndex = nil
+            for index in tileAudio.indices { applyTileAudio(at: index) }
+        }
+    }
+
+    /// 画面上のカーソル位置（画面全体を `0...1` とした座標）を受け取る。
+    /// カーソルが画面から外れても最後の位置を保つ（操作の帯へ動かしたときに音が跳ねないように）。
+    func updateSpatialFocus(normalizedCursor: CGPoint) {
+        lastNormalizedCursor = normalizedCursor
+        guard isSpatialFocusEnabled else { return }
+        updateSpatialMix(cursor: normalizedCursor)
+    }
+
+    private func updateSpatialMix(cursor: CGPoint) {
+        spatialMix = spatialMixer.computeMix(normalizedCursor: cursor, tileFrames: tileFrames)
+        let focused = spatialMix.first(where: \.isFocused)?.tileIndex
+        if focused != spatialFocusedIndex { spatialFocusedIndex = focused }
+        for index in tileAudio.indices { applyTileAudio(at: index) }
+    }
+}
+
+// MARK: - 声紋レーダー・オートディレクター（#151）
+
+extension MultiVideoPlayerViewModel {
+    func setVoiceRadarVisible(_ visible: Bool) {
+        isVoiceRadarVisible = visible
+        if visible { startVoiceAnalysisIfNeeded() }
+    }
+
+    func setAutoDirectorEnabled(_ enabled: Bool) {
+        guard enabled != isAutoDirectorEnabled else { return }
+        isAutoDirectorEnabled = enabled
+        if enabled {
+            startVoiceAnalysisIfNeeded()
+            director = VoiceprintAutoDirector(initialPlayerIndex: loudestSpeakerIndex() ?? 0)
+            setDirectorLayout(director.currentLayout)
+            startDirectorLoop()
+        } else {
+            directorTask?.cancel()
+            directorTask = nil
+            setDirectorLayout(nil)
+        }
+    }
+
+    /// 各プレイヤーのいまの再生位置での声の大きさ（dB）。まだ解析していない・再生できない動画は無音とみなす。
+    func currentVocalLevels() -> [Double] {
+        players.indices.map { index in
+            guard vocalEnvelopes.indices.contains(index),
+                  createdGroup?.failedPlayerIndices.contains(index) != true else {
+                return Double(VocalEnvelope.floorDecibels)
+            }
+            let time = players[index].currentTime().seconds
+            return Double(vocalEnvelopes[index].decibels(at: time) ?? VocalEnvelope.floorDecibels)
+        }
+    }
+
+    /// 声のレーン 1 本ぶんの高さ（`0...1`）を，共通の時間軸を `columns` 等分して求める。まだ解析していない列は nil。
+    /// 音声同期でずらしている動画も，共通の時間軸に合わせて描く。
+    func voiceLaneLevels(playerIndex: Int, columns: Int) -> [Float?] {
+        guard vocalEnvelopes.indices.contains(playerIndex), columns > 0, commonDuration > 0 else { return [] }
+        let envelope = vocalEnvelopes[playerIndex]
+        let mappings = createdGroup?.timelineMappings ?? []
+        let mapping = mappings.indices.contains(playerIndex) ? mappings[playerIndex] : nil
+        let columnDuration = commonDuration / Double(columns)
+        return (0..<columns).map { column in
+            let start = Double(column) * columnDuration
+            let end = start + columnDuration
+            let localStart = mapping?.videoTime(forLogicalTime: start) ?? start
+            let localEnd = mapping?.videoTime(forLogicalTime: end) ?? end
+            guard let peak = envelope.peakDecibels(from: localStart, to: localEnd) else { return nil }
+            return Self.laneHeight(decibels: peak)
+        }
+    }
+
+    /// dB をレーンの高さ（`0...1`）にする。-60dB 以下は 0。
+    nonisolated static func laneHeight(decibels: Float) -> Float {
+        min(max((decibels + 60) / 60, 0), 1)
+    }
+
+    private func loudestSpeakerIndex() -> Int? {
+        let levels = currentVocalLevels()
+        guard let best = levels.indices.max(by: { levels[$0] < levels[$1] }),
+              levels[best] >= director.voiceActivityFloorDB else { return nil }
+        return best
+    }
+
+    private func startVoiceAnalysisIfNeeded() {
+        guard voiceAnalysisTask == nil, vocalEnvelopes.isEmpty, !sourceURLs.isEmpty else { return }
+        vocalEnvelopes = Array(repeating: VocalEnvelope(), count: sourceURLs.count)
+        isAnalyzingVoice = true
+        let urls = sourceURLs
+        let sink: @Sendable (Int, Int, [Float]) async -> Void = { [weak self] index, startFrame, values in
+            await self?.receiveVocalEnvelope(index: index, startFrame: startFrame, values: values)
+        }
+        voiceAnalysisTask = Task { [weak self] in
+            await Self.analyzeVoices(urls: urls, sink: sink)
+            guard let self, !Task.isCancelled else { return }
+            self.isAnalyzingVoice = false
+        }
+    }
+
+    private func receiveVocalEnvelope(index: Int, startFrame: Int, values: [Float]) {
+        guard vocalEnvelopes.indices.contains(index) else { return }
+        vocalEnvelopes[index].write(values, startingAt: startFrame)
+    }
+
+    /// 動画ごとの声の解析を，`maxConcurrentVoiceAnalyses` 本ずつ進める。
+    nonisolated private static func analyzeVoices(
+        urls: [URL],
+        sink: @escaping @Sendable (Int, Int, [Float]) async -> Void
+    ) async {
+        await withTaskGroup(of: Void.self) { group in
+            var next = 0
+            while next < min(maxConcurrentVoiceAnalyses, urls.count) {
+                let index = next
+                group.addTask {
+                    await VocalEnvelopeAnalyzer.analyze(url: urls[index]) { startFrame, values in
+                        await sink(index, startFrame, values)
+                    }
+                }
+                next += 1
+            }
+            while await group.next() != nil {
+                guard next < urls.count, !Task.isCancelled else { continue }
+                let index = next
+                group.addTask {
+                    await VocalEnvelopeAnalyzer.analyze(url: urls[index]) { startFrame, values in
+                        await sink(index, startFrame, values)
+                    }
+                }
+                next += 1
+            }
+        }
+    }
+
+    private func startDirectorLoop() {
+        directorTask?.cancel()
+        directorTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: Self.directorTickInterval)
+                guard !Task.isCancelled, let self else { return }
+                self.tickDirector()
+            }
+        }
+    }
+
+    /// 10Hz で呼ぶ。いまの声の大きさをオートディレクターに渡し，選ばれた並びを画面へ出す。
+    func tickDirector(timestamp: Double = ProcessInfo.processInfo.systemUptime) {
+        guard isAutoDirectorEnabled else { return }
+        let frame = VocalEnvelopeFrame(timestamp: timestamp, vocalDecibels: currentVocalLevels())
+        setDirectorLayout(director.evaluate(frame: frame))
+    }
+
+    private func setDirectorLayout(_ layout: AutoDirectorLayout?) {
+        guard layout != directorLayout else { return }
+        directorLayout = layout
+        // タイルの位置が変わったので，空間フォーカスの定位も測り直す。
+        if isSpatialFocusEnabled {
+            updateSpatialMix(cursor: lastNormalizedCursor ?? CGPoint(x: 0.5, y: 0.5))
+        }
     }
 }
 

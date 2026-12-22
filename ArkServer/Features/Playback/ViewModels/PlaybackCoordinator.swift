@@ -20,6 +20,7 @@ final class PlaybackCoordinator {
         case continueWatching
         case history
         case trash
+        case smartAlbum(UUID)
     }
 
     struct LibraryReturnState {
@@ -248,6 +249,7 @@ struct PlaybackTourSession: Identifiable, Equatable {
     case mix(Mood)
     case timed
     case highlights
+    case autoRemix
   }
   enum Mood: String, CaseIterable {
     case short = "短く楽しむ"
@@ -274,6 +276,7 @@ struct PlaybackTourSession: Identifiable, Equatable {
     case .mix(let mood): return mood.rawValue
     case .timed: return "時間ぴったり再生"
     case .highlights: return "ストックした場面"
+    case .autoRemix: return "おまかせリミックス"
     }
   }
 
@@ -381,6 +384,51 @@ struct PlaybackTourSession: Identifiable, Equatable {
     return PlaybackTourSession(kind: .highlights, entries: entries)
   }
 
+  /// 視聴の傾向から好みの場面を選び，`seconds` 秒ほどにつなぐ (#135)。
+  ///
+  /// 候補は，シーン抽出で採用した区間・ストックした場面・見直した場面。
+  /// 見直し・保存した区間は点を上げ，飛ばした区間は点を下げる（シグナルは動画ごとに数える）。お気に入りの動画も少し優先する。
+  static func autoRemix(
+    videos: [VideoItem],
+    urlForVideo: (VideoItem) -> URL?,
+    favoriteIDs: Set<UUID>,
+    events: [WatchBehaviorEvent],
+    seconds: Double = 180,
+    defaults: UserDefaults = .standard
+  ) throws -> PlaybackTourSession {
+    guard seconds.isFinite, seconds > 0 else { throw PlaybackTourError.invalidRange }
+    let available = eligibleVideos(videos)
+    let byID = Dictionary(uniqueKeysWithValues: available.map { ($0.id, $0) })
+    let accepted = try AcceptedSceneStore.load(defaults: defaults)
+    let stocked = try AcceptedSceneStore.load(defaults: defaults, key: HighlightStore.defaultsKey)
+
+    var candidates: [VirtualClipDraft] = []
+    for video in available {
+      guard let url = urlForVideo(video) else { continue }
+      let key = AcceptedSceneStore.sourceKey(url)
+      candidates += CreativePipeline.drafts(
+        fromAccepted: accepted[key] ?? [], videoID: video.id, videoDuration: video.duration)
+      // ストックした場面は点の目安が無いので，採用シーンの中くらいの点として扱う。
+      candidates += CreativePipeline.drafts(
+        fromAccepted: stocked[key] ?? [], videoID: video.id, videoDuration: video.duration
+      ).map {
+        VirtualClipDraft(sourceVideoID: $0.sourceVideoID, startSeconds: $0.startSeconds,
+          endSeconds: $0.endSeconds, label: "ストックした場面", score: 0.5)
+      }
+    }
+    let learner = AutoRemixPreferenceLearner(events: events.filter { byID[$0.videoID] != nil })
+    candidates += learner.signalClips { byID[$0]?.duration }
+
+    let remix = learner.composeAutoRemix(
+      candidates: candidates, favoriteVideoIDs: favoriteIDs, targetTotalDurationSeconds: seconds)
+    let entries = remix.compactMap { clip -> PlaybackTourEntry? in
+      guard let video = byID[clip.sourceVideoID] else { return nil }
+      return PlaybackTourEntry(id: clip.id, video: video, start: clip.startSeconds, end: clip.endSeconds)
+    }
+    guard !entries.isEmpty else { throw PlaybackTourError.noRemixMaterial }
+    return PlaybackTourSession(kind: .autoRemix, entries: entries, requestedSeconds: seconds)
+  }
+
   private static func eligibleVideos(_ videos: [VideoItem]) -> [VideoItem] {
     var seen = Set<UUID>()
     return videos.filter {
@@ -396,6 +444,7 @@ enum PlaybackTourError: LocalizedError {
   case noMoodMatches
   case noHighlights
   case noScenes
+  case noRemixMaterial
   case invalidRange
   case missingFile
   case unplayable
@@ -407,6 +456,7 @@ enum PlaybackTourError: LocalizedError {
     case .noHighlights: return "ストックした場面がありません．再生中に「場面を保存」を押してください．"
     case .noVideos: return "再生時間が分かる動画がありません．動画を含む一覧から開始してください．"
     case .noScenes: return "採用済みのシーンがありません．動画の「シーン抽出」で区間を採用してから，もう一度開始してください．"
+    case .noRemixMaterial: return "好みの場面がまだありません．再生中に見直したり「場面を保存」したり，シーン抽出で区間を採用したりすると，リミックスに使えるようになります．"
     case .invalidRange: return "有効な再生区間がありません．シーンの開始・終了位置を確認してください．"
     case .missingFile: return "元の動画が見つかりません．保存先を接続するか，次の項目へ進んでください．"
     case .unplayable: return "この動画を再生できません．ファイル形式を確認するか，次の項目へ進んでください．"

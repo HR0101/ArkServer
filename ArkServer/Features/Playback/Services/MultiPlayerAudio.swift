@@ -13,11 +13,22 @@ import MediaToolbox
 /// 音声スレッドはブロックしてはいけないためロックを取らない。
 /// 受け渡すのは整列済みの Float 2つだけで、これらの読み書きは分割されない。
 /// 更新の反映が数ミリ秒遅れても、音量つまみの操作としては問題にならない。
-final class AudioTapSettings: @unchecked Sendable {
+nonisolated final class AudioTapSettings: @unchecked Sendable {
     private var leftGain: Float = 1
     private var rightGain: Float = 1
+    /// 元の音声トラックを鳴らす割合（0〜1）。ステムミキサー（#138 / #144）が、分けた成分の音へ
+    /// 切り替えるときに元の音を下げるのに使う。普段は 1 のまま。
+    private var sourceLevel: Float = 1
 
-    var gains: (left: Float, right: Float) { (leftGain, rightGain) }
+    /// 元の音声トラックに掛けるゲイン（音量・ミュート・定位・元の音の割合）。
+    var gains: (left: Float, right: Float) { (leftGain * sourceLevel, rightGain * sourceLevel) }
+
+    /// 音量・ミュート・定位だけのゲイン。分けた成分の音（ステム）にも同じ音量・定位を掛けるために使う。
+    var channelGains: (left: Float, right: Float) { (leftGain, rightGain) }
+
+    func setSourceLevel(_ level: Float) {
+        sourceLevel = level.isFinite ? min(max(level, 0), 1) : 1
+    }
 
     /// `pan` は -1（完全に左）〜 0（中央）〜 +1（完全に右）。
     func update(volume: Float, isMuted: Bool, pan: Float) {
@@ -26,6 +37,17 @@ final class AudioTapSettings: @unchecked Sendable {
         leftGain = base * min(1, 1 - clampedPan)
         rightGain = base * min(1, 1 + clampedPan)
     }
+
+    private var vocalGainValue: Float = 1
+    /// 声の帯域に掛ける倍率（1 でそのまま）。空間フォーカスでフォーカス外のタイルの声を下げる（#150）。
+    var vocalGain: Float { vocalGainValue }
+
+    func updateVocalGain(_ gain: Float) {
+        vocalGainValue = min(max(gain, 0), 1)
+    }
+
+    /// 音声スレッドだけが触る処理の状態（フィルタの記憶・前回のゲイン）。
+    let renderState = TileAudioRenderState()
 }
 
 enum MultiPlayerAudio {
@@ -39,7 +61,7 @@ enum MultiPlayerAudio {
             clientInfo: clientInfo,
             init: tapInit,
             finalize: tapFinalize,
-            prepare: nil,
+            prepare: tapPrepare,
             unprepare: nil,
             process: tapProcess
         )
@@ -964,6 +986,13 @@ private let tapFinalize: MTAudioProcessingTapFinalizeCallback = { tap in
     Unmanaged<AudioTapSettings>.fromOpaque(storage).release()
 }
 
+private let tapPrepare: MTAudioProcessingTapPrepareCallback = { tap, _, processingFormat in
+    // 声の帯域のフィルタは標本化周波数で係数が変わるので，ここで受け取っておく。
+    let storage = MTAudioProcessingTapGetStorage(tap)
+    let settings = Unmanaged<AudioTapSettings>.fromOpaque(storage).takeUnretainedValue()
+    settings.renderState.prepare(sampleRate: processingFormat.pointee.mSampleRate)
+}
+
 private let tapProcess: MTAudioProcessingTapProcessCallback = {
     tap, numberFrames, _, bufferListInOut, numberFramesOut, flagsOut in
 
@@ -975,42 +1004,82 @@ private let tapProcess: MTAudioProcessingTapProcessCallback = {
     let storage = MTAudioProcessingTapGetStorage(tap)
     let settings = Unmanaged<AudioTapSettings>.fromOpaque(storage).takeUnretainedValue()
     let gains = settings.gains
+    let vocalGain = settings.vocalGain
+    let state = settings.renderState
+    // 前回のバッファの終わりのゲインから今回の値へ，1 バッファかけて移す（空間フォーカスでは絶えず変わる）。
+    let startGains = state.gainRampStart(to: gains)
 
     let buffers = UnsafeMutableAudioBufferListPointer(bufferListInOut)
     let frameCount = Int(numberFramesOut.pointee)
 
     if buffers.count >= 2 {
         // 非インターリーブ（チャンネルごとに別バッファ）。AVFoundation の既定はこちら。
-        applyGain(gains.left, to: buffers[0], frameCount: frameCount)
-        applyGain(gains.right, to: buffers[1], frameCount: frameCount)
+        if let left = buffers[0].mData?.assumingMemoryBound(to: Float.self),
+           let right = buffers[1].mData?.assumingMemoryBound(to: Float.self) {
+            let count = min(frameCount, floatCount(of: buffers[0]), floatCount(of: buffers[1]))
+            state.attenuateVocals(left: left, right: right, stride: 1, frameCount: count, targetGain: vocalGain)
+        }
+        applyGain(from: startGains.left, to: gains.left, buffer: buffers[0], frameCount: frameCount)
+        applyGain(from: startGains.right, to: gains.right, buffer: buffers[1], frameCount: frameCount)
     } else if let buffer = buffers.first {
         if buffer.mNumberChannels == 2 {
-            applyInterleavedStereoGain(gains, to: buffer, frameCount: frameCount)
+            if let samples = buffer.mData?.assumingMemoryBound(to: Float.self) {
+                let count = min(frameCount, floatCount(of: buffer) / 2)
+                state.attenuateVocals(left: samples, right: samples + 1, stride: 2, frameCount: count, targetGain: vocalGain)
+            }
+            applyInterleavedStereoGain(from: startGains, to: gains, buffer: buffer, frameCount: frameCount)
         } else {
+            if let samples = buffer.mData?.assumingMemoryBound(to: Float.self) {
+                let count = min(frameCount, floatCount(of: buffer))
+                state.attenuateVocals(left: samples, right: nil, stride: 1, frameCount: count, targetGain: vocalGain)
+            }
             // モノラル音声は左右へ分けようがないので、音量だけ反映する。
-            applyGain((gains.left + gains.right) / 2, to: buffer, frameCount: frameCount)
+            applyGain(
+                from: (startGains.left + startGains.right) / 2,
+                to: (gains.left + gains.right) / 2,
+                buffer: buffer,
+                frameCount: frameCount
+            )
         }
     }
 }
 
-private func applyGain(_ gain: Float, to buffer: AudioBuffer, frameCount: Int) {
+private func floatCount(of buffer: AudioBuffer) -> Int {
+    Int(buffer.mDataByteSize) / MemoryLayout<Float>.size
+}
+
+/// `start` から `end` へ，バッファの中で少しずつゲインを変えながら掛ける。
+private func applyGain(from start: Float, to end: Float, buffer: AudioBuffer, frameCount: Int) {
     guard let data = buffer.mData else { return }
     let samples = data.assumingMemoryBound(to: Float.self)
-    let count = min(frameCount, Int(buffer.mDataByteSize) / MemoryLayout<Float>.size)
+    let count = min(frameCount, floatCount(of: buffer))
+    guard count > 0 else { return }
+    let step = (end - start) / Float(count)
+    var gain = start
     for i in 0..<count {
+        gain += step
         samples[i] *= gain
     }
 }
 
-private func applyInterleavedStereoGain(_ gains: (left: Float, right: Float), to buffer: AudioBuffer, frameCount: Int) {
+private func applyInterleavedStereoGain(
+    from start: (left: Float, right: Float),
+    to end: (left: Float, right: Float),
+    buffer: AudioBuffer,
+    frameCount: Int
+) {
     guard let data = buffer.mData else { return }
     let samples = data.assumingMemoryBound(to: Float.self)
-    let available = Int(buffer.mDataByteSize) / MemoryLayout<Float>.size
-    let count = min(frameCount * 2, available)
-    var i = 0
-    while i + 1 < count {
-        samples[i] *= gains.left
-        samples[i + 1] *= gains.right
-        i += 2
+    let frames = min(frameCount, floatCount(of: buffer) / 2)
+    guard frames > 0 else { return }
+    let leftStep = (end.left - start.left) / Float(frames)
+    let rightStep = (end.right - start.right) / Float(frames)
+    var left = start.left
+    var right = start.right
+    for frame in 0..<frames {
+        left += leftStep
+        right += rightStep
+        samples[frame * 2] *= left
+        samples[frame * 2 + 1] *= right
     }
 }
