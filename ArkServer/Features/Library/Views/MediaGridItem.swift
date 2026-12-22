@@ -45,6 +45,14 @@ struct MediaGridItem: View {
 
     @State private var isHovering = false
     @State private var showDeleteConfirmation = false
+    @State private var showLineage = false
+
+    /// 由来の記録（このメディアの作り方か，このメディアから作ったもの）があるか（#136）。
+    private var hasLineage: Bool {
+        let store = dataManager.lineageStore
+        return store.record(forOutputVideoID: video.id) != nil
+            || !store.derivedRecords(fromSourceVideoID: video.id).isEmpty
+    }
 
     /// サムネイル下端に出す視聴済みバーの割合（0...1）。まだ観ていなければ 0。
     private var watchedFraction: Double {
@@ -209,6 +217,9 @@ struct MediaGridItem: View {
             }
             Button("外部プレイヤーで開く") { onOpenExternal() }
             Button("Finderで表示") { onReveal() }
+            if hasLineage {
+                Button("由来とレシピ…") { showLineage = true }
+            }
             Button("フォルダにエクスポート…") { exportThisItem() }
             Divider()
             if isTrashView {
@@ -232,6 +243,9 @@ struct MediaGridItem: View {
                 Divider()
                 Button("削除…", role: .destructive) { showDeleteConfirmation = true }
             }
+        }
+        .sheet(isPresented: $showLineage) {
+            MediaLineageSheet(video: video, dataManager: dataManager)
         }
         .sheet(isPresented: $showDeleteConfirmation) {
             MediaDeletionConfirmationSheet(

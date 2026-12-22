@@ -14,6 +14,7 @@ iPhone アプリやブラウザ UI が使っている HTTP API の一覧です�
   - [視聴状態同期](#視聴状態同期)
   - [Mac リモコン再生](#mac-リモコン再生)
   - [サーバー制御](#サーバー制御)
+  - [ローカル MCP（AI クライアント向け）](#ローカル-mcpai-クライアント向け)
 - [認証とセキュリティ](#認証とセキュリティ)
 
 ## 認証ポリシー
@@ -95,6 +96,21 @@ PIN 認証が有効なときは，**次の 5 ルートを除く全エンドポ�
 |---|---|---|---|
 | GET | `/server/status` | 通常保護 | 稼働時間（`uptime`）やアップロード上限（`maxUploadBytes`）を取得（JSON） |
 | POST | `/server/shutdown` | **削除系保護** | HTTP サーバーを完全終了 |
+
+### ローカル MCP（AI クライアント向け）
+
+| メソッド | パス | 認可 | 説明 |
+|---|---|---|---|
+| POST | `/mcp` | 通常保護 | [MCP](https://modelcontextprotocol.io/)（Model Context Protocol）の JSON-RPC 2.0 メッセージを 1 件受け取り，`application/json` で応答する（Streamable HTTP の JSON 応答のみ．セッション ID・SSE はなし）．通知（`id` なし）は本文なしの `202`．道具は読み取りだけ：`search_library`（ファイル名で検索），`list_albums`，`get_media_lineage`（派生メディアの元動画と区間），`export_timeline`（レシピを FCPXML / EDL で返す．素材はファイル名だけで，Mac のファイルの場所は含めない）．リソース：`arkserver://library/summary`，`arkserver://lineage/records` |
+| GET | `/mcp` | 通常保護 | サーバーからの通知の経路（SSE）は持たないため，常に `405`（`Allow: POST`） |
+
+PIN は `X-Auth-PIN` か `Authorization: Bearer <PIN>` で渡します．たとえば Claude Code からは次のように登録します（同じ Mac なら `localhost`，LAN の別の Mac からは Mac の IP アドレスか `<名前>.local`）．
+
+```bash
+claude mcp add --transport http ark http://localhost:8080/mcp --header "X-Auth-PIN: <PIN>"
+```
+
+ポート番号は Mac アプリのサーバー画面に出ているものを使います．ほかの API と同じく LAN 内・平文 HTTP 前提で，Host / Origin の検証も同じように効きます．
 
 ---
 

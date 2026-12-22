@@ -423,6 +423,8 @@ class ServerViewModel: NSObject, NetServiceDelegate {
     private func makeHummingbirdLibraryServices(dataManager: LibraryViewModel) -> HBLibraryServices {
         let scanner = variantScanner
         let remote = remotePlaybackSession
+        // 系譜はメインスレッドを経ずに読める写しを渡す（MCP の応答がアプリの画面に引きずられないように）。
+        let lineageSnapshot = dataManager.lineageStore.snapshotRecords
         return HBLibraryServices(
             snapshot: { dataManager.snapshotLibrary.value },
             fileMetadata: { dataManager.fileMetadata(for: $0) },
@@ -482,7 +484,8 @@ class ServerViewModel: NSObject, NetServiceDelegate {
             },
             remoteCommand: { command in
                 await MainActor.run { remote.perform(command) }
-            }
+            },
+            lineage: { lineageSnapshot.value }
         )
     }
 
