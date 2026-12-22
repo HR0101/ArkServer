@@ -40,16 +40,9 @@ struct MediaShortcutSettingsSection: View {
 
     private var hasDuplicateAssignments: Bool {
         _ = settingsVersion
-        let libraryDuplicates = hasDuplicateKeys(in: MediaShortcutAction.libraryActions)
-        // 差分切り替え再生は動画のキーもそのまま使うので、まとめて重複を見る。
-        let videoDuplicates = hasDuplicateKeys(in: MediaShortcutAction.videoActions + MediaShortcutAction.variantActions)
-        let photoDuplicates = hasDuplicateKeys(in: MediaShortcutAction.photoActions)
-        return libraryDuplicates || videoDuplicates || photoDuplicates
-    }
-
-    private func hasDuplicateKeys(in actions: [MediaShortcutAction]) -> Bool {
-        let rawValues = actions.flatMap { MediaShortcutSettings.keys(for: $0).map(\.rawValue) }
-        return Set(rawValues).count != rawValues.count
+        return MediaShortcutAction.conflictGroups.contains { group in
+            !MediaShortcutAction.duplicateKeys(in: group, keysFor: MediaShortcutSettings.keys(for:)).isEmpty
+        }
     }
 }
 
