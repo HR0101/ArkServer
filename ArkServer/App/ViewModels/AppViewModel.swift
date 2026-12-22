@@ -37,6 +37,8 @@ final class AppViewModel {
   /// 視聴位置と再生履歴。実体はサーバーの WebSyncStore なので
   /// ブラウザ UI・iPhone・Android と同じ記録を共有する。
   let watchState: WatchStateStore
+  /// 動画のタグ・星評価・スマートアルバム（#121）。実体は watchState と同じ WebSyncStore。
+  let mediaMetadata: MediaMetadataStore
   /// 自動再生・リピート・シャッフル・再生速度（端末ごとの好みなので同期しない）。
   let playbackSettings = PlaybackSettings()
   /// シーン抽出画面の状態（画面を開くまで遅延生成 #109）。
@@ -58,6 +60,17 @@ final class AppViewModel {
     return created
   }
   var isMusicVideoLoaded: Bool { _musicVideo != nil }
+
+  /// シーン検索の索引づくりと検索結果（画面を開くまで遅延生成 #109）。
+  /// 画面を離れても裏の解析を続けられるよう，ここが持つ（#130）。
+  @ObservationIgnored private var _sceneSearch: SceneSearchViewModel?
+  var sceneSearch: SceneSearchViewModel {
+    if let existing = _sceneSearch { return existing }
+    let created = SceneSearchViewModel()
+    _sceneSearch = created
+    return created
+  }
+  var isSceneSearchLoaded: Bool { _sceneSearch != nil }
 
   @ObservationIgnored private var cancellables = Set<AnyCancellable>()
   @ObservationIgnored private var sceneExtractionReturnSelection: NavigationSelection = .home
@@ -90,6 +103,7 @@ final class AppViewModel {
     self.webServerManager = webServerManager
     self.appSettings = appSettings
     self.watchState = WatchStateStore(store: webServerManager.syncStore)
+    self.mediaMetadata = MediaMetadataStore(store: webServerManager.syncStore)
 
     // ServerViewModel は @Observable（#109）。稼働中かと URL が変わるたびに，書き換わったあとの値を写す。
     ObservationChangeWatcher.watch { [weak webServerManager] in

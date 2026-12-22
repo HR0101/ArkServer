@@ -594,6 +594,47 @@ final class HummingbirdServerTests: XCTestCase {
     }
   }
 
+  /// ローカル MCP（#137）．ほかの API と同じ PIN 認証と Host/Origin 検証を通り，JSON-RPC を JSON で返す．
+  func testMCPRequiresPINAndAnswersJSONRPC() async throws {
+    try await withServer { server in
+      let initialize = #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#
+      let anonymous = try await send(server, method: "POST", path: "/mcp", body: initialize)
+      XCTAssertEqual(anonymous.status, 401)
+
+      let crossOrigin = try await send(
+        server, method: "POST", path: "/mcp",
+        headers: Self.pinHeader.merging(["Origin": "http://evil.example"]) { $1 }, body: initialize
+      )
+      XCTAssertEqual(crossOrigin.status, 403)
+
+      let reply = try await send(server, method: "POST", path: "/mcp", headers: Self.pinHeader, body: initialize)
+      XCTAssertEqual(reply.status, 200)
+      XCTAssertEqual(reply.headers["content-type"], "application/json")
+      let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(reply.body.utf8)) as? [String: Any])
+      XCTAssertEqual((object["result"] as? [String: Any])?["protocolVersion"] as? String, "2025-06-18")
+
+      // Authorization: Bearer <PIN> でも通る（MCP クライアントの一般的な渡し方）．
+      let bearer = try await send(
+        server, method: "POST", path: "/mcp",
+        headers: ["Authorization": "Bearer \(Self.testPIN)"],
+        body: #"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#
+      )
+      XCTAssertEqual(bearer.status, 200)
+      XCTAssertTrue(bearer.body.contains("search_library"))
+
+      let notification = try await send(
+        server, method: "POST", path: "/mcp", headers: Self.pinHeader,
+        body: #"{"jsonrpc":"2.0","method":"notifications/initialized"}"#
+      )
+      XCTAssertEqual(notification.status, 202)
+      XCTAssertEqual(notification.body, "")
+
+      let stream = try await send(server, path: "/mcp", headers: Self.pinHeader)
+      XCTAssertEqual(stream.status, 405)
+      XCTAssertEqual(stream.headers["allow"], "POST")
+    }
+  }
+
   func testAlbumsListsCountsWithoutTrashedVideos() async throws {
     try await withServer { server in
       let seeded = seedLibrary(server)

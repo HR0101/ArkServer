@@ -228,9 +228,15 @@ extension LibraryViewModel {
 
     @discardableResult
     func importMedia(from sourceURL: URL, to albumID: UUID, customFilename: String? = nil, saveImmediately: Bool = true) async -> Bool {
-        guard let targetAlbum = albums.first(where: { $0.id == albumID }) else { return false }
+        await importMediaItem(from: sourceURL, to: albumID, customFilename: customFilename, saveImmediately: saveImmediately) != nil
+    }
+
+    /// `importMedia` と同じ。追加した項目を返す（MV の書き出しが，由来の記録に新しい ID を使う #136）。失敗したら nil。
+    @discardableResult
+    func importMediaItem(from sourceURL: URL, to albumID: UUID, customFilename: String? = nil, saveImmediately: Bool = true) async -> VideoItem? {
+        guard let targetAlbum = albums.first(where: { $0.id == albumID }) else { return nil }
         guard let newItem = await LibraryViewModel.buildImportedItem(from: sourceURL, targetAlbumType: targetAlbum.type, downloadStorageURL: downloadStorageURL, customFilename: customFilename, copyIntoManagedStorage: (customFilename == nil && importCopiesFiles) ? videoStorageURL : nil) else {
-            return false
+            return nil
         }
 
         videos.append(newItem)
@@ -242,7 +248,7 @@ extension LibraryViewModel {
         }
 
         if saveImmediately { saveData() }
-        return true
+        return newItem
     }
 
     /// ファイルのコピー・メタデータ抽出だけを行い、videos/albums には一切触れない。MainActor に一切

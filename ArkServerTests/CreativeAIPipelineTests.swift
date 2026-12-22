@@ -20,18 +20,9 @@ struct CreativeAIPipelineTests {
         #expect(coordinator.stage == .queuedForMusicVideo(totalDurationSeconds: 8))
     }
 
-    @Test func semanticSearchAndAutoRemixLearnerRankPreferredScenesHighest() {
+    // シーン検索の索引は SceneSemanticSearchTests で確かめる（#130）．
+    @Test func autoRemixLearnerRanksPreferredScenesHighest() {
         let vid = UUID()
-        let docA = SemanticSceneDocument(id: UUID(), videoID: vid, timestampSeconds: 42, embedding: [1.0, 0.0, 0.0], tags: ["guitar", "solo"])
-        let docB = SemanticSceneDocument(id: UUID(), videoID: vid, timestampSeconds: 90, embedding: [0.0, 1.0, 0.0], tags: ["crowd"])
-
-        var index = SceneSemanticSearchIndex()
-        index.upsert(docA)
-        index.upsert(docB)
-
-        let hits = index.search(queryEmbedding: [0.98, 0.05, 0.0], keywords: ["solo"])
-        #expect(hits.first?.document.id == docA.id)
-
         let clipA = VirtualClipDraft(id: UUID(), sourceVideoID: vid, startSeconds: 10, endSeconds: 20, label: "Repeated", score: 0.5)
         let clipB = VirtualClipDraft(id: UUID(), sourceVideoID: vid, startSeconds: 50, endSeconds: 60, label: "Skipped", score: 0.7)
 
