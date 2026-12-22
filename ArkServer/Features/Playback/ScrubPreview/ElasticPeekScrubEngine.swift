@@ -54,14 +54,6 @@ nonisolated struct ElasticPeekScrubEngine: Equatable, Sendable {
         self.maxSpeed = max(maxSpeed, self.minSpeed)
     }
 
-    @MainActor
-    init(durationSeconds: Double, chapters: [ChapterPoint]) {
-        self.init(
-            durationSeconds: durationSeconds,
-            chapterSeconds: chapters.map { CMTimeGetSeconds($0.time) }
-        )
-    }
-
     /// ピーク操作開始：現在の再生位置をアンカーとして記録し、要求世代を進める。
     mutating func beginPeek(at anchorSeconds: Double) {
         let clampedAnchor = clampTime(anchorSeconds)
@@ -81,7 +73,7 @@ nonisolated struct ElasticPeekScrubEngine: Equatable, Sendable {
         dragDeltaX: Double,
         trackWidth: Double = 420.0
     ) -> (previewSeconds: Double, speedMultiplier: Double, crossedChapterSeconds: Double?) {
-        guard case .peeking(let anchorSeconds, _, _) = phase else {
+        guard case .peeking(let anchorSeconds, let previousPreview, _) = phase else {
             return (0, minSpeed, nil)
         }
 
@@ -100,7 +92,7 @@ nonisolated struct ElasticPeekScrubEngine: Equatable, Sendable {
             speedMultiplier: speedMultiplier
         )
 
-        let crossed = detectCrossedChapter(previewSeconds: nextPreview)
+        let crossed = detectCrossedChapter(from: previousPreview, to: nextPreview)
         return (nextPreview, speedMultiplier, crossed)
     }
 
@@ -155,14 +147,20 @@ nonisolated struct ElasticPeekScrubEngine: Equatable, Sendable {
         chapterSeconds.last(where: { $0 <= seconds + 0.05 })
     }
 
-    private mutating func detectCrossedChapter(previewSeconds: Double) -> Double? {
-        guard let candidate = chapterSeconds.min(by: {
-            abs($0 - previewSeconds) < abs($1 - previewSeconds)
-        }) else {
-            return nil
+    /// 前回のプレビュー位置から今回の位置までの間にあるチャプターを探す。
+    /// 素早く引くと 1 回で数秒以上進むので，近さだけで判定すると境界を飛び越えて鳴らないことがある。
+    private mutating func detectCrossedChapter(from previous: Double, to next: Double) -> Double? {
+        let lower = min(previous, next)
+        let upper = max(previous, next)
+        let passed = chapterSeconds.filter { $0 >= lower - 0.05 && $0 <= upper + 0.05 }
+        // 前に鳴らした境界から十分離れたら，次にまた通ったときは鳴らす。
+        if let last = lastCrossedChapterSeconds, !passed.contains(last), abs(next - last) > 0.75 {
+            lastCrossedChapterSeconds = nil
         }
-        guard abs(candidate - previewSeconds) <= 0.75 else { return nil }
-        if lastCrossedChapterSeconds == candidate {
+        // 同じ境界の上で行き来しているあいだは繰り返し鳴らさない。
+        guard let candidate = passed
+            .filter({ $0 != lastCrossedChapterSeconds })
+            .min(by: { abs($0 - next) < abs($1 - next) }) else {
             return nil
         }
         lastCrossedChapterSeconds = candidate
@@ -194,11 +192,12 @@ final class GenerationStampedPeekThumbnailCoordinator {
         _ frames: [PeekStripFrame],
         onImage: @escaping @MainActor (Int, UInt64, CGImage) -> Void
     ) {
-        guard let latestGeneration = frames.last?.generation else { return }
-        if latestGeneration != activeGeneration {
-            generator?.cancelAllCGImageGeneration()
-            activeGeneration = latestGeneration
-        }
+        guard !frames.isEmpty else { return }
+        // 要求ごとに自前の世代を進め，前の要求のデコードは捨てる。
+        // フレームの `generation` はピーク操作ごとに 0 から数え直すので，それを世代に使うと前の操作の結果と見分けられない。
+        generator?.cancelAllCGImageGeneration()
+        activeGeneration &+= 1
+        let latestGeneration = activeGeneration
         guard let generator else { return }
         let times = frames.map { NSValue(time: CMTime(seconds: $0.seconds, preferredTimescale: 600)) }
         var indexByRequestedMs: [Int64: Int] = [:]
