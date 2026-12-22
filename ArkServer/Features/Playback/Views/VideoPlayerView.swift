@@ -560,6 +560,18 @@ struct VideoPlayerView: View {
                 resumeNoticeBadge(notice)
             }
 
+            // 続きから観るときの「前回までのあらすじ」(#145)。Return かボタンで飛ばせる。
+            if viewModel.autoRecap.isActive {
+                AutoRecapBadge(
+                    segmentNumber: viewModel.autoRecap.segmentNumber,
+                    segmentCount: viewModel.autoRecap.segmentCount
+                ) {
+                    viewModel.skipAutoRecap()
+                }
+                .padding(24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+
             // 速度・リピート・シャッフル・消音がオンのままなのを，操作の帯が隠れていても分かるようにする。
             // 左上の動画名の下に置く(動画名は操作の帯と同時に出入りするので，重ならないよう下へずらす)。
             SinglePlaybackStatusBadges(settings: viewModel.settings, isMuted: viewModel.isMuted)
@@ -768,6 +780,29 @@ struct VideoPlayerView: View {
         .clipped()
     }
 
+    /// シークバーを動かしたときに，盛り上がり・章の近くで吸い付かせる (#145)。
+    private var snappingTimeBinding: Binding<Double> {
+        Binding(
+            get: { viewModel.currentTime },
+            set: { viewModel.setScrubPosition($0, trackWidth: Double(seekBarWidth)) }
+        )
+    }
+
+    /// シークバーの上に，盛り上がり（採用したシーン・ストックした場面）の位置を小さく示す。
+    private var climaxMarkers: some View {
+        let duration = max(viewModel.duration, minimumSliderDuration)
+        return ZStack(alignment: .topLeading) {
+            ForEach(Array(viewModel.climaxMarkerSeconds.enumerated()), id: \.offset) { _, seconds in
+                Circle()
+                    .fill(Color.orange.opacity(0.9))
+                    .frame(width: 4, height: 4)
+                    .offset(x: seekBarWidth * min(max(seconds / duration, 0), 1) - 2, y: -5)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
     /// 前回の続きから始まったことを数秒だけ知らせる札。
     /// 何も出さずに途中から再生すると、不具合と区別がつかない。
     private func resumeNoticeBadge(_ notice: String) -> some View {
@@ -900,7 +935,7 @@ struct VideoPlayerView: View {
                 .frame(minWidth: 48, alignment: .trailing)
 
             Slider(
-                value: Bindable(viewModel).currentTime,
+                value: snappingTimeBinding,
                 in: 0...max(viewModel.duration, minimumSliderDuration)
             ) { isEditing in
                 viewModel.playbackSliderEditingChanged(isEditing: isEditing)
@@ -909,6 +944,7 @@ struct VideoPlayerView: View {
             .accessibilityLabel("再生位置")
             .accessibilityValue("\(formatTime(viewModel.currentTime))、全体 \(formatTime(viewModel.duration))")
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { seekBarWidth = $0 }
+            .overlay(alignment: .topLeading) { climaxMarkers }
             .onContinuousHover(coordinateSpace: .local) { phase in
                 handleSeekBarHover(phase)
             }

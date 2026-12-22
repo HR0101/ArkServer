@@ -27,6 +27,15 @@ final class VideoPlayerViewModel {
     let settings: PlaybackSettings
     /// 「◯:◯◯ から再開しました」の一時表示。nil のときは出さない。
     var resumeNotice: String?
+    /// 続きから観るときに流す「前回までのあらすじ」(#145)。
+    let autoRecap = AutoRecapController()
+    /// シークバーに印を付ける盛り上がりの位置（秒）。採用したシーンとストックした場面から作る (#145)。
+    private(set) var climaxMarkerSeconds: [Double] = []
+    /// いま開いている動画の，採用したシーンとストックした場面。
+    @ObservationIgnored private var climaxScenes: [CandidateSegment] = []
+    /// シークバーの吸着点（盛り上がり・シーンの頭・章）。
+    @ObservationIgnored private var snapAnchors: [MagneticSnapAnchor] = []
+    @ObservationIgnored private var snapEngine: MagneticClimaxScrubberEngine?
     /// いま観ている動画がお気に入りか。
     /// ビューは `dataManager` を監視していない（巨大な配列の更新で再描画が走らないよう
     /// ただの let で持っている）ので、表示に要る分だけここへ写しておく。
@@ -218,6 +227,8 @@ final class VideoPlayerViewModel {
                 self.chapterPoints.append(chapterPoint)
                 self.chapterPoints.sort { $0.percentage < $1.percentage }
             }
+            // 章が揃ったら吸着点に加える。
+            self.rebuildSnapAnchors()
         }
     }
 
@@ -231,6 +242,7 @@ final class VideoPlayerViewModel {
         externalSubtitles.reset()
         resumeNoticeTask?.cancel()
         resumeNotice = nil
+        autoRecap.cancel()
         chapterGenerationTask?.cancel()
         cancelLoopBlackFrameAnalysis()
         analyzedLoopVideoIDs.removeAll()
@@ -261,7 +273,8 @@ final class VideoPlayerViewModel {
 
     func seek(by seconds: Double) {
         guard let player else { return }
-        let baseSeconds = player.currentTime().seconds
+        // あらすじの途中なら，あらすじの位置ではなく続きの位置から動かす。
+        let baseSeconds = autoRecap.resumeSeconds ?? player.currentTime().seconds
         guard baseSeconds.isFinite else { return }
         seek(toSeconds: baseSeconds + seconds)
     }
@@ -330,6 +343,61 @@ final class VideoPlayerViewModel {
         isSliderEditing = isEditing
         guard !isEditing else { return }
         seek(toSeconds: currentTime)
+    }
+
+    // MARK: - 盛り上がりへの吸着と前回までのあらすじ (#145)
+
+    /// シークバーを動かしたときの位置。盛り上がり・シーンの頭・章の近くなら吸い付かせ，
+    /// 吸い付いた瞬間にトラックパッドを鳴らす。`trackWidth` はシークバーの幅（ポイント）。
+    func setScrubPosition(_ rawSeconds: Double, trackWidth: Double) {
+        let radius = MagneticClimaxScrubberEngine.snapRadiusSeconds(durationSeconds: duration, trackWidth: trackWidth)
+        guard ClimaxRecapSettings().isSnapEnabled, !snapAnchors.isEmpty, radius > 0 else {
+            currentTime = rawSeconds
+            return
+        }
+        // 幅が変わったら作り直す（同じ幅なら，続けて同じ点に吸い付いている間は鳴らさないよう使い回す）。
+        if snapEngine == nil || abs((snapEngine?.snapRadiusSeconds ?? 0) - radius) > radius * 0.25 {
+            snapEngine = MagneticClimaxScrubberEngine(anchors: snapAnchors, snapRadiusSeconds: radius)
+        }
+        guard var engine = snapEngine else { return }
+        let resolution = engine.resolveScrub(rawSeconds: rawSeconds, durationSeconds: duration)
+        snapEngine = engine
+        currentTime = resolution.resolvedSeconds
+        if resolution.shouldTriggerHaptic { ClimaxSnapFeedback.perform() }
+    }
+
+    /// あらすじを飛ばして，すぐ続きから観る。
+    func skipAutoRecap() {
+        autoRecap.skip()
+    }
+
+    /// 開いた動画の採用シーン・ストックした場面を読み直す。
+    private func loadClimaxScenes(for video: VideoItem) {
+        climaxScenes = dataManager.fileURL(for: video).map { ClimaxSceneLoader.scenes(for: $0) } ?? []
+        climaxMarkerSeconds = ClimaxAnchorBuilder.anchors(
+            scenes: climaxScenes, chapterSeconds: [], durationSeconds: video.duration
+        ).filter { $0.kind == .climaxPeak }.map(\.timestamp)
+        // この時点の章はまだ前の動画のもの（作り直しは後から届く）なので入れない。
+        rebuildSnapAnchors(includesChapters: false)
+    }
+
+    private func rebuildSnapAnchors(includesChapters: Bool = true) {
+        let chapterSeconds = includesChapters ? chapterPoints.map { CMTimeGetSeconds($0.time) } : []
+        snapAnchors = ClimaxAnchorBuilder.anchors(
+            scenes: climaxScenes, chapterSeconds: chapterSeconds, durationSeconds: effectiveDuration
+        )
+        snapEngine = nil
+    }
+
+    /// 続きから観るときのあらすじ。設定がオフ，前回からあまり空いていない，材料が無いときは nil。
+    private func makeRecapPlan(for video: VideoItem, resume: Double, lastWatchedAt: Date?) -> AutoRecapPlan? {
+        guard ClimaxRecapSettings().isRecapEnabled,
+              ClimaxRecapSettings.shouldOfferRecap(lastWatchedAt: lastWatchedAt) else { return nil }
+        // ネタバレしないよう，続きの位置より前で終わる場面だけを使う（`AutoRecapPlanner` が切り詰める）。
+        return AutoRecapPlanner.buildPlan(
+            highlights: ClimaxAnchorBuilder.recapHighlights(scenes: climaxScenes),
+            lastWatchedPosition: resume
+        ).map(ClimaxAnchorBuilder.mergingOverlaps)
     }
 
     /// 再生する動画を差し替える。
@@ -819,6 +887,10 @@ final class VideoPlayerViewModel {
 
     /// 履歴に積み、前回の続きがあればそこへ飛ばす。
     private func startWatching(_ video: VideoItem, on player: AVPlayer) {
+        autoRecap.cancel()
+        // 履歴に積む前に，前回いつまで観ていたかを控える（あらすじを流すかの判断に使う）。
+        let lastWatchedAt = watchState.progressRecordedAt(for: video.id)
+        loadClimaxScenes(for: video)
         watchState.recordHistory(videoID: video.id)
         reloadMediaSelections(for: video)
         // 取り込み時にコピーした動画には元のフォルダが無いので，隣の字幕は探さない（手で選べる）。
@@ -829,6 +901,8 @@ final class VideoPlayerViewModel {
         refreshFavoriteState()
         refreshNowPlaying()
 
+        // 位置を指定して開いたとき（続きからではない）は，あらすじを流さない。
+        let isExplicitStart = pendingInitialStartTime != nil
         let savedResume = pendingInitialStartTime ?? watchState.resumeSeconds(for: video.id, duration: video.duration)
         pendingInitialStartTime = nil
         let resume: Double?
@@ -846,13 +920,19 @@ final class VideoPlayerViewModel {
             resumeNotice = nil
             return
         }
+        // 続きから観るとき，しばらく空いていたら先に「前回までのあらすじ」を流す (#145)。
+        // ループ再生の区間指定中は区間の外へ出られないので流さない。
+        let recapPlan = (savedResume != nil && !isExplicitStart && activeLoopPlaybackRange == nil)
+            ? makeRecapPlan(for: video, resume: resume, lastWatchedAt: lastWatchedAt)
+            : nil
+        let startSeconds = recapPlan?.segments.first?.startSeconds ?? resume
         // seek 完了を待たずに currentTime を進めておく。シークバーが一瞬 0 に戻るのを防ぐ。
-        currentTime = resume
+        currentTime = startSeconds
         // 完了までの間に届く「移動前の再生位置」で視聴位置を上書きしないよう蓋をする。
         // 別のシークに割り込まれた場合も finished: false で必ず呼ばれるので開けっ放しにならない。
         isRestoringPosition = true
         player.seek(
-            to: CMTime(seconds: resume, preferredTimescale: 600),
+            to: CMTime(seconds: startSeconds, preferredTimescale: 600),
             toleranceBefore: .zero,
             toleranceAfter: .zero
         ) { [weak self] _ in
@@ -862,7 +942,16 @@ final class VideoPlayerViewModel {
                 self.isRestoringPosition = false
             }
         }
-        if savedResume != nil { showResumeNotice(seconds: resume) }
+        if let recapPlan {
+            resumeNotice = nil
+            autoRecap.begin(plan: recapPlan, player: player) { [weak self] seconds in
+                guard let self, self.currentVideo.id == video.id else { return }
+                self.seek(toSeconds: seconds)
+                self.showResumeNotice(seconds: seconds)
+            }
+        } else if savedResume != nil {
+            showResumeNotice(seconds: resume)
+        }
     }
 
     /// 勝手に途中から始まったように見えないよう、再開位置を数秒だけ知らせる。
@@ -882,7 +971,8 @@ final class VideoPlayerViewModel {
 
     /// いま観ている位置を保管庫へ書く。`force` でないと間引かれる。
     private func recordCurrentProgress(force: Bool) {
-        let seconds = currentTime
+        // あらすじの間は，続きの位置のまま（あらすじの位置で視聴位置を巻き戻さない）。
+        let seconds = autoRecap.resumeSeconds ?? currentTime
         guard seconds.isFinite, seconds > 0 else { return }
         watchState.recordProgress(
             videoID: currentVideo.id,
@@ -1010,7 +1100,8 @@ final class VideoPlayerViewModel {
 
     func seek(toSeconds seconds: Double) {
         guard let player = player else { return }
-        // 自分でシークしたなら、もう再開位置へ戻す途中ではない。
+        // 自分でシークしたなら、もう再開位置へ戻す途中ではない。あらすじもそこでやめる。
+        autoRecap.cancel()
         isRestoringPosition = false
         isRestartingLoop = false
         let effectiveDuration = player.currentItem?.duration.seconds ?? duration

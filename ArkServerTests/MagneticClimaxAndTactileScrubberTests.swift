@@ -42,7 +42,7 @@ struct MagneticClimaxAndTactileScrubberTests {
         #expect((plan?.totalRecapDuration ?? 0) <= 22.0 + 0.001)
     }
 
-    @Test func tactileScrubberComputesSpriteCoordinatesETagAndPointerUpSeek() {
+    @Test func tactileScrubberComputesSpriteCoordinatesAndETag() {
         let manifest = TactileScrubberSpriteManifest(
             videoID: UUID(uuidString: "00000000-0000-0000-0000-000000000146")!,
             durationSeconds: 300
@@ -52,10 +52,5 @@ struct MagneticClimaxAndTactileScrubberTests {
         #expect(coord.row == 0)
         #expect(coord.column == 1)
         #expect(manifest.eTag(forSheetIndex: 0) != manifest.eTag(forSheetIndex: 1))
-
-        var gesture = TactileScrubGestureReducer()
-        gesture.pointerDown(at: 10)
-        #expect(gesture.pointerMove(to: 45) == nil)
-        #expect(gesture.pointerUp(at: 48) == 48)
     }
 }

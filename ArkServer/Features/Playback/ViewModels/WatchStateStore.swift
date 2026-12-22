@@ -79,6 +79,13 @@ final class WatchStateStore {
         return seconds
     }
 
+    /// 視聴位置を最後に書いた日時（ブラウザ・iPhone が書いたものも含む）。記録が無ければ nil。
+    /// 「しばらく空いてから続きを観る」かどうか（前回までのあらすじ．#145）の判断に使う。
+    func progressRecordedAt(for videoID: UUID) -> Date? {
+        guard let entry = store.snapshot().progress[videoID.uuidString], entry.at > 0 else { return nil }
+        return Date(timeIntervalSince1970: entry.at / 1000)
+    }
+
     /// 「続きを見る」に並べてよいか（＝途中でやめた動画か）。
     ///
     /// 判定は `resumeSeconds` と同じだが、見るのは表示用の `progress` の方。

@@ -14,6 +14,7 @@ iPhone アプリやブラウザ UI が使っている HTTP API の一覧です�
   - [視聴状態同期](#視聴状態同期)
   - [Mac リモコン再生](#mac-リモコン再生)
   - [サーバー制御](#サーバー制御)
+  - [フィルムストリップ（`/video/:id/scrubber`）](#フィルムストリップvideoidscrubber)
 - [認証とセキュリティ](#認証とセキュリティ)
 
 ## 認証ポリシー
@@ -55,6 +56,8 @@ PIN 認証が有効なときは，**次の 5 ルートを除く全エンドポ�
 | GET | `/video/:id/subtitle` | 動画の隣の字幕ファイル（`.srt` / `.vtt`。`.ja.srt` など言語つきも）を WebVTT（`text/vtt`）にして返す。元のファイルを動かさずに取り込んだ動画だけが対象で，字幕が無い・読めないときは 404 |
 | GET | `/video/:id/prepare` | 1080p プロキシのオンデマンド生成と進捗取得（`?q=1080p`・JSON `{state, progress}`） |
 | GET | `/thumbnail/:id` | サムネイル JPEG（`?time=秒` で 1 秒単位丸め・`?original=true`・`?max=400..3000`・`?pin=` 可） |
+| GET | `/video/:id/scrubber` | スマホの全画面スクラブ用フィルムストリップの目録（JSON．下の「フィルムストリップ」を参照）．写真・ゴミ箱内・実ファイルが無い動画は 404 |
+| GET | `/video/:id/scrubber/:sheet` | 目録の `sheet` 番目のスプライトシート（JPEG．コマを格子状に並べた 1 枚）．`ETag` 付きで，`If-None-Match` が一致すれば 304．範囲外の番号は 404，混んでいるときは 503（`Retry-After: 1`） |
 
 ### ライブラリ操作・削除
 
@@ -95,6 +98,29 @@ PIN 認証が有効なときは，**次の 5 ルートを除く全エンドポ�
 |---|---|---|---|
 | GET | `/server/status` | 通常保護 | 稼働時間（`uptime`）やアップロード上限（`maxUploadBytes`）を取得（JSON） |
 | POST | `/server/shutdown` | **削除系保護** | HTTP サーバーを完全終了 |
+
+### フィルムストリップ（`/video/:id/scrubber`）
+
+スマホの画面いっぱいにコマを並べて，なぞって探すための画像です（#146）．どちらも通常の PIN 認証の対象で，`?pin=` クエリは使えません（ヘッダか Cookie で送ります）．
+
+目録の例（60 秒の動画）：
+
+```json
+{
+  "videoID": "…", "duration": 60, "intervalSeconds": 2,
+  "columns": 8, "rows": 4, "tileWidth": 160, "tileHeight": 90,
+  "tilesPerSheet": 32, "tileCount": 31, "sheetCount": 1,
+  "sheets": [
+    { "index": 0, "url": "/video/…/scrubber/0", "etag": "\"sprite-…\"",
+      "startSeconds": 0, "endSeconds": 60, "tileCount": 31 }
+  ]
+}
+```
+
+- コマは 0 秒から `intervalSeconds` ごと（最後のコマは動画の長さで止まる）．長い動画は 1 本あたり 640 コマまでに収まるよう間隔を広げます（2 秒より短くはしません）．
+- 時刻 `t` のコマは，通し番号 `n = floor(t / intervalSeconds)` の，シート `n / tilesPerSheet` の中の `n % tilesPerSheet` 番目です．シートの中は左上から行ごとに並び，`column = i % columns`，`row = i / columns`，切り出し位置は `(column × tileWidth, row × tileHeight)` から `tileWidth × tileHeight`（画像の左上が原点）．縦横比が違う動画は黒い余白つきで枠に収めます．
+- シート画像は初回の要求で作り，Mac のサムネイル置き場の下（`scrubber/`）に保存して次から使い回します．`ETag` には元ファイルの大きさと更新日時が入るので，ファイルを差し替えると変わります．
+- 目録は `Cache-Control: no-store`，シート画像は `max-age=86400` です．
 
 ---
 
