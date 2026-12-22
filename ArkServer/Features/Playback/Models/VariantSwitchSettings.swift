@@ -12,6 +12,9 @@ enum VariantSwitchSettings {
     static let normalizeBGMVolumeKey = "variantSwitch.normalizeBGMVolume"
     static let synchronizeSwitchesToBeatsKey = "variantSwitch.synchronizeSwitchesToBeats"
     static let switchQuarterBeatsKey = "variantSwitch.switchQuarterBeats"
+    static let quantizeManualSwitchesKey = "variantSwitch.quantizesManualSwitches"
+    static let manualSwitchGranularityKey = "variantSwitch.manualSwitchGranularity"
+    static let vocalLockKey = "variantSwitch.locksVocalToReference"
 
     static let defaultMinInterval: Double = 3
     static let defaultMaxInterval: Double = 6
@@ -74,6 +77,27 @@ enum VariantSwitchSettings {
                 forKey: switchQuarterBeatsKey
             )
         }
+    }
+
+    /// 手で切り替えたときも，押した瞬間ではなく次の拍（または小節頭）まで待つか (#140)．
+    static var quantizesManualSwitches: Bool {
+        get { UserDefaults.standard.object(forKey: quantizeManualSwitchesKey) as? Bool ?? false }
+        set { UserDefaults.standard.set(newValue, forKey: quantizeManualSwitchesKey) }
+    }
+
+    /// 手動切り替えを待たせる境界．既定は次の拍．
+    static var manualSwitchGranularity: BeatQuantizeGranularity {
+        get {
+            UserDefaults.standard.string(forKey: manualSwitchGranularityKey)
+                .flatMap(BeatQuantizeGranularity.init(rawValue:)) ?? .nextBeat
+        }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: manualSwitchGranularityKey) }
+    }
+
+    /// 切り替えても音は基準の差分のまま鳴らし続けるか（歌声を維持する）(#140)．
+    static var locksVocalToReference: Bool {
+        get { UserDefaults.standard.object(forKey: vocalLockKey) as? Bool ?? false }
+        set { UserDefaults.standard.set(newValue, forKey: vocalLockKey) }
     }
 
     static func normalizedSwitchQuarterBeats(_ value: Int) -> Int {
