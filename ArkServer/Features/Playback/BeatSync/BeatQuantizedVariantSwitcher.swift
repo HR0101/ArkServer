@@ -2,112 +2,120 @@
 
 import Foundation
 
-/// クオンタイズ境界種別 (#140)。
-nonisolated enum BeatQuantizeGranularity: Equatable, Sendable {
+/// 手で差分を切り替えたとき，どの音楽境界まで待つか (#140)。
+nonisolated enum BeatQuantizeGranularity: String, CaseIterable, Equatable, Sendable {
     case nextBeat
-    case nextDownbeat(beatsPerBar: Int)
+    case nextDownbeat
+
+    var displayName: String {
+        switch self {
+        case .nextBeat: return "次の拍"
+        case .nextDownbeat: return "次の小節頭"
+        }
+    }
 }
 
-/// 予約済みバリアント切替リクエスト。
+/// 予約済みの手動切り替え。時刻は差分切り替え再生の共通タイムライン上の秒。
 nonisolated struct ScheduledVariantSwitch: Equatable, Sendable {
     let targetVariantIndex: Int
     let scheduledAtSeconds: Double
-    let vocalLockedReferenceIndex: Int
-    let crossfadeMilliseconds: Int
 }
 
-/// ビート同期・ボーカルロックバリアント切替エンジン＋LRUプリロール枠管理 (#140)。
+/// 手動の差分切り替えを，押した瞬間ではなく次の拍（または小節頭）まで待たせる (#140)。
+///
+/// 拍の検出は既存の `VariantBeatAnalyzer` に任せ，ここでは「いつ切り替えるか」の予約だけを持つ。
+/// 差分切り替え再生は全部の差分を同時に走らせているので，切り替えは表示（と音）の差し替えだけで済み，
+/// 予約した時刻に `advance(to:)` が切り替え先を返したら，その場で反映すればよい。
 nonisolated struct BeatQuantizedVariantSwitcher: Equatable, Sendable {
-    let beatTimestamps: [Double]
-    let maxPrerollDecoders: Int
-    let referenceVocalIndex: Int
+    /// 押した直後の境界は，時計の刻み（0.01秒）では取りこぼすので，これより先の境界だけを見る。
+    static let minimumLookahead: Double = 0.015
+    /// 予約時刻のわずかに手前でも，次の刻みを待つより今切り替えたほうがずれが小さい。
+    static let commitTolerance: Double = 0.005
 
-    private(set) var activeVariantIndex: Int
-    private(set) var isVocalLockEnabled: Bool
     private(set) var pendingSwitch: ScheduledVariantSwitch?
-    /// 最近使った順に並べた LRU プリロール枠（末尾が最新）。
-    private(set) var prerollLRUOrder: [Int]
 
-    init(
-        beatTimestamps: [Double],
-        initialVariantIndex: Int = 0,
-        referenceVocalIndex: Int = 0,
-        isVocalLockEnabled: Bool = true,
-        maxPrerollDecoders: Int = 4
-    ) {
-        self.beatTimestamps = beatTimestamps.filter { $0.isFinite && $0 >= 0 }.sorted()
-        self.activeVariantIndex = max(0, initialVariantIndex)
-        self.referenceVocalIndex = max(0, referenceVocalIndex)
-        self.isVocalLockEnabled = isVocalLockEnabled
-        self.maxPrerollDecoders = min(max(maxPrerollDecoders, 2), 4)
-        self.prerollLRUOrder = [max(0, initialVariantIndex)]
-        if referenceVocalIndex != initialVariantIndex {
-            touchPreroll(variantIndex: referenceVocalIndex)
-        }
-    }
-
-    mutating func setVocalLock(_ enabled: Bool) {
-        isVocalLockEnabled = enabled
-    }
-
-    /// プリロール枠を LRU 規則で更新する（VideoToolbox デコーダ上限対策として 3〜4 本以内に制限）。
-    mutating func touchPreroll(variantIndex: Int) {
-        let clamped = max(0, variantIndex)
-        prerollLRUOrder.removeAll { $0 == clamped }
-        prerollLRUOrder.append(clamped)
-        while prerollLRUOrder.count > maxPrerollDecoders {
-            if let evictIdx = prerollLRUOrder.firstIndex(where: { $0 != referenceVocalIndex && $0 != activeVariantIndex }) {
-                prerollLRUOrder.remove(at: evictIdx)
-            } else {
-                prerollLRUOrder.removeFirst()
-            }
-        }
-    }
-
-    /// 現在時刻から次拍／次の小節頭を探索して切替を予約する。
-    mutating func requestSwitch(
-        to variantIndex: Int,
-        at currentSeconds: Double,
-        granularity: BeatQuantizeGranularity = .nextBeat,
-        crossfadeMilliseconds: Int = 10
-    ) -> ScheduledVariantSwitch {
-        let target = max(0, variantIndex)
-        touchPreroll(variantIndex: target)
-
-        let scheduledTime: Double
+    /// `currentSeconds` より後で最初に来る境界の時刻。先に境界が無いときは nil。
+    ///
+    /// `beatTimes` の先頭は小節の1拍目にそろえてある前提（`VariantBeatAnalyzer` がそう並べ直す）。
+    static func boundaryTime(
+        after currentSeconds: Double,
+        beatTimes: [Double],
+        beatsPerBar: Int,
+        granularity: BeatQuantizeGranularity
+    ) -> Double? {
+        let threshold = currentSeconds + minimumLookahead
         switch granularity {
         case .nextBeat:
-            scheduledTime = beatTimestamps.first(where: { $0 > currentSeconds + 0.015 }) ?? currentSeconds
-        case .nextDownbeat(let beatsPerBar):
+            return beatTimes.first { $0 > threshold }
+        case .nextDownbeat:
             let step = max(1, beatsPerBar)
-            let downbeats = beatTimestamps.enumerated()
-                .filter { $0.offset % step == 0 }
-                .map(\.element)
-            scheduledTime = downbeats.first(where: { $0 > currentSeconds + 0.015 })
-                ?? beatTimestamps.first(where: { $0 > currentSeconds + 0.015 })
-                ?? currentSeconds
+            var index = 0
+            while index < beatTimes.count {
+                if beatTimes[index] > threshold { return beatTimes[index] }
+                index += step
+            }
+            // 曲の終わりで次の小節頭が無いときは，次の拍で妥協する。
+            return beatTimes.first { $0 > threshold }
         }
+    }
 
-        let vocalOwner = isVocalLockEnabled ? referenceVocalIndex : target
+    /// 切り替えを予約する。拍が分からない・境界が見つからないときは予約せず nil を返す
+    /// （呼び出し側はすぐ切り替える）。
+    ///
+    /// 待っている間にもう一度押されたら，同じ境界で行き先だけを差し替える。
+    /// いま表示中のものを選び直したら，予約を取り消す。
+    @discardableResult
+    mutating func requestSwitch(
+        to target: Int,
+        activeIndex: Int,
+        at currentSeconds: Double,
+        beatGrid: VariantBeatGrid?,
+        granularity: BeatQuantizeGranularity
+    ) -> ScheduledVariantSwitch? {
+        if target == activeIndex {
+            pendingSwitch = nil
+            return nil
+        }
+        guard let beatGrid,
+              let boundary = Self.boundaryTime(
+                after: currentSeconds,
+                beatTimes: beatGrid.beatTimes,
+                beatsPerBar: beatGrid.beatsPerBar,
+                granularity: granularity
+              ) else {
+            pendingSwitch = nil
+            return nil
+        }
         let scheduled = ScheduledVariantSwitch(
             targetVariantIndex: target,
-            scheduledAtSeconds: scheduledTime,
-            vocalLockedReferenceIndex: vocalOwner,
-            crossfadeMilliseconds: min(max(crossfadeMilliseconds, 5), 15)
+            scheduledAtSeconds: boundary
         )
         pendingSwitch = scheduled
         return scheduled
     }
 
-    /// 境界オブザーバ発火時に切替を確定する。
-    @discardableResult
-    mutating func advance(to playbackSeconds: Double) -> Int {
-        guard let pending = pendingSwitch, playbackSeconds + 0.005 >= pending.scheduledAtSeconds else {
-            return activeVariantIndex
-        }
-        activeVariantIndex = pending.targetVariantIndex
+    mutating func cancel() {
         pendingSwitch = nil
-        touchPreroll(variantIndex: activeVariantIndex)
-        return activeVariantIndex
+    }
+
+    /// 予約時刻に達していれば切り替え先を返して予約を消す。まだなら nil。
+    mutating func advance(to playbackSeconds: Double) -> Int? {
+        guard let pending = pendingSwitch,
+              playbackSeconds + Self.commitTolerance >= pending.scheduledAtSeconds else {
+            return nil
+        }
+        pendingSwitch = nil
+        return pending.targetVariantIndex
+    }
+}
+
+/// 「歌声を維持」（ボーカルロック）のときに，どの差分の音を鳴らすか (#140)。
+nonisolated enum VariantVocalLock {
+    /// 固定した基準の差分がまだ残っていればその音を，無ければ表示中の差分の音を鳴らす。
+    static func audibleIndex(activeIndex: Int, lockedReferenceIndex: Int?, variantCount: Int) -> Int {
+        if let lockedReferenceIndex, (0..<variantCount).contains(lockedReferenceIndex) {
+            return lockedReferenceIndex
+        }
+        return activeIndex
     }
 }

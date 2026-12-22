@@ -39,6 +39,11 @@ final class VideoPlayerViewModel {
     private(set) var selectedSubtitleIndex = MediaTrackChoice.offIndex
     /// 動画の隣にある（または手で選んだ）外部の字幕ファイル（.srt / .vtt）。埋め込み字幕とは別に重ねて出す。
     let externalSubtitles = ExternalSubtitleController()
+    /// 手元の端末で字幕をタップしたときの A-B ループの区間。nil はループしない（#147）。
+    /// 動画を切り替えたら外す。
+    private(set) var abLoop: ClosedRange<Double>?
+    /// Mac 側の外部字幕の重ね表示を消す（手元の端末で字幕を読むとき。#147）。
+    var isSubtitleOverlayHidden = false
     @ObservationIgnored private var chapterGenerationTask: Task<Void, Never>?
     @ObservationIgnored private var playerTimeObserver: Any?
     private weak var observedPlayer: AVPlayer?
@@ -231,6 +236,7 @@ final class VideoPlayerViewModel {
         nowPlaying.deactivate()
         mediaSelectionTask?.cancel()
         externalSubtitles.reset()
+        abLoop = nil
         resumeNoticeTask?.cancel()
         resumeNotice = nil
         chapterGenerationTask?.cancel()
@@ -589,6 +595,13 @@ final class VideoPlayerViewModel {
     /// 「自動再生」が次へ進むかどうかの親スイッチで、「リストをリピート」は
     /// その上で末尾を先頭へ折り返すかを決める。1本リピートだけは進む話ではないので常に効く。
     private func handlePlaybackEnded() {
+        // A-B ループの終わりが動画の終わりと重なるときは，次へ進まずループの始まりへ戻す（#147）．
+        if let abLoop {
+            seek(toSeconds: abLoop.lowerBound)
+            player?.play()
+            isPlaybackPlaying = true
+            return
+        }
         // 次の周回が予約済みなら，シークを挟まずキューの自動切り替えに任せる．
         if queuedLoopVideoID == currentVideo.id,
            let queuePlayer = player as? AVQueuePlayer,
@@ -838,6 +851,8 @@ final class VideoPlayerViewModel {
 
     /// 履歴に積み、前回の続きがあればそこへ飛ばす。
     private func startWatching(_ video: VideoItem, on player: AVPlayer) {
+        // A-B ループは動画ごとのもの。別の動画へ持ち越さない（#147）。
+        abLoop = nil
         watchState.recordHistory(videoID: video.id)
         reloadMediaSelections(for: video)
         // 取り込み時にコピーした動画には元のフォルダが無いので，隣の字幕は探さない（手で選べる）。
@@ -1021,11 +1036,40 @@ final class VideoPlayerViewModel {
                       seconds.isFinite else { return }
                 // 周回前に届いた通知でも，現在の項目の時刻を読み直して表示する．
                 self.currentTime = min(max(seconds, 0), self.duration)
+                // A-B ループ（#147）．終わりを過ぎたら始まりへ戻す．
+                if let abLoop = self.abLoop, self.isPlaybackPlaying, seconds >= abLoop.upperBound {
+                    self.seek(toSeconds: abLoop.lowerBound)
+                    return
+                }
                 // 保管庫側で間引くので、ここは毎回呼んでよい。
                 self.recordCurrentProgress(force: false)
             }
         }
     }
+
+    // MARK: - A-B ループ（#147）
+
+    /// 手元の端末から指定された区間で A-B ループする。始まりへ移って再生する。
+    /// 区間が壊れている・短すぎる・プレイヤーが無いときは何もしない（false）。
+    @discardableResult
+    func setABLoop(start: Double, end: Double) -> Bool {
+        guard let player, start.isFinite, end.isFinite else { return false }
+        let itemDuration = player.currentItem?.duration.seconds ?? .nan
+        let lower = max(0, start)
+        let upper = itemDuration.isFinite && itemDuration > 0 ? min(end, itemDuration) : end
+        guard upper - lower >= Self.minimumABLoopSeconds else { return false }
+        abLoop = lower...upper
+        seek(toSeconds: lower)
+        play()
+        return true
+    }
+
+    func clearABLoop() {
+        abLoop = nil
+    }
+
+    /// A-B ループとして受け付ける最短の長さ（秒）。
+    static let minimumABLoopSeconds = 0.2
 
     func seek(toSeconds seconds: Double) {
         guard let player = player else { return }

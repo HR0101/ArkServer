@@ -567,6 +567,14 @@ struct VideoPlayerView: View {
                 .padding(.top, PlayerCornerControls.titlebarClearance + 16 + 32 + 8)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
+            // 手元の端末で字幕をタップして始めた A-B ループ（#147）。押すとやめる。
+            if let abLoop = viewModel.abLoop {
+                ABLoopBadge(range: abLoop) { viewModel.clearABLoop() }
+                    .padding(.horizontal, 16)
+                    .padding(.top, PlayerCornerControls.titlebarClearance + 16 + 32 + 8 + 32 + 8)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+
             // スペースキー長押しで速く再生している間だけ「2x ▶▶」を出す。
             HoldBoostIndicatorOverlay(controller: viewModel.holdBoost)
                 .padding(.top, PlayerCornerControls.titlebarClearance + 16)
@@ -735,7 +743,13 @@ struct VideoPlayerView: View {
             .allowsHitTesting(false)
 
             // 外部の字幕ファイル（.srt / .vtt）の字幕。下の操作帯が出ても隠れない高さに置く。
-            ExternalSubtitleOverlay(subtitles: viewModel.externalSubtitles, time: viewModel.currentTime)
+            // 手元の端末で字幕を読んでいる間は，Mac の画面には出さない（#147）。
+            if !viewModel.isSubtitleOverlayHidden {
+                ExternalSubtitleOverlay(subtitles: viewModel.externalSubtitles, time: viewModel.currentTime)
+            }
+
+            // 同じ部屋の人が手元から送ったリアクション（#153）。
+            LiveReactionOverlay(companion: remotePlaybackSession.companion)
 
             // 再生・前後移動などのボタンをクリックするとSwiftUIのフォーカスがそちらへ移り、
             // .onKeyPress側の数字キー判定が届かなくなるため、ウィンドウレベルのイベント監視で拾う。

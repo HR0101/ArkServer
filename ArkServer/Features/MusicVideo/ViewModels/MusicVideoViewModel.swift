@@ -848,9 +848,28 @@ final class MusicVideoViewModel {
   func exportToLibrary(dataManager: LibraryViewModel, destination: MusicVideoExportDestination) {
     guard let musicTitle else { return }
     let fileName = Self.outputFileName(musicTitle: musicTitle)
+    // 由来（元動画と区間）とレシピは，書き出しを始めた時点のカット割りで作る（#136）。
+    let recipe = makeRecipe(title: fileName)
     export { url in
-      try await Self.addToLibrary(url, fileName: fileName, destination: destination, dataManager: dataManager)
+      try await Self.addToLibrary(url, fileName: fileName, destination: destination, dataManager: dataManager, recipe: recipe)
     }
+  }
+
+  /// いまのカット割りから，元動画と区間のレシピを作る。合成ができていなければ nil。
+  func makeRecipe(title: String, createdAt: Date = Date()) -> MediaRecipe? {
+    guard let plan, let composed else { return nil }
+    var parameters: [String: String] = [:]
+    if let musicTitle { parameters["musicTitle"] = musicTitle }
+    parameters["musicStartSeconds"] = String(appliedSettings?.musicRange?.start ?? 0)
+    return MediaRecipe.from(
+      cutPlan: plan,
+      title: URL(fileURLWithPath: title).deletingPathExtension().lastPathComponent,
+      sourceFilenames: sourceItems.mapValues(\.originalFilename),
+      render: composed.render,
+      audioSourcePath: musicURL?.path,
+      parameters: parameters,
+      createdAt: createdAt
+    )
   }
 
   /// 書き出して、選んだ場所にファイルとして保存する(ライブラリには追加しない)。
@@ -907,7 +926,8 @@ final class MusicVideoViewModel {
     _ url: URL,
     fileName: String,
     destination: MusicVideoExportDestination,
-    dataManager: LibraryViewModel
+    dataManager: LibraryViewModel,
+    recipe: MediaRecipe?
   ) async throws -> String {
     let albumID: UUID
     var createdAlbum = false
@@ -930,11 +950,18 @@ final class MusicVideoViewModel {
       }
     }
 
-    let added = await dataManager.importMedia(from: url, to: albumID, customFilename: fileName)
-    guard added else {
+    guard let added = await dataManager.importMediaItem(from: url, to: albumID, customFilename: fileName) else {
       // 追加に失敗したときは，このために作ったアルバムを残さない。
       if createdAlbum { dataManager.deleteAlbum(albumID: albumID) }
       throw MusicVideoComposerError.exportFailed("ライブラリへ追加できませんでした．")
+    }
+    // ライブラリの右クリック「由来とレシピ…」から，元動画と区間を見たり FCPXML / EDL に書き出したりできるよう残す。
+    if let recipe {
+      dataManager.lineageStore.upsert(MediaLineageRecord(
+        outputVideoID: added.id,
+        outputFilename: added.originalFilename,
+        recipe: recipe
+      ))
     }
     let title = dataManager.albums.first { $0.id == albumID }?.displayTitle ?? "選んだ"
     return "「\(title)」アルバムに \(fileName) を追加しました．"
@@ -973,6 +1000,29 @@ final class MusicVideoViewModel {
       items[item.id] = item
     }
     return (sources, items, missing)
+  }
+
+  /// 選んだ曲と素材で Live Groove Deck を開く (#148)。素材の動きの解析は待たない。
+  /// 曲の解析が済んでいない・素材が1本も見つからないときは nil。
+  func makeLiveGrooveDeck(dataManager: LibraryViewModel) -> LiveGrooveDeckViewModel? {
+    guard let musicURL, let fullAnalysis, !isWorking else { return nil }
+    let resolved = resolveSources(dataManager: dataManager)
+    let sources = resolved.sources.map { source in
+      LiveGrooveDeckViewModel.Source(
+        id: source.videoID,
+        title: resolved.items[source.videoID]?.originalFilename ?? source.url.lastPathComponent,
+        url: source.url,
+        duration: source.duration
+      )
+    }
+    guard !sources.isEmpty else { return nil }
+    stopAllPlayback()
+    return LiveGrooveDeckViewModel(
+      musicURL: musicURL,
+      musicTitle: musicTitle ?? "",
+      analysis: fullAnalysis,
+      sources: sources
+    )
   }
 
   /// 受け取った区間から素材を作る。動画ごとに、使ってよい区間を `segments` に入れる。

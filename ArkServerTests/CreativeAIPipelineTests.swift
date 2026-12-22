@@ -4,20 +4,7 @@ import Foundation
 import Testing
 @testable import ArkServer
 
-struct CreativeAIPipelineTests {
-  @Test func semanticSearchRanksMatchingSceneHighest() {
-    let vid = UUID()
-    let docA = SemanticSceneDocument(id: UUID(), videoID: vid, timestampSeconds: 42, embedding: [1.0, 0.0, 0.0], tags: ["guitar", "solo"])
-    let docB = SemanticSceneDocument(id: UUID(), videoID: vid, timestampSeconds: 90, embedding: [0.0, 1.0, 0.0], tags: ["crowd"])
-
-    var index = SceneSemanticSearchIndex()
-    index.upsert(docA)
-    index.upsert(docB)
-
-    let hits = index.search(queryEmbedding: [0.98, 0.05, 0.0], keywords: ["solo"])
-    #expect(hits.first?.document.id == docA.id)
-  }
-}
+// シーン検索の索引は SceneSemanticSearchTests で確かめる（#130）．
 
 /// シーン抽出 → 仮想クリップ → MV 素材への受け渡し (#129)。
 @Suite

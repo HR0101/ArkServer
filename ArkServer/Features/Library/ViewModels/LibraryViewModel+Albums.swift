@@ -68,6 +68,8 @@ extension LibraryViewModel {
             }
         }
         videos.removeAll { idsToDelete.contains($0.id) }
+        // 消したメディア自身の由来の記録も消す（元動画を消しても，派生メディアの記録は残す）。
+        lineageStore.remove(outputVideoIDs: idsToDelete)
         saveData()
         // 完全削除はやり直しが効かない操作なので、デバウンスを待たず即座にディスクへ書き切る。
         // （クラッシュや電源断でも「削除したはずのものが復活する」不整合を残さない）

@@ -104,4 +104,106 @@ struct TagsRatingsSmartAlbumTests {
     metadata.deleteSmartAlbum(id: rule.id)
     #expect(metadata.smartAlbums.isEmpty)
   }
+
+  // MARK: - 画面から使う操作（#121 の UI 接続）
+
+  private func makeVideo(_ name: String, duration: Double = 120) -> VideoItem {
+    VideoItem(
+      id: UUID(), originalFilename: name, internalFilename: name,
+      duration: duration, importDate: Date(), creationDate: nil, fileHash: name
+    )
+  }
+
+  @Test @MainActor
+  func batchTagAndRatingEditsReachTheSyncStore() {
+    let store = WebSyncStore(rootURL: URL(fileURLWithPath: NSTemporaryDirectory()), persistenceEnabled: false)
+    let metadata = MediaMetadataStore(store: store)
+    let a = UUID(), b = UUID()
+
+    metadata.addTag("#Live", to: [a, b])
+    metadata.addTag("live", to: [a])   // 大文字小文字違いは重ならない
+    metadata.addTag("Encore", to: [b])
+    metadata.setRating(4, for: [a, b])
+
+    #expect(metadata.tags(for: a) == ["Live"])
+    #expect(metadata.tags(for: b) == ["Live", "Encore"])
+    #expect(metadata.allTags == ["Encore", "Live"])
+    #expect(metadata.rating(for: a) == 4)
+
+    metadata.removeTag("LIVE", from: [a, b])
+    metadata.setRating(0, for: [b])
+    #expect(metadata.tags(for: a).isEmpty)
+    #expect(metadata.tags(for: b) == ["Encore"])
+    #expect(metadata.rating(for: b) == 0)
+
+    // 他の端末へ渡る保管庫（WebSyncStore）にも同じ内容が入っている。
+    let snap = store.snapshot()
+    #expect(snap.tags[a.uuidString]?.tags == [])
+    #expect(snap.tags[b.uuidString]?.tags == ["Encore"])
+    #expect(snap.ratings[a.uuidString]?.rating == 4)
+    #expect(snap.ratings[b.uuidString]?.rating == 0)
+
+    // 作り直しても（アプリの再起動に相当）同じ内容が読める。
+    let reloaded = MediaMetadataStore(store: store)
+    #expect(reloaded.tags(for: b) == ["Encore"])
+    #expect(reloaded.rating(for: a) == 4)
+    #expect(reloaded.rating(for: b) == 0)
+  }
+
+  @Test @MainActor
+  func smartAlbumSavedFromDraftListsMatchingItems() throws {
+    let store = WebSyncStore(rootURL: URL(fileURLWithPath: NSTemporaryDirectory()), persistenceEnabled: false)
+    let metadata = MediaMetadataStore(store: store)
+    let best = makeVideo("best.mp4")
+    let short = makeVideo("short.mp4", duration: 30)
+    let plain = makeVideo("plain.mp4")
+    metadata.setRating(5, for: [best.id, short.id])
+    metadata.addTag("ライブ", to: [best.id, short.id, plain.id])
+
+    var draft = SmartAlbumDraft()
+    #expect(draft.validationMessage == "名前を入力してください")
+    draft.name = "  ベスト  "
+    draft.conditions = [.minRating(4), .tagContains(" #ライブ "), .minDurationSeconds(60)]
+    #expect(draft.validationMessage == nil)
+
+    let id = UUID()
+    metadata.upsertSmartAlbum(draft.makeRule(id: id))
+    let saved = try #require(metadata.smartAlbum(id: id))
+    #expect(saved.name == "ベスト")
+    #expect(saved.conditions == [.minRating(4), .tagContains("ライブ"), .minDurationSeconds(60)])
+    #expect(store.snapshot().smartAlbums[id.uuidString]?.name == "ベスト")
+
+    let items = metadata.matchingVideos(for: saved, in: [best, short, plain], favoriteIDs: [])
+    #expect(items.map(\.id) == [best.id])
+
+    // 編集で開き直すと同じ内容に戻る。
+    #expect(SmartAlbumDraft(rule: saved).makeRule(id: id).conditions == saved.conditions)
+  }
+
+  @Test func draftRejectsEmptyOrBlankConditions() {
+    var draft = SmartAlbumDraft()
+    draft.name = "x"
+    draft.conditions = []
+    #expect(draft.validationMessage == "条件を1つ以上追加してください")
+    draft.conditions = [.tagContains("  # ")]
+    #expect(draft.validationMessage == "空欄の条件があります")
+    draft.conditions = [.filenameContains("   ")]
+    #expect(draft.validationMessage == "空欄の条件があります")
+  }
+
+  @Test func conditionKindsAndSummaries() {
+    for kind in SmartAlbumConditionKind.allCases {
+      #expect(kind.defaultCondition.kind == kind)
+    }
+    #expect(SmartAlbumCondition.minRating(9).summary == "★5以上")
+    #expect(SmartAlbumCondition.maxDurationSeconds(60).summary == "1分以下")
+    #expect(SmartAlbumCondition.minDurationSeconds(90).summary == "1分30秒以上")
+    #expect(SmartAlbumCondition.minDurationSeconds(30).summary == "30秒以上")
+    #expect(SmartAlbumCondition.isFavorite(false).summary == "お気に入り以外")
+    let rule = SmartAlbumRule(name: "r", matchMode: .any, conditions: [.minRating(4), .mediaType(.photo)])
+    #expect(rule.summary == "★4以上 または 画像")
+    #expect(RatingFormatting.stars(3) == "★★★☆☆")
+    #expect(RatingFormatting.stars(-1) == "☆☆☆☆☆")
+    #expect(SidebarAlbumSection.smart.displayTitle == "スマートアルバム")
+  }
 }

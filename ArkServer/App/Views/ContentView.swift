@@ -90,6 +90,7 @@ struct ContentView: View {
         .environment(viewModel.remotePlaybackSession)
         .environment(appSettings)
         .environment(viewModel.watchState)
+        .environment(viewModel.mediaMetadata)
         .focusedSceneValue(
             \.appMenuContext,
             dataManager.isStorageReady ? appMenuContext : nil
@@ -327,6 +328,19 @@ struct ContentView: View {
                             onAnalyzeScenes: viewModel.openSceneExtraction
                         )
                             .navigationTitle("再生履歴")
+                    case .smartAlbum(let id):
+                        if let rule = viewModel.mediaMetadata.smartAlbum(id: id) {
+                            LibraryCategoryView(
+                                kind: .smartAlbum(id),
+                                dataManager: dataManager,
+                                onAnalyzeScenes: viewModel.openSceneExtraction
+                            )
+                                .navigationTitle(rule.name)
+                                // 別のスマートアルバムへ移ったら，選択や検索を持ち越さない。
+                                .id(id)
+                        } else {
+                            ContentUnavailableView("スマートアルバムが見つかりません", systemImage: "questionmark.folder")
+                        }
                     case .trash:
                         LibraryCategoryView(
                             kind: .trash,
@@ -345,6 +359,12 @@ struct ContentView: View {
                             viewModel: viewModel.musicVideo,
                             dataManager: dataManager
                         )
+                    case .sceneSearch:
+                        SceneSearchView(
+                            viewModel: viewModel.sceneSearch,
+                            dataManager: dataManager
+                        )
+                            .navigationTitle("シーン検索")
                     case .albums:
                         AlbumOverviewView(
                             dataManager: dataManager,
