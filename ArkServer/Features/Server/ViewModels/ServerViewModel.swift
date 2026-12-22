@@ -423,6 +423,7 @@ class ServerViewModel: NSObject, NetServiceDelegate {
     private func makeHummingbirdLibraryServices(dataManager: LibraryViewModel) -> HBLibraryServices {
         let scanner = variantScanner
         let remote = remotePlaybackSession
+        let companionListenerCount = remotePlaybackSession.companion.listenerCount
         return HBLibraryServices(
             snapshot: { dataManager.snapshotLibrary.value },
             fileMetadata: { dataManager.fileMetadata(for: $0) },
@@ -478,11 +479,38 @@ class ServerViewModel: NSObject, NetServiceDelegate {
             syncStore: syncStore,
             remoteSnapshot: { remote.snapshot.value },
             remoteOpen: { open in
-                await MainActor.run { remote.open(playlist: open.playlist, current: open.current) }
+                await MainActor.run {
+                    remote.open(playlist: open.playlist, current: open.current, startAt: open.startSeconds)
+                }
             },
             remoteCommand: { command in
                 await MainActor.run { remote.perform(command) }
-            }
+            },
+            companion: HBCompanionServices(
+                clock: { remote.companionClock.value },
+                listenerCount: { companionListenerCount.value },
+                command: { command in
+                    await MainActor.run { remote.performCompanion(command) }
+                },
+                listen: { request in
+                    await MainActor.run { remote.listen(request) }
+                },
+                touchListener: { deviceID in
+                    await MainActor.run { remote.touchListener(deviceID: deviceID) }
+                },
+                subtitleSource: {
+                    await MainActor.run { remote.companionSubtitleSource() }
+                },
+                readSubtitleCues: { url in
+                    try? ExternalSubtitleController.readCues(at: url).get()
+                },
+                addReaction: { request in
+                    await MainActor.run { remote.addReaction(request) }
+                },
+                reactions: {
+                    await MainActor.run { remote.reactionTimeline() }
+                }
+            )
         )
     }
 

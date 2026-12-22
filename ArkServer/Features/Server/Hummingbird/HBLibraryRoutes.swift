@@ -28,6 +28,8 @@ nonisolated struct HBLibraryServices: Sendable {
     var remoteSnapshot: @Sendable () -> RemotePlaybackSnapshot
     var remoteOpen: @Sendable (RemotePlaybackAPI.Open) async -> Void
     var remoteCommand: @Sendable (RemotePlaybackCommandRequest) async -> Bool
+    /// 手元の端末との連携（#147・#152・#153）．つながっていなければ，何も再生していない扱いになる．
+    var companion: HBCompanionServices = .unavailable
 }
 
 // MARK: - 応答の写し

@@ -13,6 +13,7 @@ iPhone アプリやブラウザ UI が使っている HTTP API の一覧です�
   - [ライブラリ操作・削除](#ライブラリ操作削除)
   - [視聴状態同期](#視聴状態同期)
   - [Mac リモコン再生](#mac-リモコン再生)
+  - [手元の端末との連携（Mac リモコンの拡張）](#手元の端末との連携mac-リモコンの拡張)
   - [サーバー制御](#サーバー制御)
 - [認証とセキュリティ](#認証とセキュリティ)
 
@@ -86,8 +87,21 @@ PIN 認証が有効なときは，**次の 5 ルートを除く全エンドポ�
 | メソッド | パス | 説明 |
 |---|---|---|
 | GET | `/remote/playback` | Mac 上の現在再生セッション状態を取得（JSON） |
-| POST | `/remote/playback/open` | Mac 側プレイヤーで指定メディアを再生開始（JSON `{videoID, albumID?}`） |
+| POST | `/remote/playback/open` | Mac 側プレイヤーで指定メディアを再生開始（JSON `{videoID, albumID?, startSeconds?}`．`startSeconds` を付けるとその位置から始める．省略時は前回の続きから） |
 | POST | `/remote/playback/command` | 再生・一時停止・シーク・音量・前/次などの操作コマンドを送信し更新後の状態を返す |
+
+### 手元の端末との連携（Mac リモコンの拡張）
+
+Mac で再生中の動画を，手元の端末（ブラウザ UI の「Mac リモコン」）と連携させる API です．どれも通常保護（PIN）で，Mac の再生画面が開いていないときは，状態の取得は `isAvailable: false`，操作は `409` を返します．
+
+| メソッド | パス | 説明 |
+|---|---|---|
+| GET | `/remote/companion/state?listener=…` | 連携用の再生状態（JSON・`no-store`）．`mediaTime` は応答した時点まで進めた Mac の再生位置で，`rate`・`isPlaying`・`isMuted`・`abLoopStart`/`abLoopEnd`・`isSubtitleOverlayHidden`・`listenerCount`・`serverTime` を含む．「手元で聴く」中の端末は `listener` に端末 ID を付ける（便りとして数える） |
+| POST | `/remote/companion/command` | A-B ループと Mac 側の字幕表示の操作（JSON `{action, start?, end?, hidden?}`．`action` は `setABLoop`（`start`〜`end` 秒）・`clearABLoop`・`setSubtitleOverlayHidden`（`hidden`））．値が不正なら `400`，できなければ `409`．成功時は連携用の状態を返す |
+| GET | `/remote/companion/subtitles` | Mac で表示中の外部字幕（.srt / .vtt）を返す（JSON `{videoID?, primaryName?, secondaryName?, cues: [{index, start, end, primary, secondary?, loopStart, loopEnd}]}`）．同じフォルダに別の言語の字幕（`動画名.en.srt` など）があれば，時間の重なる行を `secondary` に添える．`loopStart`/`loopEnd` は，その行をタップしたときの A-B ループの区間（前後に 0.25 秒の余白） |
+| POST | `/remote/companion/listen` | 「手元で聴く」を始める・やめる（JSON `{deviceID, active}`．`deviceID` は英数字と `-` `_` の 64 文字まで）．最初の 1 台で Mac を消音し，最後の 1 台がやめる（または 15 秒便りが無い）と，消音する前の状態へ戻す．同時に 16 台まで．応答は `{listenerCount, isMuted}` |
+| GET | `/remote/companion/reactions` | 再生中の動画に届いたリアクションを再生位置の順に返す（JSON の配列．メモリだけに置き，アプリを終了すると消える） |
+| POST | `/remote/companion/reactions` | リアクションを送る（JSON `{emoji, message?, author?}`）．`emoji` は 👍 😂 😮 😢 ❤️ 👏 🔥 ❓ のどれか（それ以外は `400`）．`message` は 80 文字，`author` は 24 文字で切る．受け取った時点の Mac の再生位置を付けて保存し，Mac の再生画面の右下に数秒浮かべる |
 
 ### サーバー制御
 
