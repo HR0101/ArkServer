@@ -363,10 +363,10 @@ final class HummingbirdServerTests: XCTestCase {
     }
   }
 
-  func testQueryPINIsIgnoredOnNonMediaRoutes() async throws {
+  func testQueryPINIsNeverAccepted() async throws {
     try await withServer { server in
       let reply = try await send(server, path: "/server/status?pin=\(Self.testPIN)")
-      XCTAssertEqual(reply.status, 401, "?pin= はメディア取得（/thumbnail，/video）だけで有効")
+      XCTAssertEqual(reply.status, 401, "?pin= ではどの API も通らない (#95)")
     }
   }
 
@@ -1107,7 +1107,7 @@ final class HummingbirdServerTests: XCTestCase {
       let reply = try await send(server, path: "/video/\(item.id.uuidString)")
       XCTAssertEqual(reply.status, 401)
       let viaQuery = try await send(server, path: "/video/\(item.id.uuidString)?pin=\(Self.testPIN)")
-      XCTAssertEqual(viaQuery.status, 200, "メディア取得では ?pin= が使える（配布済みの iPhone アプリとの互換．#95 の段階 1）")
+      XCTAssertEqual(viaQuery.status, 401, "画像・動画の取得でも ?pin= は受け付けない (#95)")
       let deleteViaQuery = try await send(server, method: "DELETE", path: "/video/\(item.id.uuidString)/proxy?pin=\(Self.testPIN)")
       XCTAssertEqual(deleteViaQuery.status, 401, "状態を変える操作では ?pin= を受け付けない (#95)")
       let viaBearer = try await send(server, path: "/video/\(item.id.uuidString)", headers: ["Authorization": "Bearer \(Self.testPIN)"])

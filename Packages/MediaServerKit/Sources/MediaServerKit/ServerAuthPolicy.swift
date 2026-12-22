@@ -49,22 +49,16 @@ public enum ServerAuthPolicy {
         return lockout.verify(pin: presentedPIN, expected: settings.pin, ip: ip)
     }
 
-    /// リクエストから PIN を取り出す．優先順位は `X-Auth-PIN` ヘッダ → `Authorization: Bearer <PIN>` → `?pin=`（メディア取得のみ）→ `HttpOnly` Cookie．
-    /// `?pin=` は，配布済みの iPhone アプリとの互換のため，`RequestGuard.allowsPINInQuery` が許す経路だけで受け付ける（#95 の段階 1）．
+    /// リクエストから PIN を取り出す．優先順位は `X-Auth-PIN` ヘッダ → `Authorization: Bearer <PIN>` → `HttpOnly` Cookie．
+    /// `?pin=` クエリは受け付けない．URL に載った PIN は，履歴・プロキシ・ログに残りうるため（#95）．
     public static func extractPIN(
         headerValue: String?,
         authorizationHeader: String? = nil,
-        cookieHeader: String?,
-        queryValue: String? = nil,
-        method: String,
-        path: String
+        cookieHeader: String?
     ) -> String? {
         if let headerValue, !headerValue.isEmpty { return headerValue }
         if let bearerPIN = extractBearerToken(from: authorizationHeader) {
             return bearerPIN
-        }
-        if RequestGuard.allowsPINInQuery(method: method, path: path), let queryValue, !queryValue.isEmpty {
-            return queryValue
         }
         if let cookieHeader {
             for part in cookieHeader.split(separator: ";") {

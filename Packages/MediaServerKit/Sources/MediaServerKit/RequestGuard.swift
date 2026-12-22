@@ -36,24 +36,6 @@ public enum RequestGuard {
         return normalizedHost(originHost) == normalizedHost(hostParts.host) && originPort == hostPort
     }
 
-    // MARK: - ?pin= クエリ（#95 の段階 1: メディア取得だけに限る）
-
-    /// `?pin=` クエリでの認証を受け付けてよいリクエストか．
-    /// クエリの PIN は履歴・プロキシ・ログに残りうるため，原則はヘッダーか `HttpOnly` Cookie で認証する．
-    /// ただし，配布済みの iPhone アプリ（VideoPlayer）は，AsyncImage / AVPlayer で画像・動画を取るときに
-    /// `?pin=` を付けており，ここを全廃すると，更新した Mac に古い iPhone アプリからつながらなくなる．
-    /// そのため，#95 の段階 1 として，ヘッダーを付けられない取得（`GET /thumbnail/:id` と `GET /video/:id`）だけを許し，
-    /// 削除・移動・アップロードなど状態を変える経路や，その他の API では受け付けない．
-    /// 全廃（段階 3）は，本番の iPhone アプリが Cookie 認証の版になったのを確かめてから，別のリリースで行う．
-    public static func allowsPINInQuery(method: String, path: String) -> Bool {
-        guard method.uppercased() == "GET" else { return false }
-        let pathOnly = path.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? path
-        let parts = pathOnly.split(separator: "/", omittingEmptySubsequences: false)
-        // 「/thumbnail/<id>」と「/video/<id>」は，先頭が空の 3 要素（"", 名前, id）になる．
-        guard parts.count == 3, parts[0].isEmpty, !parts[2].isEmpty else { return false }
-        return parts[1] == "thumbnail" || parts[1] == "video"
-    }
-
     // MARK: - 内部処理
 
     private static func isAllowedHostName(_ host: String, extraAllowedHosts: Set<String>) -> Bool {
