@@ -24,4 +24,13 @@ nonisolated enum ConnectPINState: Equatable {
     if case .required = self { return true }
     return false
   }
+
+  /// 「スマホのブラウザで開く」QR の行の説明。
+  /// QR に入れるのは接続先の URL だけで，PIN は含めない（画面を見られても PIN が漏れないようにする）。
+  /// そのため，PIN が必要なときは，開いた先で入力することを案内する。
+  var browserQRDetail: String {
+    needsPINEntry
+      ? "スマホのカメラで読み取ると，ブラウザ版が開きます．開いたらPINを入力します（QRにPINは含みません）"
+      : "スマホのカメラで読み取ると，ブラウザ版が開きます．アプリは要りません"
+  }
 }

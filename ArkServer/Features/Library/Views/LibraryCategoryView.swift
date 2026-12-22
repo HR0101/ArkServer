@@ -11,6 +11,8 @@ struct LibraryCategoryView: View {
         case continueWatching
         case history
         case trash
+        /// 条件（タグ・星の数など）に一致する項目を並べる（#121）。
+        case smartAlbum(UUID)
     }
     let kind: Kind
     let dataManager: LibraryViewModel
@@ -19,6 +21,7 @@ struct LibraryCategoryView: View {
     @Environment(AppSettings.self) private var appSettings
     @Environment(PlaybackCoordinator.self) private var coordinator
     @Environment(WatchStateStore.self) private var watchState
+    @Environment(MediaMetadataStore.self) private var mediaMetadata
 
     /// 選択・範囲選択の起点・キーボードのフォーカス（3 つのグリッド画面で共通の規則．#110）。
     /// フォーカスはセル側の @FocusState ではなくただの状態として持つ
@@ -53,6 +56,13 @@ struct LibraryCategoryView: View {
     private var isContinueWatching: Bool { kind == .continueWatching }
 
     @State private var showClearHistoryAlert = false
+    /// スマートアルバムの条件を編集するシート。
+    @State private var isEditingSmartAlbum = false
+
+    private var smartAlbumRule: SmartAlbumRule? {
+        guard case .smartAlbum(let id) = kind else { return nil }
+        return mediaMetadata.smartAlbum(id: id)
+    }
 
     private var sourceItems: [VideoItem] {
         switch kind {
@@ -64,6 +74,13 @@ struct LibraryCategoryView: View {
             return historyItems
         case .trash:
             return dataManager.trashedVideos
+        case .smartAlbum:
+            guard let rule = smartAlbumRule else { return [] }
+            return mediaMetadata.matchingVideos(
+                for: rule,
+                in: dataManager.videos,
+                favoriteIDs: watchState.favoriteIDs
+            )
         }
     }
 
@@ -134,6 +151,7 @@ struct LibraryCategoryView: View {
       case .continueWatching: return "続きを見る"
       case .history: return "再生履歴"
       case .trash: return "ゴミ箱"
+      case .smartAlbum: return smartAlbumRule?.name ?? "スマートアルバム"
       }
     }
 
@@ -143,6 +161,7 @@ struct LibraryCategoryView: View {
       case .continueWatching: return "前回の続きから，再生できます．"
       case .history: return "最近再生した順に並んでいます．"
       case .trash: return "削除したメディアを確認・復元できます．"
+      case .smartAlbum: return smartAlbumRule?.summary ?? ""
       }
     }
 
@@ -218,6 +237,17 @@ struct LibraryCategoryView: View {
                     }
                 }
             } else {
+                if smartAlbumRule != nil {
+                    ToolbarItem(placement: .primaryAction) {
+                        Group {
+                            Button { isEditingSmartAlbum = true } label: {
+                                Label("条件を編集", systemImage: "slider.horizontal.3")
+                            }
+                            .help("このスマートアルバムの名前と条件を変更します")
+                        }
+                        .appToolbarItem()
+                    }
+                }
                 if isHistory, !items.isEmpty {
                     ToolbarItem(placement: .primaryAction) {
                         Group {
@@ -360,6 +390,15 @@ struct LibraryCategoryView: View {
             Button("キャンセル", role: .cancel) {}
         } message: {
             Text("動画そのものと「続きから」の視聴位置は消えません．ブラウザや iPhone の履歴からも消えます．")
+        }
+        .sheet(isPresented: $isEditingSmartAlbum) {
+            if let rule = smartAlbumRule {
+                SmartAlbumEditorSheet(
+                    initialRule: rule,
+                    knownTags: mediaMetadata.allTags,
+                    onSave: { mediaMetadata.upsertSmartAlbum($0) }
+                )
+            }
         }
         .appAlert("エクスポート完了", isPresented: $showExportResultAlert) {
             Button("OK", role: .cancel) { }
@@ -833,6 +872,7 @@ struct LibraryCategoryView: View {
         case .continueWatching: return .continueWatching
         case .history: return .history
         case .trash: return .trash
+        case .smartAlbum(let id): return .smartAlbum(id)
         }
     }
 
@@ -864,6 +904,7 @@ struct LibraryCategoryView: View {
         case .continueWatching: return "途中の動画はありません"
         case .history: return "再生履歴はありません"
         case .trash: return "ゴミ箱は空です"
+        case .smartAlbum: return "条件に一致する項目はありません"
         }
     }
 
@@ -873,6 +914,7 @@ struct LibraryCategoryView: View {
         case .continueWatching: return "play.circle"
         case .history: return "clock.arrow.circlepath"
         case .trash: return "trash"
+        case .smartAlbum: return "sparkles.rectangle.stack"
         }
     }
 
@@ -882,6 +924,7 @@ struct LibraryCategoryView: View {
         case .continueWatching: return "最後まで観ずにやめた動画がここに並びます（ブラウザや iPhone で観た分も含みます）"
         case .history: return "再生した動画がここに新しい順で並びます（ブラウザや iPhone での再生も含みます）"
         case .trash: return "削除した項目はここに移動します"
+        case .smartAlbum: return "グリッドの右クリックメニューから星の数やタグを付けると，条件に合う項目がここに並びます"
         }
     }
 }

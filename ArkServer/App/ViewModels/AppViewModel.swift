@@ -37,6 +37,8 @@ final class AppViewModel {
   /// 視聴位置と再生履歴。実体はサーバーの WebSyncStore なので
   /// ブラウザ UI・iPhone・Android と同じ記録を共有する。
   let watchState: WatchStateStore
+  /// 動画のタグ・星評価・スマートアルバム（#121）。実体は watchState と同じ WebSyncStore。
+  let mediaMetadata: MediaMetadataStore
   /// 自動再生・リピート・シャッフル・再生速度（端末ごとの好みなので同期しない）。
   let playbackSettings = PlaybackSettings()
   /// シーン抽出画面の状態（画面を開くまで遅延生成 #109）。
@@ -90,6 +92,7 @@ final class AppViewModel {
     self.webServerManager = webServerManager
     self.appSettings = appSettings
     self.watchState = WatchStateStore(store: webServerManager.syncStore)
+    self.mediaMetadata = MediaMetadataStore(store: webServerManager.syncStore)
 
     // ServerViewModel は @Observable（#109）。稼働中かと URL が変わるたびに，書き換わったあとの値を写す。
     ObservationChangeWatcher.watch { [weak webServerManager] in
