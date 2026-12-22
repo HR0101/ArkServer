@@ -1,4 +1,3 @@
-import Combine
 import Foundation
 import Observation
 
@@ -33,7 +32,15 @@ final class MediaLineageStore {
   }
 
   func remove(outputVideoID: UUID) {
-    records.removeAll { $0.outputVideoID == outputVideoID }
+    remove(outputVideoIDs: [outputVideoID])
+  }
+
+  /// 完全に削除したメディアの系譜をまとめて消す。該当がなければ書き込まない。
+  /// 元動画を消しても、そこから作った派生メディアの記録（元のファイル名と区間）は残す。
+  func remove(outputVideoIDs: some Collection<UUID>) {
+    let targets = Set(outputVideoIDs)
+    guard records.contains(where: { targets.contains($0.outputVideoID) }) else { return }
+    records.removeAll { targets.contains($0.outputVideoID) }
     syncAndPersist()
   }
 

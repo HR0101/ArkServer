@@ -41,13 +41,7 @@ final class VariantSwitchPlayerViewModel {
     var isAutoSwitching: Bool {
         didSet {
             VariantSwitchSettings.isAutoSwitchEnabled = isAutoSwitching
-            if isAutoSwitching {
-                prepareBeatAnalysis()
-            } else {
-                beatAnalysisTask?.cancel()
-                beatAnalysisTask = nil
-                isAnalyzingBeats = false
-            }
+            handleBeatGridRequirementChange()
             scheduleNextSwitch()
         }
     }
@@ -94,6 +88,44 @@ final class VariantSwitchPlayerViewModel {
     private(set) var beatAnalysisConfidence: Double?
     private(set) var isNextSwitchBeatAligned = false
     private(set) var switchQuarterBeats: Int
+
+    /// 手で切り替えたときも，押した瞬間ではなく次の拍（または小節頭）まで待つ (#140)．
+    /// 拍の検出は自動切り替えの拍同期と同じ解析結果を使う．
+    var quantizesManualSwitches: Bool {
+        didSet {
+            VariantSwitchSettings.quantizesManualSwitches = quantizesManualSwitches
+            if !quantizesManualSwitches { manualSwitcher.cancel() }
+            handleBeatGridRequirementChange()
+        }
+    }
+    var manualSwitchGranularity: BeatQuantizeGranularity {
+        didSet { VariantSwitchSettings.manualSwitchGranularity = manualSwitchGranularity }
+    }
+    /// 拍を待っている手動切り替えの行き先．待っていなければ nil．
+    var pendingVariantIndex: Int? { manualSwitcher.pendingSwitch?.targetVariantIndex }
+    private var manualSwitcher = BeatQuantizedVariantSwitcher()
+
+    /// 歌声を維持する (#140)．入れると，絵だけを切り替え，音は基準の差分のまま途切れず鳴らし続ける．
+    /// 基準は入れた時点で表示していた差分（開いたときから入っていれば1本目）．
+    var locksVocalToReference: Bool {
+        didSet {
+            VariantSwitchSettings.locksVocalToReference = locksVocalToReference
+            vocalLockReferenceID = locksVocalToReference && variants.indices.contains(activeIndex)
+                ? variants[activeIndex].id
+                : nil
+            applyAudio()
+        }
+    }
+    private(set) var vocalLockReferenceID: UUID?
+
+    /// 音を鳴らしている基準の差分の名前．歌声を維持していなければ nil．
+    var vocalLockReferenceTitle: String? {
+        vocalLockReferenceIndex.map { variants[$0].title }
+    }
+
+    private var vocalLockReferenceIndex: Int? {
+        vocalLockReferenceID.flatMap { id in variants.firstIndex { $0.id == id } }
+    }
 
     /// 見比べた結果「これは要らない」と分かったものを選ぶモード。
     /// 差分として並べてみて初めて、中身がまったく同じだと気づくことがある。
@@ -213,6 +245,12 @@ final class VariantSwitchPlayerViewModel {
         self.normalizesBGMVolume = VariantSwitchSettings.normalizesBGMVolume
         self.synchronizesSwitchesToBeats = VariantSwitchSettings.synchronizesSwitchesToBeats
         self.switchQuarterBeats = VariantSwitchSettings.switchQuarterBeats
+        self.quantizesManualSwitches = VariantSwitchSettings.quantizesManualSwitches
+        self.manualSwitchGranularity = VariantSwitchSettings.manualSwitchGranularity
+        self.locksVocalToReference = VariantSwitchSettings.locksVocalToReference
+        self.vocalLockReferenceID = VariantSwitchSettings.locksVocalToReference
+            ? playable.first?.item.id
+            : nil
 
         wireGroup()
         applyAudio()
@@ -356,6 +394,7 @@ final class VariantSwitchPlayerViewModel {
             // 最後まで行ってから押されたら、頭出しし直して続ける。
             if hasReachedEnd {
                 hasReachedEnd = false
+                manualSwitcher.cancel()
                 group.seekAll(toTimelineTime: 0)
                 scheduleNextSwitch(from: 0)
             }
@@ -367,6 +406,8 @@ final class VariantSwitchPlayerViewModel {
     func seek(by seconds: Double) {
         hasReachedEnd = false
         let expectedTime = min(max(0, commonCurrentTime + seconds), commonDuration)
+        // 飛んだ先では待っていた拍の意味がなくなるので，予約は捨てる。
+        manualSwitcher.cancel()
         group.seekAll(by: seconds)
         scheduleNextSwitch(from: expectedTime)
     }
@@ -374,6 +415,7 @@ final class VariantSwitchPlayerViewModel {
     /// 数字キーからの割合ジャンプ（0〜1）。
     func seek(toPercentage percentage: Double) {
         hasReachedEnd = false
+        manualSwitcher.cancel()
         group.seekAll(toPercentage: percentage)
         scheduleNextSwitch(from: commonDuration * min(max(percentage, 0), 1))
     }
@@ -382,6 +424,7 @@ final class VariantSwitchPlayerViewModel {
         isSliderEditing = isEditing
         guard !isEditing, commonDuration > 0 else { return }
         hasReachedEnd = false
+        manualSwitcher.cancel()
         group.seekAll(toPercentage: commonCurrentTime / commonDuration)
         scheduleNextSwitch(from: commonCurrentTime)
     }
@@ -393,6 +436,7 @@ final class VariantSwitchPlayerViewModel {
         secondsUntilSwitch = 0
         scheduledSwitchTimelineTime = nil
         isNextSwitchBeatAligned = false
+        manualSwitcher.cancel()
         group.pause()
     }
 
@@ -403,30 +447,57 @@ final class VariantSwitchPlayerViewModel {
         applySwitch(to: index)
     }
 
+    /// 拍を待っている間に続けて押されたら，待っている行き先から数える。
     func showNextVariant() {
         guard variantCount > 1 else { return }
-        applySwitch(to: (activeIndex + 1) % variantCount)
+        let base = pendingVariantIndex ?? activeIndex
+        applySwitch(to: (base + 1) % variantCount)
     }
 
     func showPreviousVariant() {
         guard variantCount > 1 else { return }
-        applySwitch(to: (activeIndex - 1 + variantCount) % variantCount)
+        let base = pendingVariantIndex ?? activeIndex
+        applySwitch(to: (base - 1 + variantCount) % variantCount)
     }
 
     func showRandomVariant() {
-        guard variantCount > 1 else { return }
-        let candidates = avoidsImmediateRepeat
-            ? variants.indices.filter { $0 != activeIndex }
-            : Array(variants.indices)
-        guard let pick = candidates.randomElement() else { return }
+        guard let pick = randomVariantCandidate() else { return }
         applySwitch(to: pick)
     }
 
-    /// 表示と音を差し替える。手で切り替えたときも次の自動切り替えまでの時間は測り直す
+    private func randomVariantCandidate() -> Int? {
+        guard variantCount > 1 else { return nil }
+        let candidates = avoidsImmediateRepeat
+            ? variants.indices.filter { $0 != activeIndex }
+            : Array(variants.indices)
+        return candidates.randomElement()
+    }
+
+    /// 手で切り替えたときの入口。表示と音を差し替える。手で切り替えたときも次の自動切り替えまでの時間は測り直す
     /// （切り替えた直後にまた勝手に変わると、見たかった1本を見られない）。
+    ///
+    /// 「手動切り替えを拍にそろえる」が入っていて再生中なら，次の拍（または小節頭）まで待ってから切り替える (#140)。
+    /// 拍がまだ分からない（解析中・検出できない）ときや，曲の終わりで次の境界が無いときは従来どおりすぐ切り替える。
     private func applySwitch(to index: Int) {
         guard variants.indices.contains(index) else { return }
-        commitSwitch(to: index)
+        guard quantizesManualSwitches, isPlaying else {
+            manualSwitcher.cancel()
+            commitSwitch(to: index)
+            return
+        }
+        let scheduled = manualSwitcher.requestSwitch(
+            to: index,
+            activeIndex: activeIndex,
+            at: group.currentTimelineTime(),
+            beatGrid: detectedBeatGrid,
+            granularity: manualSwitchGranularity
+        )
+        if scheduled == nil {
+            commitSwitch(to: index)
+        } else {
+            // 時計を細かい刻みで測り直す（境界の取りこぼしを 0.01 秒以内に抑える）。
+            startTicking()
+        }
     }
 
     private func commitSwitch(to index: Int) {
@@ -437,9 +508,16 @@ final class VariantSwitchPlayerViewModel {
 
     /// 聞こえるのは表示中の1本だけ。裏の動画は走らせたままミュートする
     /// （止めてしまうと切り替えた瞬間に頭出しからやり直しになる）。
+    ///
+    /// 歌声を維持しているときは，表示中ではなく基準の差分の音を鳴らし続ける (#140)。
     private func applyAudio() {
+        let audibleIndex = VariantVocalLock.audibleIndex(
+            activeIndex: activeIndex,
+            lockedReferenceIndex: vocalLockReferenceIndex,
+            variantCount: players.count
+        )
         for (index, player) in players.enumerated() {
-            let isActive = index == activeIndex
+            let isActive = index == audibleIndex
             let normalizationGain = normalizesBGMVolume
                 && audioNormalizationGains.indices.contains(index)
                 ? audioNormalizationGains[index]
@@ -518,19 +596,27 @@ final class VariantSwitchPlayerViewModel {
     // MARK: - BGMの拍に合わせた切り替え
 
     private func handleBeatSynchronizationSettingChange() {
-        if synchronizesSwitchesToBeats {
+        handleBeatGridRequirementChange()
+        scheduleNextSwitch()
+    }
+
+    /// 拍の解析が要るのは，自動切り替えを拍に合わせるときと，手動切り替えを拍にそろえるとき。
+    private var needsBeatGrid: Bool {
+        (synchronizesSwitchesToBeats && isAutoSwitching) || quantizesManualSwitches
+    }
+
+    private func handleBeatGridRequirementChange() {
+        if needsBeatGrid {
             prepareBeatAnalysis()
         } else {
             beatAnalysisTask?.cancel()
             beatAnalysisTask = nil
             isAnalyzingBeats = false
         }
-        scheduleNextSwitch()
     }
 
     private func prepareBeatAnalysis(force: Bool = false) {
-        guard synchronizesSwitchesToBeats,
-              isAutoSwitching,
+        guard needsBeatGrid,
               !playable.isEmpty else { return }
         // 一部一致差分では，拍時刻を共通タイムラインへ戻すため位置合わせを先に完了させる．
         guard alignmentMode != .content || hasPreparedAlignment else { return }
@@ -715,8 +801,13 @@ final class VariantSwitchPlayerViewModel {
         playable = remaining
         variants = remaining.map { Variant(id: $0.item.id, title: $0.item.originalFilename) }
         markedForDeletionIDs.subtract(ids)
+        manualSwitcher.cancel()
         // 見ていたものが消えたなら先頭へ。残っているならその位置を追いかける。
         activeIndex = activeID.flatMap { id in variants.firstIndex { $0.id == id } } ?? 0
+        // 音を固定していた基準が消えたら，いま見ているものを新しい基準にする。
+        if let lockedID = vocalLockReferenceID, ids.contains(lockedID) {
+            vocalLockReferenceID = variants.indices.contains(activeIndex) ? variants[activeIndex].id : nil
+        }
 
         group = SynchronizedPlayerGroup(
             urls: remaining.map(\.url),
@@ -747,6 +838,8 @@ final class VariantSwitchPlayerViewModel {
 
     /// 自動切り替えの時計の細かさ．拍同期と選んだ刻みで変える．
     private var tickSeconds: Double {
+        // 拍を待っている手動切り替えがあれば，境界の取りこぼしが聞こえないよう最も細かく測る。
+        if manualSwitcher.pendingSwitch != nil { return Self.subBeatTickSeconds }
         guard synchronizesSwitchesToBeats else { return Self.tickIntervalSeconds }
         return switchQuarterBeats < VariantSwitchSettings.quarterBeatsPerBeat
             ? Self.subBeatTickSeconds
@@ -769,6 +862,14 @@ final class VariantSwitchPlayerViewModel {
     private func tick() {
         guard isPlaying else { return }
 
+        if manualSwitcher.pendingSwitch != nil {
+            // 手で選んだ切り替えが拍を待っている間は，自動切り替えを割り込ませない。
+            if let target = manualSwitcher.advance(to: group.currentTimelineTime()) {
+                commitSwitch(to: target)
+            }
+            return
+        }
+
         guard isAutoSwitching, variantCount > 1 else { return }
         guard let scheduledSwitchTimelineTime else {
             scheduleNextSwitch()
@@ -777,7 +878,8 @@ final class VariantSwitchPlayerViewModel {
         let currentTime = group.currentTimelineTime()
         secondsUntilSwitch = max(0, scheduledSwitchTimelineTime - currentTime)
         if currentTime >= scheduledSwitchTimelineTime {
-            showRandomVariant()
+            // 自動切り替えはもともと拍に合わせて予定を立てているので，手動用の待ちは通さない。
+            if let pick = randomVariantCandidate() { commitSwitch(to: pick) }
         }
     }
 

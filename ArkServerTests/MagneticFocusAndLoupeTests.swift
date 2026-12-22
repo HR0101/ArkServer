@@ -56,12 +56,45 @@ struct MagneticFocusAndLoupeTests {
         registry.openLoupe(syncMirror)
         registry.openLoupe(loop1)
         registry.openLoupe(loop2)
-        registry.openLoupe(loop3)
 
-        #expect(registry.activeLoupes.contains(where: { $0.id == syncMirror.id }))
-        #expect(!registry.activeLoupes.contains(where: { $0.id == loop1.id }))
-        #expect(registry.activeLoupes.contains(where: { $0.id == loop2.id }))
-        #expect(registry.activeLoupes.contains(where: { $0.id == loop3.id }))
+        let demoted = registry.openLoupe(loop3)
+
+        // 上限を超えた分は、いちばん古い独立ループを閉じずに同期モードへ戻す。
+        #expect(demoted == [loop1.id])
+        #expect(registry.activeLoupes.count == 4)
+        #expect(registry.spec(id: syncMirror.id)?.mode == .synchronizedMirror)
+        #expect(registry.spec(id: loop1.id)?.mode == .synchronizedMirror)
+        #expect(registry.spec(id: loop2.id)?.mode.isIndependentLoop == true)
+        #expect(registry.spec(id: loop3.id)?.mode.isIndependentLoop == true)
         #expect(syncMirror.isMuted)
+    }
+
+    @Test func switchingLoupeToLoopDemotesOldestOtherLoopAndKeepsTheSwitchedOne() {
+        var registry = TearOffLoupeRegistry(maxIndependentLoops: 2)
+        let videoID = UUID()
+        let crop = CGRect(x: 0.1, y: 0.1, width: 0.3, height: 0.3)
+        let first = TearOffLoupeSpec(sourceVideoID: videoID, normalizedCropRect: crop)
+        let second = TearOffLoupeSpec(sourceVideoID: videoID, normalizedCropRect: crop)
+        let third = TearOffLoupeSpec(sourceVideoID: videoID, normalizedCropRect: crop)
+        registry.openLoupe(first)
+        registry.openLoupe(second)
+        registry.openLoupe(third)
+        // 小窓は同期モードで開く。
+        #expect(registry.activeLoupes.allSatisfy { $0.mode == .synchronizedMirror })
+
+        let loop = TearOffLoupeMode.independentABLoop(startSeconds: 1, endSeconds: 3)
+        #expect(registry.setMode(loop, for: first.id).isEmpty)
+        #expect(registry.setMode(loop, for: second.id).isEmpty)
+        #expect(registry.setMode(loop, for: third.id) == [first.id])
+        #expect(registry.spec(id: first.id)?.mode == .synchronizedMirror)
+        #expect(registry.spec(id: third.id)?.mode == loop)
+
+        // 同期へ戻すときは、ほかのルーペに影響しない。
+        #expect(registry.setMode(.synchronizedMirror, for: second.id).isEmpty)
+        #expect(registry.spec(id: third.id)?.mode == loop)
+
+        registry.closeLoupe(id: third.id)
+        #expect(registry.spec(id: third.id) == nil)
+        #expect(registry.setMode(loop, for: third.id).isEmpty)
     }
 }

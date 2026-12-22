@@ -19,6 +19,8 @@ struct MusicVideoView: View {
   @State private var returnAnchor: String?
   @State private var isShowingMusicPicker = false
   @State private var isShowingExportAlbumPicker = false
+  /// 開いている Live Groove Deck (#148)。
+  @State private var liveGrooveDeck: LiveGrooveDeckViewModel?
   @State private var inspectorPane: MusicVideoInspectorPane = .inputs
   /// プレビューを全画面で開く。
   @State private var fullScreen = MusicVideoFullScreenPresenter()
@@ -74,6 +76,9 @@ struct MusicVideoView: View {
     .onDrop(of: [.fileURL], isTargeted: $isDropTargeted, perform: handleMusicDrop)
     .onAppear { viewModel.attach(dataManager: dataManager) }
     .onDisappear { viewModel.stopAllPlayback() }
+    .sheet(item: $liveGrooveDeck) { deck in
+      LiveGrooveDeckView(viewModel: deck)
+    }
     .sheet(isPresented: $isShowingExportAlbumPicker) {
       MusicVideoExportAlbumSheet(dataManager: dataManager, fileName: viewModel.suggestedFileName) { destination in
         viewModel.exportToLibrary(dataManager: dataManager, destination: destination)
@@ -529,41 +534,10 @@ struct MusicVideoView: View {
 
   private var sourceSection: some View {
     VStack(alignment: .leading, spacing: 16) {
-      MusicVideoField(title: "素材の動画") {
-        VStack(alignment: .leading, spacing: 16) {
-          HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(viewModel.candidateCount.formatted())
-              .font(.system(size: 32, weight: .medium, design: .monospaced))
-              .foregroundStyle(NeomorphicTheme.ink)
-            Text("本の動画")
-              .font(.appCaption)
-              .foregroundStyle(NeomorphicTheme.muted)
-            Spacer(minLength: 0)
-            Button("選ぶ…") {
-              returnAnchor = Self.sourceAnchor
-              isShowingSourcePicker = true
-            }
-            .buttonStyle(.quiet)
-            .accessibilityIdentifier("musicvideo.chooseSource")
-          }
-          Text(sourceDetail ?? "アルバムや動画を選んでください")
-            .font(.appCaption)
-            .foregroundStyle(NeomorphicTheme.muted)
-            .fixedSize(horizontal: false, vertical: true)
-          HStack(spacing: 8) {
-            Toggle("お気に入りを含める", isOn: $viewModel.includeFavorites)
-              .toggleStyle(AppToggleStyle(isCheckbox: true))
-            Spacer(minLength: 0)
-            if !(viewModel.selectedAlbumIDs.isEmpty && viewModel.selectedVideoIDs.isEmpty) {
-              Button("解除") { viewModel.clearSourceSelection() }
-                .buttonStyle(.quiet)
-                .help("アルバムと動画の選択をすべて外します")
-            }
-          }
-        }
-        .padding(16)
-        .background(GlassCardSurface())
-        .disabled(viewModel.isWorking)
+      if viewModel.sceneClips.isEmpty {
+        librarySourceField
+      } else {
+        sceneClipSourceField
       }
       MusicVideoFoldout(title: "素材の解析本数", summary: "最大\(viewModel.sourceLimit)本") {
         MusicVideoParameterBar(
@@ -573,6 +547,78 @@ struct MusicVideoView: View {
         .accessibilityIdentifier("musicvideo.sourceLimit")
         .disabled(viewModel.isWorking)
       }
+    }
+  }
+
+  /// シーン抽出から受け取った区間を素材にしているとき (#129)。アルバム・動画の選択の代わりに出す。
+  private var sceneClipSourceField: some View {
+    MusicVideoField(title: "素材の区間（シーン抽出から）") {
+      VStack(alignment: .leading, spacing: 16) {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+          Text(viewModel.sceneClips.count.formatted())
+            .font(.system(size: 32, weight: .medium, design: .monospaced))
+            .foregroundStyle(NeomorphicTheme.ink)
+          Text("区間・\(viewModel.candidateCount.formatted())本の動画")
+            .font(.appCaption)
+            .foregroundStyle(NeomorphicTheme.muted)
+          Spacer(minLength: 0)
+          Button("区間をやめる") { viewModel.clearSceneClips() }
+            .buttonStyle(.quiet)
+            .help("受け取った区間を外して，アルバムや動画の選択に戻します")
+            .accessibilityIdentifier("musicvideo.clearSceneClips")
+        }
+        Text("シーン抽出で採用した区間（合計\(Self.secondsText(viewModel.sceneClipTotalSeconds))）の中からだけカットを選びます．別の動画でも「MV の素材に送る」を押すと，区間を追加できます．")
+          .font(.appCaption)
+          .foregroundStyle(NeomorphicTheme.muted)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      .padding(16)
+      .background(GlassCardSurface())
+      .disabled(viewModel.isWorking)
+    }
+  }
+
+  private static func secondsText(_ seconds: Double) -> String {
+    let total = Int(seconds.rounded())
+    return total >= 60 ? "\(total / 60)分\(total % 60)秒" : "\(total)秒"
+  }
+
+  private var librarySourceField: some View {
+    MusicVideoField(title: "素材の動画") {
+      VStack(alignment: .leading, spacing: 16) {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+          Text(viewModel.candidateCount.formatted())
+            .font(.system(size: 32, weight: .medium, design: .monospaced))
+            .foregroundStyle(NeomorphicTheme.ink)
+          Text("本の動画")
+            .font(.appCaption)
+            .foregroundStyle(NeomorphicTheme.muted)
+          Spacer(minLength: 0)
+          Button("選ぶ…") {
+            returnAnchor = Self.sourceAnchor
+            isShowingSourcePicker = true
+          }
+          .buttonStyle(.quiet)
+          .accessibilityIdentifier("musicvideo.chooseSource")
+        }
+        Text(sourceDetail ?? "アルバムや動画を選んでください")
+          .font(.appCaption)
+          .foregroundStyle(NeomorphicTheme.muted)
+          .fixedSize(horizontal: false, vertical: true)
+        HStack(spacing: 8) {
+          Toggle("お気に入りを含める", isOn: $viewModel.includeFavorites)
+            .toggleStyle(AppToggleStyle(isCheckbox: true))
+          Spacer(minLength: 0)
+          if !(viewModel.selectedAlbumIDs.isEmpty && viewModel.selectedVideoIDs.isEmpty) {
+            Button("解除") { viewModel.clearSourceSelection() }
+              .buttonStyle(.quiet)
+              .help("アルバムと動画の選択をすべて外します")
+          }
+        }
+      }
+      .padding(16)
+      .background(GlassCardSurface())
+      .disabled(viewModel.isWorking)
     }
   }
 
@@ -652,6 +698,13 @@ struct MusicVideoView: View {
               .help("追加するアルバムを選んで，書き出してライブラリに追加します")
               .accessibilityIdentifier("musicvideo.exportLibrary")
           }
+          Button("ライブデッキで再生") {
+            liveGrooveDeck = viewModel.makeLiveGrooveDeck(dataManager: dataManager)
+          }
+          .buttonStyle(AppActionButtonStyle())
+          .disabled(!viewModel.canGenerate)
+          .help("書き出しや素材の解析を待たず，選んだ曲の小節に合わせて素材をその場でつないで再生します")
+          .accessibilityIdentifier("musicvideo.liveGrooveDeck")
           Button(viewModel.plan == nil ? "映像を作る" : "作り直す") {
             viewModel.generate(dataManager: dataManager)
           }

@@ -371,6 +371,8 @@ struct VideoPlayerView: View {
     @State private var videoZoom = MarqueeZoomState()
     @State private var videoMarqueeStart: CGPoint?
     @State private var videoMarqueeCurrent: CGPoint?
+    /// 最後に囲んだ範囲（ズーム前の座標）。範囲ズームの追尾で被写体の枠に使う（#141）。
+    @State private var videoZoomSelection: CGRect?
     @AppStorage(MediaShortcutSettings.versionKey) private var shortcutSettingsVersion = 0
     /// 自動再生・リピート・シャッフル・再生速度。ViewModel が持つのと同じ実体。
     /// AppViewModel が持つ再生設定（@Observable．#109）。トグルの束縛を作るので @Bindable で持つ。
@@ -381,6 +383,8 @@ struct VideoPlayerView: View {
     @State private var scrubPreview = ScrubPreviewGenerator()
     /// なぞっている位置（0...1）。なぞっていなければ nil。
     @State private var scrubHoverFraction: Double?
+    /// ⌥ を押したまま左右になぞって先のフレームをのぞき見る（#139）。
+    @State private var elasticPeek = ElasticPeekScrubController()
     @State private var seekBarWidth: CGFloat = 0
     private let sidebarWidth: CGFloat = 240
     private let triggerWidth: CGFloat = 10
@@ -459,6 +463,7 @@ struct VideoPlayerView: View {
             ],
             extraItems: [
                 ("Space 長押し", "押している間だけ速く再生（設定で変更）"),
+                ("⌥ ＋ 左右スワイプ", "先のフレームをのぞき見（⌥ を離すと元の位置へ，Space で移動）"),
                 ("0〜9", "動画の 0%〜90% の位置へジャンプ"),
                 ("?", "ショートカット一覧を表示"),
                 ("画面左端にマウス", "10分割サムネイルを表示"),
@@ -492,6 +497,7 @@ struct VideoPlayerView: View {
         .onChange(of: viewModel.currentVideo.id) { _, _ in
             videoZoom.reset()
             scrubHoverFraction = nil
+            elasticPeek.cancel()
             scrubPreview.prepare(asset: viewModel.currentAsset, videoID: viewModel.currentVideo.id)
         }
         // 一時停止したまま離席したときに画面が点きっぱなしにならないよう、
@@ -568,6 +574,14 @@ struct VideoPlayerView: View {
                 .padding(.horizontal, 16)
                 .padding(.top, PlayerCornerControls.titlebarClearance + 16 + 32 + 8)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+
+            // 手元の端末で字幕をタップして始めた A-B ループ（#147）。押すとやめる。
+            if let abLoop = viewModel.abLoop {
+                ABLoopBadge(range: abLoop) { viewModel.clearABLoop() }
+                    .padding(.horizontal, 16)
+                    .padding(.top, PlayerCornerControls.titlebarClearance + 16 + 32 + 8 + 32 + 8)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
 
             // スペースキー長押しで速く再生している間だけ「2x ▶▶」を出す。
             HoldBoostIndicatorOverlay(controller: viewModel.holdBoost)
@@ -709,6 +723,9 @@ struct VideoPlayerView: View {
                             .contentShape(Rectangle())
                             .gesture(
                                 marqueeZoomGesture(start: $videoMarqueeStart, current: $videoMarqueeCurrent, containerSize: geo.size) { rect in
+                                    if rect.width > 8, rect.height > 8 {
+                                        videoZoomSelection = ZoomLoupeGeometry.contentRect(fromDisplayRect: rect, zoom: videoZoom)
+                                    }
                                     withAnimation(.easeInOut(duration: 0.2)) {
                                         videoZoom.zoom(into: rect, containerSize: geo.size)
                                     }
@@ -722,6 +739,15 @@ struct VideoPlayerView: View {
                         if let s = videoMarqueeStart, let c = videoMarqueeCurrent {
                             MarqueeRectangleShape(start: s, current: c)
                         }
+                        // ズーム中の「追尾」（#141）と「小窓」への切り出し（#142）。
+                        ZoomLoupeControls(
+                            zoom: $videoZoom,
+                            selection: videoZoomSelection,
+                            containerSize: geo.size,
+                            player: viewModel.player,
+                            fillsContainer: viewModel.videoGravity == .resizeAspectFill,
+                            videoID: viewModel.currentVideo.id
+                        )
                     }
                 }
             }
@@ -737,7 +763,13 @@ struct VideoPlayerView: View {
             .allowsHitTesting(false)
 
             // 外部の字幕ファイル（.srt / .vtt）の字幕。下の操作帯が出ても隠れない高さに置く。
-            ExternalSubtitleOverlay(subtitles: viewModel.externalSubtitles, time: viewModel.currentTime)
+            // 手元の端末で字幕を読んでいる間は，Mac の画面には出さない（#147）。
+            if !viewModel.isSubtitleOverlayHidden {
+                ExternalSubtitleOverlay(subtitles: viewModel.externalSubtitles, time: viewModel.currentTime)
+            }
+
+            // 同じ部屋の人が手元から送ったリアクション（#153）。
+            LiveReactionOverlay(companion: remotePlaybackSession.companion)
 
             // 再生・前後移動などのボタンをクリックするとSwiftUIのフォーカスがそちらへ移り、
             // .onKeyPress側の数字キー判定が届かなくなるため、ウィンドウレベルのイベント監視で拾う。
@@ -752,6 +784,42 @@ struct VideoPlayerView: View {
             HoldBoostKeyMonitor(controller: viewModel.holdBoost)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .allowsHitTesting(false)
+
+            // ⌥ を押したまま左右になぞると，再生位置を動かさずに先のフレームを扇状に並べて見せる（#139）。
+            ElasticPeekScrubEventMonitor(controller: elasticPeek) {
+                guard viewModel.player != nil, viewModel.duration > 0 else { return nil }
+                return ElasticPeekScrubContext(
+                    anchorSeconds: viewModel.currentTime,
+                    durationSeconds: viewModel.duration,
+                    chapters: viewModel.chapterPoints,
+                    asset: viewModel.currentAsset,
+                    videoID: viewModel.currentVideo.id
+                )
+            } onCommit: { target in
+                viewModel.seek(toSeconds: target)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .allowsHitTesting(false)
+
+            if elasticPeek.isPresented {
+                ElasticPeekScrubOverlayView(
+                    frames: elasticPeek.frames,
+                    thumbnails: elasticPeek.thumbnails,
+                    speedMultiplier: elasticPeek.speedMultiplier,
+                    anchorSeconds: elasticPeek.anchorSeconds,
+                    previewSeconds: elasticPeek.previewSeconds,
+                    elasticOffset: elasticPeek.elasticOffset,
+                    onCommit: {
+                        if let target = elasticPeek.commit() {
+                            viewModel.seek(toSeconds: target)
+                        }
+                    },
+                    onSnapBack: { elasticPeek.snapBack() }
+                )
+                .padding(.bottom, 120)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                .transition(.opacity)
+            }
 
             if showsCornerControls || showShortcutHelp || isVideoStripVisible {
                 VStack(spacing: 10) {
@@ -855,6 +923,8 @@ struct VideoPlayerView: View {
 
     private func handlePlaybackScroll(deltaY: CGFloat) {
         guard abs(deltaY) >= videoStripScrollThreshold else { return }
+        // ⌥ を押してのぞき見ている間のホイールは，のぞき見の操作に使う。
+        guard !elasticPeek.isPresented else { return }
         revealCornerControls()
         guard !viewModel.otherVideos.isEmpty else { return }
         if !isVideoStripVisible {
