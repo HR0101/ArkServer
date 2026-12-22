@@ -30,6 +30,8 @@ nonisolated struct HBLibraryServices: Sendable {
     var remoteCommand: @Sendable (RemotePlaybackCommandRequest) async -> Bool
     /// 派生メディアの系譜（#136）。ローカル MCP（`POST /mcp` #137）が読む。
     var lineage: @Sendable () -> [MediaLineageRecord] = { [] }
+    /// 手元の端末との連携（#147・#152・#153）．つながっていなければ，何も再生していない扱いになる．
+    var companion: HBCompanionServices = .unavailable
 }
 
 // MARK: - 応答の写し

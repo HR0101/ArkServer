@@ -601,3 +601,26 @@ body.shorts-mode { overflow: hidden; }
 .remote-volume .remote-range { margin: 0; flex: 1; }
 .remote-stop { width: 100%; justify-content: center; }
 #remote-now.disabled { opacity: 0.45; pointer-events: none; }
+/* 手元の端末との連携（#147・#152・#153） */
+.companion { border-top: 1px solid var(--line); padding: 10px 0; }
+.companion:last-of-type { margin-bottom: 14px; }
+.companion summary { cursor: pointer; font-size: 14px; font-weight: var(--weight-semibold); padding: 4px 0; }
+.companion-status { font-size: 12.5px; color: var(--text-2); min-height: 1.4em; margin: 8px 0; }
+.companion-status.error { color: #ff8a80; }
+.companion-row { justify-content: space-between; margin-bottom: 6px; }
+.companion-check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
+.companion-loop { font-size: 12.5px; color: var(--accent); min-height: 1.2em; margin-bottom: 6px; }
+.companion-wide { width: 100%; justify-content: center; margin-bottom: 10px; }
+.companion-label { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--text-2); }
+.lens-cues { list-style: none; margin: 0; padding: 0; max-height: 42vh; overflow-y: auto; }
+.lens-cue {
+    display: grid; grid-template-columns: auto 1fr; column-gap: 10px; row-gap: 2px; width: 100%; text-align: left;
+    background: none; border: 0; border-radius: 10px; color: var(--text); padding: 8px; cursor: pointer; font: inherit;
+}
+.lens-cue.active { background: var(--bg-2); }
+.lens-time { grid-row: span 2; font-size: 11px; color: var(--text-2); font-variant-numeric: tabular-nums; padding-top: 2px; }
+.lens-primary { font-size: 14px; white-space: pre-wrap; }
+.lens-secondary { grid-column: 2; font-size: 12.5px; color: var(--text-2); white-space: pre-wrap; }
+.react-emoji { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 10px; }
+.react-emoji .pill { font-size: 20px; padding: 6px 12px; }
+#remote-grab { margin-bottom: 8px; }

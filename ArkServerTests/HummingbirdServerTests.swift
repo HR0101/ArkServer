@@ -809,6 +809,48 @@ final class HummingbirdServerTests: XCTestCase {
     }
   }
 
+  /// 手元の端末との連携（#147・#152・#153）のルートが PIN つきでつながり，Mac で何も再生していないときの応答を返すこと．
+  /// 偽のライブラリは連携の入口を渡さない（`HBCompanionServices.unavailable`）ので，何も再生していない扱いになる．
+  func testCompanionRoutesRequirePINAndAnswerWhenNothingIsPlaying() async throws {
+    try await withServer { server in
+      for (method, path) in [("GET", "/remote/companion/state"), ("GET", "/remote/companion/subtitles"),
+                             ("GET", "/remote/companion/reactions"), ("POST", "/remote/companion/command"),
+                             ("POST", "/remote/companion/listen"), ("POST", "/remote/companion/reactions")] {
+        let reply = try await send(server, method: method, path: path)
+        XCTAssertEqual(reply.status, 401, "\(method) \(path)")
+      }
+
+      let state = try await send(server, path: "/remote/companion/state?listener=web-abc", headers: Self.pinHeader)
+      XCTAssertEqual(state.status, 200)
+      XCTAssertEqual(state.headers["cache-control"], "no-store")
+      XCTAssertTrue(state.body.contains(#""isAvailable":false"#))
+      XCTAssertTrue(state.body.contains(#""serverTime":"#))
+
+      let subtitles = try await send(server, path: "/remote/companion/subtitles", headers: Self.pinHeader)
+      XCTAssertEqual(subtitles.status, 200)
+      XCTAssertTrue(subtitles.body.contains(#""cues":[]"#))
+
+      let reactions = try await send(server, path: "/remote/companion/reactions", headers: Self.pinHeader)
+      XCTAssertEqual(reactions.status, 200)
+      XCTAssertEqual(reactions.body, "[]")
+
+      let badLoop = try await send(server, method: "POST", path: "/remote/companion/command", headers: Self.pinHeader, body: #"{"action":"setABLoop","start":5,"end":2}"#)
+      XCTAssertEqual(badLoop.status, 400)
+      let loop = try await send(server, method: "POST", path: "/remote/companion/command", headers: Self.pinHeader, body: #"{"action":"setABLoop","start":2,"end":5}"#)
+      XCTAssertEqual(loop.status, 409, "再生中のプレイヤーが無いとき")
+
+      let badListen = try await send(server, method: "POST", path: "/remote/companion/listen", headers: Self.pinHeader, body: #"{"deviceID":"../x","active":true}"#)
+      XCTAssertEqual(badListen.status, 400)
+      let listen = try await send(server, method: "POST", path: "/remote/companion/listen", headers: Self.pinHeader, body: #"{"deviceID":"web-abc","active":true}"#)
+      XCTAssertEqual(listen.status, 409)
+
+      let badReaction = try await send(server, method: "POST", path: "/remote/companion/reactions", headers: Self.pinHeader, body: #"{"emoji":"x"}"#)
+      XCTAssertEqual(badReaction.status, 400)
+      let reaction = try await send(server, method: "POST", path: "/remote/companion/reactions", headers: Self.pinHeader, body: #"{"emoji":"👍","message":"いいね"}"#)
+      XCTAssertEqual(reaction.status, 409)
+    }
+  }
+
   // MARK: - 段階 3：削除系・動画配信・サムネイル・アップロード
 
   /// 1000 バイトの動画ファイル（内容は `0123456789` の繰り返し）を置き，ライブラリに登録する．

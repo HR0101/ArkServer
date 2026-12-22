@@ -309,6 +309,8 @@ nonisolated enum RemotePlaybackAPI {
     struct Open: Sendable {
         let playlist: [VideoItem]
         let current: VideoItem
+        /// 再生を始める位置（秒）。手元の続きを Mac へ渡すとき（#153）。nil なら前回の続きから。
+        var startSeconds: Double? = nil
     }
 
     /// `POST /remote/playback/open`．
@@ -333,7 +335,9 @@ nonisolated enum RemotePlaybackAPI {
             !$0.isInTrash && $0.mediaType == .video
         } ?? []
         if !playlist.contains(current) { playlist.append(current) }
-        return .run(Open(playlist: playlist, current: current))
+        // 壊れた値や負の値は無視して，前回の続きから始める
+        let startSeconds = request.startSeconds.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+        return .run(Open(playlist: playlist, current: current, startSeconds: startSeconds))
     }
 
     /// `POST /remote/playback/command` の本文．
