@@ -220,6 +220,7 @@ struct ContentView: View {
                 dataManager: dataManager,
                 watchState: viewModel.watchState,
                 settings: viewModel.playbackSettings,
+                heatmapStore: viewModel.heatmapStore,
                 initialStartTime: playbackCoordinator.singleStartTime
             )
                 .id(current.id)

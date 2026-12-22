@@ -99,7 +99,7 @@ struct RemotePlaybackSessionTests {
         currentVideo: videos[currentIndex],
         dataManager: library,
         watchState: watchState,
-        settings: settings
+        settings: settings, heatmapStore: HoldBoostHeatmapStore(rootURL: FileManager.default.temporaryDirectory, persistenceEnabled: false)
       )
       model.setupPlayer()
       let deadline = ContinuousClock.now + .seconds(2)

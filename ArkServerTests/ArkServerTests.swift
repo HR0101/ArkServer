@@ -64,7 +64,7 @@ struct ArkServerTests {
       settings.rate = 1
       let model = VideoPlayerViewModel(
         videos: [video], currentVideo: video, dataManager: library,
-        watchState: watchState, settings: settings
+        watchState: watchState, settings: settings, heatmapStore: HoldBoostHeatmapStore(rootURL: FileManager.default.temporaryDirectory, persistenceEnabled: false)
       )
       defer { model.cleanup() }
       model.setupPlayer()
@@ -174,7 +174,7 @@ struct ArkServerTests {
     )
     let model = VideoPlayerViewModel(
       videos: [video], currentVideo: video, dataManager: library,
-      watchState: watchState, settings: settings, holdBoost: holdBoost
+      watchState: watchState, settings: settings, heatmapStore: HoldBoostHeatmapStore(rootURL: FileManager.default.temporaryDirectory, persistenceEnabled: false), holdBoost: holdBoost
     )
     defer { model.cleanup() }
     model.setupPlayer()

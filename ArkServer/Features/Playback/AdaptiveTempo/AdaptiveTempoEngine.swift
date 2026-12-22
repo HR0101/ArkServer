@@ -43,7 +43,8 @@ nonisolated enum AdaptiveTempoEngine: Sendable {
     minRate: Double = defaultMinRate,
     maxRate: Double = defaultMaxRate,
     speechMaxRate: Double = speechMaxRate,
-    maxRateSlopePerSecond: Double = 0.8
+    maxRateSlopePerSecond: Double = 0.8,
+    autoGlideScale: Double = 0.45
   ) -> TempoPlan {
     let validSegments = segments.filter { $0.duration > 0 }
     guard !validSegments.isEmpty else {
@@ -117,8 +118,10 @@ nonisolated enum AdaptiveTempoEngine: Sendable {
       }
       finalRates = smoothed(rawRates(scale: 0.5 * (low + high)))
     } else {
-      // オートグライドモード（予算未指定）：通常よりやや抑えめの緩急 (0.9x 〜 ~1.8x)
-      finalRates = smoothed(rawRates(scale: 0.45))
+      // オートグライドモード（予算未指定）：既定は通常よりやや抑えめの緩急 (0.9x 〜 ~1.8x)。
+      // 再生画面のオートグライドは `autoGlideScale: 1` で，飛ばしてきた区間だけを上限近くまで上げる。
+      let scale = autoGlideScale.isFinite ? min(max(autoGlideScale, 0), 4) : 0.45
+      finalRates = smoothed(rawRates(scale: scale))
     }
 
     let points = zip(validSegments, finalRates).map { seg, rate in
