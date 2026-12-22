@@ -28,6 +28,13 @@ nonisolated enum SourceAudioSeparationFailurePolicy: String, Codable, CaseIterab
   case fallbackToOriginal
 }
 
+/// 声・音楽・効果音に分けた音声ファイルの組。どれもファイルの 0 秒が、分けた範囲の先頭に当たる。
+nonisolated struct SourceAudioComponentFiles: Equatable, Sendable {
+  let voice: URL
+  let music: URL
+  let effects: URL
+}
+
 /// 素材音声の成分分離で発生した失敗の記録。
 nonisolated struct SourceAudioSeparationFailure: Equatable, Sendable {
   let sourceURL: URL
@@ -58,16 +65,54 @@ nonisolated struct SourceAudioSeparator: Sendable {
 
   /// `source` の `start` 秒から `duration` 秒の音から、`parts` の成分だけを残したファイルを返す。ファイルの 0 秒が `start` に当たる。
   func audio(source: URL, start: Double, duration: Double, parts: SourceAudioParts) async throws -> URL {
-    let output = cacheDirectory.appendingPathComponent(
-      "\(cacheKey(source: source, start: start, duration: duration, parts: parts)).caf"
-    )
-    if FileManager.default.fileExists(atPath: output.path) {
-      // 使われたことが分かるよう、更新日時を新しくする（古いファイルの整理で消されないように）。
-      try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: output.path)
-      return output
-    }
+    let output = outputURL(source: source, start: start, duration: duration, parts: parts)
+    if reuseIfPresent(output) { return output }
     try Task.checkCancellation()
 
+    let components = try await separatedComponents(source: source, start: start, duration: duration)
+    let selected = components.mixed(
+      voice: parts.contains(.voice), music: parts.contains(.music), effects: parts.contains(.effects)
+    )
+    try Task.checkCancellation()
+    try write(selected, to: output)
+    return output
+  }
+
+  /// `source` の `start` 秒から `duration` 秒の音を、声・音楽・効果音の 3 つのファイルに分けて返す（再生中のステムミキサー用，#138 / #144）。
+  ///
+  /// 3 つを 1 回の分離で作る（成分ごとに `audio(parts:)` を呼ぶと、同じ音を 3 回分けることになる）。
+  /// 保存先の名前は `audio(parts: .voice)` などと同じなので、どちらで作ったファイルも使い回せる。
+  func components(source: URL, start: Double, duration: Double) async throws -> SourceAudioComponentFiles {
+    let files = SourceAudioComponentFiles(
+      voice: outputURL(source: source, start: start, duration: duration, parts: .voice),
+      music: outputURL(source: source, start: start, duration: duration, parts: .music),
+      effects: outputURL(source: source, start: start, duration: duration, parts: .effects)
+    )
+    let existing = [files.voice, files.music, files.effects].map { reuseIfPresent($0) }
+    if !existing.contains(false) { return files }
+    try Task.checkCancellation()
+
+    let components = try await separatedComponents(source: source, start: start, duration: duration)
+    try Task.checkCancellation()
+    if !existing[0] { try write(components.voice, to: files.voice) }
+    if !existing[1] { try write(components.music, to: files.music) }
+    if !existing[2] { try write(components.effects, to: files.effects) }
+    return files
+  }
+
+  /// 保存済みなら更新日時を新しくして true を返す（使われたことが分かるよう。古いファイルの整理で消されないように）。
+  private func reuseIfPresent(_ url: URL) -> Bool {
+    guard FileManager.default.fileExists(atPath: url.path) else { return false }
+    try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+    return true
+  }
+
+  private func outputURL(source: URL, start: Double, duration: Double, parts: SourceAudioParts) -> URL {
+    cacheDirectory.appendingPathComponent("\(cacheKey(source: source, start: start, duration: duration, parts: parts)).caf")
+  }
+
+  /// 使う範囲（前後を少し足して読む）を声・音楽・効果音に分け、使う範囲だけを切り出して返す。
+  private func separatedComponents(source: URL, start: Double, duration: Double) async throws -> SoundComponents {
     let paddedStart = max(0, start - context)
     let signal = try await readAudio(from: source, start: paddedStart, duration: (start - paddedStart) + duration + context)
     try Task.checkCancellation()
@@ -81,20 +126,23 @@ nonisolated struct SourceAudioSeparator: Sendable {
       musicActivity: activities?.music,
       effectsActivity: activities?.effects
     )
-    let selected = components.mixed(
-      voice: parts.contains(.voice), music: parts.contains(.music), effects: parts.contains(.effects)
-    )
-    try Task.checkCancellation()
 
     // 読み出した範囲のうち、実際に使う部分だけを切り出す。
     let rate = signal.audio.sampleRate
     let firstFrame = max(0, Int(((start - signal.startTime) * rate).rounded()))
-    let frameCount = max(0, min(Int((duration * rate).rounded()), selected.frameCount - firstFrame))
+    let frameCount = max(0, min(Int((duration * rate).rounded()), components.voice.frameCount - firstFrame))
     guard frameCount > 0 else { throw SourceAudioSeparatorError.cannotRead("使う範囲に音がありません．") }
-    let channels = selected.channels.map { Array($0[firstFrame..<(firstFrame + frameCount)]) }
-
-    try write(AudioSignal(sampleRate: rate, channels: channels), to: output)
-    return output
+    func cut(_ audio: AudioSignal) -> AudioSignal {
+      AudioSignal(
+        sampleRate: rate,
+        channels: audio.channels.map { Array($0[min(firstFrame, $0.count)..<min(firstFrame + frameCount, $0.count)]) }
+      )
+    }
+    var result = components
+    result.voice = cut(components.voice)
+    result.music = cut(components.music)
+    result.effects = cut(components.effects)
+    return result
   }
 
   // MARK: - 保存ファイルの整理
