@@ -367,6 +367,9 @@ struct VideoPlayerView: View {
     @State private var cornerControlsActivityID = UUID()
     @State private var isUpNextPanelVisible = false
     @State private var isMiniControlsVisible = false
+    /// 声 / BGM / 環境音のステムミキサーのパネル（#144）。
+    @State private var isStemPanelVisible = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     // マウスドラッグで範囲選択してその領域へズームする状態。
     @State private var videoZoom = MarqueeZoomState()
     @State private var videoMarqueeStart: CGPoint?
@@ -496,6 +499,8 @@ struct VideoPlayerView: View {
         // 実際の再生状態をコーディネーター（スリープ抑止の持ち主）へ伝える。
         .onChange(of: viewModel.isPlaybackPlaying) { _, isPlaying in
             coordinator.setPlaybackActive(isPlaying)
+            // 一時停止中の余韻（Living Pause）に入る・出る。
+            viewModel.stemMix.playbackStateChanged(isPlaying: isPlaying, reduceMotion: reduceMotion)
         }
         // 小窓へ移る・戻るとウィンドウのフォーカスが動き、スペースキーを離したことが届かないことがある。
         .onChange(of: pictureInPicture.isActive) { _, _ in
@@ -696,6 +701,12 @@ struct VideoPlayerView: View {
                 ) { layer in
                     pictureInPicture.attach(playerLayer: layer)
                 }
+                // Living Pause（#144）：一時停止中だけ，ゆっくり少し寄せる。再開したらすぐ戻す。
+                .scaleEffect(viewModel.stemMix.livingPause.microZoomScale)
+                .animation(
+                    viewModel.stemMix.livingPause.isActive ? .easeInOut(duration: 8) : .easeOut(duration: 0.35),
+                    value: viewModel.stemMix.livingPause.microZoomScale
+                )
                 .scaleEffect(x: videoZoom.scaleX, y: videoZoom.scaleY, anchor: .topLeading)
                 .offset(videoZoom.offset)
 
@@ -763,6 +774,19 @@ struct VideoPlayerView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+
+            // ステムミキサーは，操作の帯が隠れても閉じるまで出しておく（フェーダーを動かしながら聴き比べるため）。
+            if isStemPanelVisible {
+                StemMixControlBarView(session: viewModel.stemMix) {
+                    withAnimation(.easeOut(duration: 0.18)) { isStemPanelVisible = false }
+                    isViewFocused = true
+                }
+                .frame(maxWidth: 520)
+                .padding(.trailing, playbackControlsHorizontalPadding)
+                .padding(.bottom, 96)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
         .clipped()
@@ -976,6 +1000,15 @@ struct VideoPlayerView: View {
                     pictureInPicture.toggle()
                 }
                 .disabled(!pictureInPicture.isPossible && !pictureInPicture.isActive)
+            }
+
+            PlayerIconButton(
+                systemImage: "slider.vertical.3",
+                isActive: isStemPanelVisible || viewModel.stemMix.isSeparationEnabled,
+                help: isStemPanelVisible ? "ステムミキサーを閉じる" : "ステムミキサー（声・BGM・環境音）",
+                accessibilityLabel: "ステムミキサー"
+            ) {
+                withAnimation(.easeOut(duration: 0.18)) { isStemPanelVisible.toggle() }
             }
 
             playbackOptionsMenu

@@ -48,6 +48,32 @@ final class MultiVideoPlayerViewModel {
     }
 
     var tileAudio: [TileAudio] = []
+
+    // MARK: 分割比較（#138）
+
+    /// 2 本を重ね，境界ハンドルで左右の見える割合を変える表示。
+    private(set) var isCompareMode = false
+    /// 画面のうち左（1 本目）の動画が見えている割合（0〜1）。音の配合もこれで決まる。
+    var compareLeftFraction: Double = 0.5
+    /// ボーカル・伴奏の配合モード。
+    var crossSplitMode: StemCrossSplitMode = .blend
+    /// 2 本それぞれの音を，声と伴奏に分けて鳴らす係。比較表示の間だけ作る。
+    private(set) var stemMixers: [StemPlaybackMixer] = []
+    @ObservationIgnored private var pansBeforeCompare: [Float]?
+
+    /// 比較表示は 2 本のときだけ使える。
+    var canCompare: Bool { players.count == 2 && tapSettings.count == 2 }
+
+    /// 声と伴奏に分けた音を使うか。オンにすると 2 本とも分離を始める。
+    var isCompareStemEnabled: Bool {
+        get { stemMixers.first?.isSeparationEnabled ?? false }
+        set { stemMixers.forEach { $0.setSeparationEnabled(newValue) } }
+    }
+
+    /// 2 本とも，いまの位置で分けた音を鳴らせるか（ボーカル固定モードはこのときだけ効く）。
+    var areBothStemsPlayable: Bool {
+        stemMixers.count == 2 && stemMixers.allSatisfy { $0.canPlayStemsAtPlayhead }
+    }
     /// 処理タップへ値を渡す箱。`tileAudio` と同じ並び。
     @ObservationIgnored private var tapSettings: [AudioTapSettings] = []
 
@@ -234,7 +260,56 @@ final class MultiVideoPlayerViewModel {
         group.resetTimelineAlignment(seekTo: 0)
     }
 
+    /// 分割比較の表示を切り替える。比較中は定位を中央にそろえ（左右の振り分けは境界の位置で決まる），
+    /// やめたら元の定位へ戻す。
+    func setCompareMode(_ enabled: Bool) {
+        guard enabled != isCompareMode else { return }
+        if enabled {
+            guard canCompare else { return }
+            pansBeforeCompare = tileAudio.map(\.pan)
+            for index in tileAudio.indices {
+                tileAudio[index].pan = 0
+                applyTileAudio(at: index)
+            }
+            stemMixers = players.indices.map { index in
+                // 元の音の処理タップは同時再生が先に挟んでいるので，同じ設定（tapSettings）を共有して使う。
+                let mixer = StemPlaybackMixer(channel: tapSettings[index], attachesSourceTap: false)
+                mixer.targetProvider = { [weak self] _ in
+                    self?.compareTarget(for: index) ?? .passthrough
+                }
+                mixer.bind(player: players[index])
+                return mixer
+            }
+            isCompareMode = true
+        } else {
+            stemMixers.forEach { $0.unbind() }
+            stemMixers = []
+            if let pans = pansBeforeCompare {
+                for index in tileAudio.indices where index < pans.count {
+                    tileAudio[index].pan = pans[index]
+                    applyTileAudio(at: index)
+                }
+            }
+            pansBeforeCompare = nil
+            isCompareMode = false
+        }
+    }
+
+    /// 境界の位置と配合モードから，`index` 本目の音の目標値を決める。
+    private func compareTarget(for index: Int) -> StemMixTarget {
+        let targets = StemCrossSplitTargets.targets(
+            leftVisibleFraction: compareLeftFraction,
+            mode: crossSplitMode,
+            stemsEnabled: isCompareStemEnabled,
+            bothStemsReady: areBothStemsPlayable
+        )
+        return index == 0 ? targets.left : targets.right
+    }
+
     func cleanup() {
+        stemMixers.forEach { $0.unbind() }
+        stemMixers = []
+        isCompareMode = false
         audioAlignmentTask?.cancel()
         audioAlignmentTask = nil
         holdBoost.reset()

@@ -13,11 +13,22 @@ import MediaToolbox
 /// 音声スレッドはブロックしてはいけないためロックを取らない。
 /// 受け渡すのは整列済みの Float 2つだけで、これらの読み書きは分割されない。
 /// 更新の反映が数ミリ秒遅れても、音量つまみの操作としては問題にならない。
-final class AudioTapSettings: @unchecked Sendable {
+nonisolated final class AudioTapSettings: @unchecked Sendable {
     private var leftGain: Float = 1
     private var rightGain: Float = 1
+    /// 元の音声トラックを鳴らす割合（0〜1）。ステムミキサー（#138 / #144）が、分けた成分の音へ
+    /// 切り替えるときに元の音を下げるのに使う。普段は 1 のまま。
+    private var sourceLevel: Float = 1
 
-    var gains: (left: Float, right: Float) { (leftGain, rightGain) }
+    /// 元の音声トラックに掛けるゲイン（音量・ミュート・定位・元の音の割合）。
+    var gains: (left: Float, right: Float) { (leftGain * sourceLevel, rightGain * sourceLevel) }
+
+    /// 音量・ミュート・定位だけのゲイン。分けた成分の音（ステム）にも同じ音量・定位を掛けるために使う。
+    var channelGains: (left: Float, right: Float) { (leftGain, rightGain) }
+
+    func setSourceLevel(_ level: Float) {
+        sourceLevel = level.isFinite ? min(max(level, 0), 1) : 1
+    }
 
     /// `pan` は -1（完全に左）〜 0（中央）〜 +1（完全に右）。
     func update(volume: Float, isMuted: Bool, pan: Float) {

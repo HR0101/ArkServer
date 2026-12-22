@@ -39,6 +39,8 @@ final class VideoPlayerViewModel {
     private(set) var selectedSubtitleIndex = MediaTrackChoice.offIndex
     /// 動画の隣にある（または手で選んだ）外部の字幕ファイル（.srt / .vtt）。埋め込み字幕とは別に重ねて出す。
     let externalSubtitles = ExternalSubtitleController()
+    /// 声 / BGM / 環境音のステムミキサーと Living Pause（#144）。
+    let stemMix = PlaybackStemMixSession()
     @ObservationIgnored private var chapterGenerationTask: Task<Void, Never>?
     @ObservationIgnored private var playerTimeObserver: Any?
     private weak var observedPlayer: AVPlayer?
@@ -176,6 +178,7 @@ final class VideoPlayerViewModel {
             // play() が使う速度。rate に直接入れると一時停止中でも再生が始まってしまう。
             newPlayer.defaultRate = Float(self.effectiveRate)
             self.player = newPlayer
+            self.stemMix.bind(player: newPlayer)
             self.configurePlaybackMonitoring(for: newPlayer)
             self.observeSessionState()
             self.startWatching(self.currentVideo, on: newPlayer)
@@ -250,6 +253,7 @@ final class VideoPlayerViewModel {
         preloadTasks.removeAll()
         assetCache.removeAll()
         player?.pause()
+        stemMix.unbind()
         clearLoopQueue()
         player = nil
         monitoredItem = nil
@@ -1031,6 +1035,7 @@ final class VideoPlayerViewModel {
         let item = AVPlayerItem(asset: asset)
         item.preferredForwardBufferDuration = 1
         item.audioTimePitchAlgorithm = Self.timePitchAlgorithm
+        stemMix.prepare(item)
         return item
     }
 
@@ -1063,6 +1068,8 @@ final class VideoPlayerViewModel {
         // 周回ごとに item を作り直すので，ピッチのアルゴリズムも毎回指定する．
         nextItem.audioTimePitchAlgorithm = Self.timePitchAlgorithm
         copyMediaSelections(from: currentItem, to: nextItem)
+        // ステムミキサーが元の音を下げる処理タップを，周回が始まる前に挟んでおく．
+        stemMix.prepare(nextItem)
         guard queuePlayer.canInsert(nextItem, after: queuePlayer.items().last) else {
           // 追加できない場合は，既存の終端処理で先頭へ戻れる状態を保つ．
           if queuePlayer.items().count == 1 { clearLoopQueue() }
