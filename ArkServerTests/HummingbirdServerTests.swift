@@ -69,6 +69,8 @@ final class HummingbirdServerTests: XCTestCase {
     let importedContents = LockedBox<[String]>([])
     /// オンデマンド HLS（#131）．本物を使い，キャッシュは一時ディレクトリに置く．
     let hls: OnDemandHLSManager
+    /// フィルムストリップのシート画像として返すもの（nil なら作れなかった扱い）．
+    let generatedSprite = LockedBox<Data?>(Data("SPRITEDATA".utf8))
 
     init() {
       root = FileManager.default.temporaryDirectory.appendingPathComponent("hb-media-\(UUID().uuidString)")
@@ -92,7 +94,7 @@ final class HummingbirdServerTests: XCTestCase {
     func record(_ call: String) { calls.value.append(call) }
 
     var services: HBMediaServices {
-      HBMediaServices(
+      var services = HBMediaServices(
         storage: { [storage] in storage },
         maxUploadBytes: { [maxUploadBytes] in maxUploadBytes.value },
         thumbnailLimiter: thumbnailLimiter.value,
@@ -115,6 +117,11 @@ final class HummingbirdServerTests: XCTestCase {
         shutdown: { [self] in record("shutdown") },
         hls: hls
       )
+      services.generateScrubberSprite = { [self] _, manifest, sheetIndex in
+        record("sprite \(sheetIndex)/\(manifest.sheetCount)")
+        return generatedSprite.value
+      }
+      return services
     }
   }
 
@@ -1374,6 +1381,76 @@ final class HummingbirdServerTests: XCTestCase {
       try FileManager.default.removeItem(at: server.media.storage.video.appendingPathComponent("movie.mp4"))
       let missing = try await send(server, path: "/thumbnail/\(item.id.uuidString)", headers: Self.pinHeader)
       XCTAssertEqual(missing.status, 404, "実ファイルが無ければ作れない")
+    }
+  }
+
+  // MARK: フィルムストリップ（#146）
+
+  func testScrubberManifestListsSheetsForVideo() async throws {
+    try await withServer { server in
+      let item = try seedVideoFile(server)
+      let reply = try await send(server, path: "/video/\(item.id.uuidString)/scrubber", headers: Self.pinHeader)
+      XCTAssertEqual(reply.status, 200)
+      XCTAssertEqual(reply.headers["cache-control"], "no-store")
+      let manifest = try JSONDecoder().decode(ScrubberManifestResponse.self, from: Data(reply.body.utf8))
+      // 60 秒・2 秒間隔なら 31 コマ（0 秒を含む）．8×4 = 32 コマのシート 1 枚に収まる．
+      XCTAssertEqual(manifest.videoID, item.id.uuidString)
+      XCTAssertEqual(manifest.intervalSeconds, 2)
+      XCTAssertEqual(manifest.tileCount, 31)
+      XCTAssertEqual(manifest.sheetCount, 1)
+      XCTAssertEqual(manifest.sheets.first?.url, "/video/\(item.id.uuidString)/scrubber/0")
+      XCTAssertEqual(manifest.sheets.first?.endSeconds, 60)
+      XCTAssertTrue(server.media.calls.value.isEmpty, "目録だけなら画像は作らない")
+    }
+  }
+
+  func testScrubberRequiresPIN() async throws {
+    try await withServer { server in
+      let item = try seedVideoFile(server)
+      let manifest = try await send(server, path: "/video/\(item.id.uuidString)/scrubber")
+      XCTAssertEqual(manifest.status, 401)
+      let sheet = try await send(server, path: "/video/\(item.id.uuidString)/scrubber/0")
+      XCTAssertEqual(sheet.status, 401)
+      XCTAssertTrue(server.media.calls.value.isEmpty)
+    }
+  }
+
+  func testScrubberSheetGeneratesCachesAndAnswersNotModified() async throws {
+    try await withServer { server in
+      let item = try seedVideoFile(server)
+      let path = "/video/\(item.id.uuidString)/scrubber/0"
+      let first = try await send(server, path: path, headers: Self.pinHeader)
+      XCTAssertEqual(first.status, 200)
+      XCTAssertEqual(first.body, "SPRITEDATA")
+      XCTAssertEqual(first.headers["content-type"], "image/jpeg")
+      XCTAssertEqual(first.headers["cache-control"], "max-age=86400")
+      let eTag = try XCTUnwrap(first.headers["etag"])
+      XCTAssertEqual(server.media.calls.value, ["sprite 0/1"])
+
+      let second = try await send(server, path: path, headers: Self.pinHeader)
+      XCTAssertEqual(second.body, "SPRITEDATA")
+      XCTAssertEqual(server.media.calls.value.count, 1, "2 回目はキャッシュから返す")
+
+      let notModified = try await send(server, path: path, headers: Self.pinHeader.merging(["If-None-Match": eTag]) { $1 })
+      XCTAssertEqual(notModified.status, 304)
+      XCTAssertEqual(notModified.body, "")
+    }
+  }
+
+  func testScrubberSheetRejectsOutOfRangeAndUnknown() async throws {
+    try await withServer { server in
+      let item = try seedVideoFile(server)
+      for bad in ["1", "-1", "abc"] {
+        let reply = try await send(server, path: "/video/\(item.id.uuidString)/scrubber/\(bad)", headers: Self.pinHeader)
+        XCTAssertEqual(reply.status, 404, "sheet=\(bad)")
+      }
+      let unknown = try await send(server, path: "/video/\(UUID().uuidString)/scrubber", headers: Self.pinHeader)
+      XCTAssertEqual(unknown.status, 404)
+
+      server.media.generatedSprite.value = nil
+      let failed = try await send(server, path: "/video/\(item.id.uuidString)/scrubber/0", headers: Self.pinHeader)
+      XCTAssertEqual(failed.status, 500)
+      XCTAssertTrue(server.media.calls.value.allSatisfy { $0.hasPrefix("sprite") })
     }
   }
 

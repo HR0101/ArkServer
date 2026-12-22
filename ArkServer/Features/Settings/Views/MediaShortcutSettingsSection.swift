@@ -8,6 +8,7 @@ struct MediaShortcutSettingsSection: View {
             category("一覧", actions: MediaShortcutAction.libraryActions)
             category("動画", actions: MediaShortcutAction.videoActions)
             HoldBoostSettingsSection()
+            ClimaxRecapSettingsSection()
             category("差分切り替え再生", actions: MediaShortcutAction.variantActions)
             category("画像", actions: MediaShortcutAction.photoActions)
 

@@ -26,6 +26,10 @@ nonisolated struct HBMediaServices: Sendable {
     var shutdown: @Sendable () -> Void
     /// オンデマンド HLS（#131）．nil なら `/hls/...` は 404．
     var hls: OnDemandHLSManager? = nil
+    /// スマホの全画面スクラブ用のスプライトシート（JPEG）を作る（#146）．テストでは差し替える．
+    var generateScrubberSprite: @Sendable (_ fileURL: URL, _ manifest: TactileScrubberSpriteManifest, _ sheetIndex: Int) async -> Data? = { fileURL, manifest, sheetIndex in
+        await ScrubberSpriteRenderer.coordinatedRender(fileURL: fileURL, manifest: manifest, sheetIndex: sheetIndex)
+    }
 }
 
 // MARK: - 補助
@@ -125,6 +129,15 @@ extension HBRouterFactory {
 
         group.get("thumbnail/:id") { request, context in
             try await thumbnail(request: request, context: context, library: library, media: media)
+        }
+
+        // スマホの全画面スクラブ（#146）．目録と，格子状にコマを並べたシート画像．
+        group.get("video/:id/scrubber") { _, context in
+            scrubberManifest(context: context, library: library, media: media)
+        }
+
+        group.get("video/:id/scrubber/:sheet") { request, context in
+            try await scrubberSheet(request: request, context: context, library: library, media: media)
         }
 
         group.post("upload") { request, context in
@@ -369,6 +382,80 @@ extension HBRouterFactory {
         }
         guard let data = await firstResult(of: generation, within: thumbnailWait) else { return placeholder() }
         return .jpeg(data, cacheControl: cacheable)
+    }
+
+    // MARK: フィルムストリップ（#146）
+
+    /// 動画と実ファイルを引き，目録を作る．写真・不明な ID・実ファイルが無いものは nil．
+    private static func scrubberSource(
+        context: ArkRequestContext,
+        library: HBLibraryServices,
+        media: HBMediaServices
+    ) -> (manifest: TactileScrubberSpriteManifest, fileURL: URL)? {
+        guard let videoID = context.parameters.get("id").flatMap(UUID.init(uuidString:)),
+              let item = library.snapshot().videos.first(where: { $0.id == videoID }),
+              item.mediaType == .video, !item.isInTrash else { return nil }
+        let storage = media.storage()
+        guard let fileURL = LibraryViewModel.resolveFileURL(
+            for: item, videoStorageURL: storage.video, downloadStorageURL: storage.download
+        ) else { return nil }
+        return (ScrubberSpriteAPI.manifest(for: item, fileURL: fileURL), fileURL)
+    }
+
+    private static func scrubberManifest(
+        context: ArkRequestContext,
+        library: HBLibraryServices,
+        media: HBMediaServices
+    ) -> Response {
+        guard let source = scrubberSource(context: context, library: library, media: media) else {
+            return APIResponse.notFound.hbResponse
+        }
+        // 目録は軽いので毎回作る（ファイルを差し替えたら版が変わる）．
+        return APIResponse.json(
+            (try? JSONEncoder().encode(ScrubberSpriteAPI.response(for: source.manifest))) ?? Data(),
+            noStore: true
+        ).hbResponse
+    }
+
+    private static func scrubberSheet(
+        request: Request,
+        context: ArkRequestContext,
+        library: HBLibraryServices,
+        media: HBMediaServices
+    ) async throws -> Response {
+        guard let source = scrubberSource(context: context, library: library, media: media),
+              let sheetIndex = ScrubberSpriteAPI.sheetIndex(context.parameters.get("sheet"), manifest: source.manifest) else {
+            return APIResponse.notFound.hbResponse
+        }
+        let eTag = source.manifest.eTag(forSheetIndex: sheetIndex)
+        // 版が変わらない限り中身は同じなので長く持たせ，再訪時は ETag で確かめる．
+        let cacheControl = "max-age=86400"
+        if ScrubberSpriteAPI.isNotModified(ifNoneMatch: request.headers[.ifNoneMatch], eTag: eTag) {
+            return Response(status: .notModified, headers: [.eTag: eTag, .cacheControl: cacheControl])
+        }
+
+        let directory = media.storage().thumbnail.appendingPathComponent(ScrubberSpriteAPI.cacheDirectoryName, isDirectory: true)
+        let cacheURL = directory.appendingPathComponent(ScrubberSpriteAPI.cacheFileName(manifest: source.manifest, sheetIndex: sheetIndex))
+        func sheetResponse(_ data: Data) -> Response {
+            var response = Response.jpeg(data, cacheControl: cacheControl)
+            response.headers[.eTag] = eTag
+            return response
+        }
+        if let cached = try? Data(contentsOf: cacheURL) {
+            return sheetResponse(cached)
+        }
+
+        // 作り終わるまで接続を握るので，サムネイルと同じ同時数の制限に従う．混んでいたら 503 で後から取り直させる．
+        guard media.thumbnailLimiter.tryEnter() else {
+            return Response(status: .serviceUnavailable, headers: [.retryAfter: "1", .cacheControl: "no-store"])
+        }
+        defer { media.thumbnailLimiter.leave() }
+        guard let data = await media.generateScrubberSprite(source.fileURL, source.manifest, sheetIndex) else {
+            return APIResponse.internalError.hbResponse
+        }
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try? data.write(to: cacheURL, options: .atomic)
+        return sheetResponse(data)
     }
 
     /// `task` の結果か，`timeout` の経過（nil）の，早いほうを返す．`task` 自体は中断しない．
