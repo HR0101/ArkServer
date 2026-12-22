@@ -13,13 +13,29 @@ nonisolated struct VocalEnvelopeFrame: Equatable, Sendable {
 nonisolated enum AutoDirectorLayout: Equatable, Sendable {
     case single(playerIndex: Int)
     case splitDual(primaryIndex: Int, secondaryIndex: Int)
+
+    /// 大きく映すプレイヤー（2 分割なら番号の小さい順＝画面の左から）。
+    var featuredIndices: [Int] {
+        switch self {
+        case .single(let index):
+            return [index]
+        case .splitDual(let primary, let secondary):
+            return [min(primary, secondary), max(primary, secondary)]
+        }
+    }
+
+    /// 映す顔ぶれが同じか（2 分割の主・副の入れ替わりは同じとみなす）。
+    func showsSamePlayers(as other: AutoDirectorLayout) -> Bool {
+        featuredIndices == other.featuredIndices
+    }
 }
 
 /// 声紋レーダー＋ヒステリシス付きオートディレクターステートマシン (#151)。
 ///
 /// BGM に惑わされない `VoiceSeparationKit` 由来の純粋声エンベロープを用い、
 /// マイク被り（クロストーク）を相対 dB 差 + 最小保持時間ヒステリシスで抑止しながら、
-/// 単一話者切替および 2 人同時発話時の `SplitVideoPlayerView` 自動 2 分割を判定する。
+/// 単一話者切替および 2 人同時発話時の自動 2 分割を判定する。同時再生の画面（`MultiVideoPlayerView`）が
+/// 10Hz で呼び，結果のとおりにタイルを並べ替える。
 nonisolated struct VoiceprintAutoDirector: Equatable, Sendable {
     /// 発話とみなす絶対下限 dB。
     let voiceActivityFloorDB: Double
@@ -74,7 +90,9 @@ nonisolated struct VoiceprintAutoDirector: Equatable, Sendable {
             lastSwitchTimestamp = frame.timestamp
         }
 
-        guard targetLayout != currentLayout else { return currentLayout }
+        // 2 分割の 2 人が同じなら，どちらの声が大きいかが入れ替わっただけなので切り替えない
+        // （切り替えたことにすると保持時間が数え直しになり，3 人目へ移れなくなる）。
+        guard !targetLayout.showsSamePlayers(as: currentLayout) else { return currentLayout }
 
         if frame.timestamp - lastSwitchTimestamp >= minimumHoldSeconds {
             currentLayout = targetLayout
