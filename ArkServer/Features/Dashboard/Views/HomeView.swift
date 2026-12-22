@@ -175,6 +175,7 @@ struct HomeView: View {
                         .accessibilityLabel("ブラウザの接続先を開く")
                     }
                 }
+                browserQRRow(url: url)
                 pairingRow
             }
         }
@@ -297,12 +298,21 @@ struct HomeView: View {
 
     /// iPhone アプリで読み取る QR。PIN 認証がオンなら使い捨ての合言葉を入れ，PIN を打たずに接続できる。
     /// 合言葉は使われるか 4 分たつと替わるので，少しずつ描き直す。
+    /// スマホのカメラで読み取ると，ブラウザ版（内蔵の Web UI）が開く QR。
+    /// 中身は接続先の URL だけで，PIN は入れない。iPhoneアプリ用の QR（`pairingRow`）とは別物。
+    private func browserQRRow(url: String) -> some View {
+        SettingsRow(title: "スマホのブラウザで開く", detail: pinState.browserQRDetail) {
+            QRCodeView(text: url, size: 88)
+                .accessibilityLabel("スマホのブラウザでブラウザ版を開くためのQRコード")
+        }
+    }
+
     private var pairingRow: some View {
         SettingsRow(
             title: "iPhoneアプリで読み取る",
             detail: pinState.needsPINEntry
-                ? "カメラで読み取ると，PINなしで接続できます．1回だけ使え，数分で替わります"
-                : "カメラで読み取ると，アプリが開いて接続します"
+                ? "iPhoneアプリ専用．カメラで読み取ると，PINなしで接続できます．1回だけ使え，数分で替わります"
+                : "iPhoneアプリ専用．カメラで読み取ると，アプリが開いて接続します"
         ) {
             TimelineView(.periodic(from: .now, by: 5)) { timeline in
                 if let link = webServerManager.pairingURL(now: timeline.date) {
