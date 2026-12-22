@@ -29,7 +29,7 @@ PIN 認証が有効なときは，**次の 5 ルートを除く全エンドポ�
 - `POST /login`（フォーム送信された `X-Auth-PIN` を検証し，認証 Cookie を発行するルート）
 - `GET /healthz`（死活監視用．PIN なしでは状態の 1 値だけを返す．詳細は後述）
 
-> `GET /thumbnail/:id` と `GET /video/:id` も **PIN 認証の対象** です（免除されません）．ヘッダを付けられない `<img>` / `<video>` タグ向けに限り，`?pin=` クエリでの PIN 指定を追加で許可しています．
+> `GET /thumbnail/:id` と `GET /video/:id` も **PIN 認証の対象** です（免除されません）．`?pin=` クエリでの PIN 指定は受け付けません．ブラウザは `POST /login` の Cookie，iPhone アプリは `X-Auth-PIN` ヘッダーと Cookie で取得します．
 
 ---
 
@@ -54,12 +54,12 @@ PIN 認証が有効なときは，**次の 5 ルートを除く全エンドポ�
 | GET | `/albums/:id/videos` | アルバム内のメディア一覧（JSON） |
 | GET | `/albums/:id/variants` | アルバム内の差分動画グループ一覧（JSON．`?tolerance=`, `?distance=`, `?title=` 指定可） |
 | GET | `/trash` | ゴミ箱内のメディア一覧（JSON） |
-| GET | `/video/:id` | 動画・画像ストリーム配信（Range 対応・`?q=original\|1080p`・`?pin=` 可．プロキシがあれば優先） |
+| GET | `/video/:id` | 動画・画像ストリーム配信（Range 対応・`?q=original\|1080p`・プロキシがあれば優先） |
 | GET | `/video/:id/subtitle` | 動画の隣の字幕ファイル（`.srt` / `.vtt`。`.ja.srt` など言語つきも）を WebVTT（`text/vtt`）にして返す。元のファイルを動かさずに取り込んだ動画だけが対象で，字幕が無い・読めないときは 404 |
 | GET | `/video/:id/prepare` | 1080p プロキシのオンデマンド生成と進捗取得（`?q=1080p`・JSON `{state, progress}`） |
 | GET | `/hls/:id/master.m3u8` | オンデマンド HLS（fMP4）のマスタープレイリスト（`application/vnd.apple.mpegurl`）．元の解像度を超えない段（`1080p` / `720p` / `480p`．H.264 + AAC）を並べる．URI は相対．写真・元ファイルが無い動画は 404．詳しくは[オンデマンド HLS](#オンデマンド-hls) |
 | GET | `/hls/:id/:variant/:file` | 段ごとのファイル．`:file` は `playlist.m3u8`（VOD のメディアプレイリスト，4 秒ごと）／`init.mp4`（初期化セグメント）／`seg_N.m4s`（N 番目のセグメント．求められた時にその場で変換）．変換が間に合わなければ 503（`Retry-After: 2`），範囲外の番号や元より大きい段は 404．Range 対応 |
-| GET | `/thumbnail/:id` | サムネイル JPEG（`?time=秒` で 1 秒単位丸め・`?original=true`・`?max=400..3000`・`?pin=` 可） |
+| GET | `/thumbnail/:id` | サムネイル JPEG（`?time=秒` で 1 秒単位丸め・`?original=true`・`?max=400..3000`） |
 | GET | `/video/:id/scrubber` | スマホの全画面スクラブ用フィルムストリップの目録（JSON．下の「フィルムストリップ」を参照）．写真・ゴミ箱内・実ファイルが無い動画は 404 |
 | GET | `/video/:id/scrubber/:sheet` | 目録の `sheet` 番目のスプライトシート（JPEG．コマを格子状に並べた 1 枚）．`ETag` 付きで，`If-None-Match` が一致すれば 304．範囲外の番号は 404，混んでいるときは 503（`Retry-After: 1`） |
 
@@ -170,7 +170,7 @@ claude mcp add --transport http ark http://localhost:8080/mcp --header "X-Auth-P
 ## 認証とセキュリティ
 
 - **PIN の渡し方**：ヘッダ `X-Auth-PIN` を基本とします．Web UI は `POST /login` で発行される Cookie `pin`（`HttpOnly; SameSite=Strict`）を使います．
-- **`?pin=` クエリ**：ヘッダを付けられない画像・動画の取得に限り，`GET /thumbnail/:id` と `GET /video/:id` でだけ受け付けます．その他の API では無効です（URL は履歴やログに残りうるため）．配布済みの iPhone アプリとの互換のための経過措置で，本番の iPhone アプリが Cookie 認証の版になったのを確かめてから，別のリリースで全廃します（#95）．
+- **`?pin=` クエリ**：受け付けません（URL は履歴・プロキシ・ログに残りうるため．#95）．付けて送っても，PIN を提示しなかったのと同じ扱いになり，PIN 認証がオンなら `401` です．
 - **削除系の認可（`protectedDestructive`）**：`POST /server/shutdown`，`DELETE /albums/:id`，`POST /albums/delete`，`POST /deleteVideos`，`POST /deleteVideosCompletely`，`POST /moveVideosToSystemTrash`，`DELETE /trash`，`DELETE /video/:id/proxy` は，PIN 認証がオフでも，設定「認証オフでも削除操作にはPINを要求」がオンなら PIN を求めます．
 - **Host の検証（DNS Rebinding 対策）**：`Host` ヘッダが IP アドレス，`localhost`，ドットを含まない名前，`*.local`，この Mac のホスト名のいずれかでないと `403`（`forbidden_host`）を返します．Tailscale（MagicDNS）や Cloudflare Tunnel などの独自ホスト名で接続する場合は，Mac アプリの「設定 ＞ サーバー保護 ＞ リモートアクセス」から追加するか，ターミナルで次のように登録します（カンマ区切り・設定後はサーバー再起動が必要）．詳しくは[リモートアクセスガイド](remote-access.md)を参照してください．
 
