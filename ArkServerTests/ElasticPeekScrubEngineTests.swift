@@ -40,4 +40,21 @@ struct ElasticPeekScrubEngineTests {
         #expect(result == .committed(targetSeconds: step.previewSeconds))
         #expect(engine.phase == .idle)
     }
+
+    @Test func chapterCrossingIsDetectedEvenWhenJumpingOverIt() {
+        var engine = ElasticPeekScrubEngine(durationSeconds: 600, chapterSeconds: [300])
+        engine.beginPeek(at: 100)
+        let forward = engine.updateDrag(dragDeltaX: 400, trackWidth: 420)
+        #expect(forward.previewSeconds > 300)
+        #expect(forward.crossedChapterSeconds == 300)
+
+        // 境界から離れたところで同じ向きに動かしても鳴らさない。
+        let further = engine.updateDrag(dragDeltaX: 410, trackWidth: 420)
+        #expect(further.crossedChapterSeconds == nil)
+
+        // 引き戻して境界をまた通ったら鳴らす。
+        let back = engine.updateDrag(dragDeltaX: 0, trackWidth: 420)
+        #expect(back.previewSeconds == 100)
+        #expect(back.crossedChapterSeconds == 300)
+    }
 }
