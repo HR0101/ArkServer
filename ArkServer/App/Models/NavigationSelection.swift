@@ -22,6 +22,8 @@ enum NavigationSelection: Hashable {
   /// 動画・画像のアルバムを表紙つきで一覧するページ。
   case albums
   case album(UUID)
+  /// タグ・星の数などの条件で中身が決まるアルバム（#121）。定義は WebSyncStore にある。
+  case smartAlbum(UUID)
   /// アルバム名の "/" 区切りで表現されるフォルダ。実体を持たないためIDではなく
   /// パス文字列で指す。動画ツリーと画像ツリーは別建てで同名フォルダが両立しうるので、
   /// どちらのツリーのフォルダかを isPhoto で区別する。
