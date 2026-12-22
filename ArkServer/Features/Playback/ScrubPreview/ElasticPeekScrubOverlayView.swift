@@ -9,13 +9,15 @@ struct ElasticPeekScrubOverlayView: View {
     let speedMultiplier: Double
     let anchorSeconds: Double
     let previewSeconds: Double
+    /// フィルムストリップを引っぱっている量（pt）。離すと 0 へ弾んで戻る。
+    let elasticOffset: Double
     let onCommit: () -> Void
     let onSnapBack: () -> Void
 
     var body: some View {
         VStack(spacing: 12) {
             HStack(spacing: 10) {
-                Label(String(format: "%.2fx Peek", speedMultiplier), systemImage: "gauge.with.dots.needle.67percent")
+                Label(String(format: "%.2fx のぞき見", speedMultiplier), systemImage: "gauge.with.dots.needle.67percent")
                     .font(.caption.monospacedDigit().weight(.semibold))
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
@@ -41,7 +43,12 @@ struct ElasticPeekScrubOverlayView: View {
                         .zIndex(frame.horizontalOffsetRatio == 0 ? 10 : 5 - abs(frame.horizontalOffsetRatio))
                 }
             }
+            .offset(x: elasticOffset)
             .animation(.spring(response: 0.28, dampingFraction: 0.72), value: frames)
+
+            Text("⌥ を離すと元の位置へ戻ります")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
 
             HStack(spacing: 12) {
                 Button("ここへ移動 (Space)", action: onCommit)

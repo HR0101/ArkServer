@@ -60,7 +60,7 @@ struct DetachedVideoPlayerWindowView: View {
     HStack(spacing: 10) {
       PlayerPlayButton(
         isPlaying: viewModel.isPlaying,
-        help: viewModel.isPlaying ? "一時停止（Space）" : "再生（Space）"
+        help: "\(viewModel.isPlaying ? "一時停止" : "再生")（\(Self.keyLabel(.videoPlayPause))）"
       ) {
         viewModel.togglePlayPause()
       }
@@ -96,7 +96,7 @@ struct DetachedVideoPlayerWindowView: View {
           .frame(width: 24, height: 24)
       }
       .buttonStyle(.plain)
-      .help("ミュート切替（M）")
+      .help("ミュート切替（\(Self.keyLabel(.videoToggleMute))）")
       .accessibilityLabel(viewModel.isMuted ? "ミュート解除" : "ミュート")
 
       Slider(value: Bindable(viewModel).volume, in: 0...1)
@@ -137,7 +137,7 @@ struct DetachedVideoPlayerWindowView: View {
           .frame(width: 26, height: 26)
       }
       .buttonStyle(.plain)
-      .help("ループ再生切替（L）")
+      .help("ループ再生切替（\(Self.keyLabel(.videoCycleRepeat))）")
       .accessibilityLabel("ループ再生")
 
       Button {
@@ -149,7 +149,7 @@ struct DetachedVideoPlayerWindowView: View {
           .frame(width: 26, height: 26)
       }
       .buttonStyle(.plain)
-      .help("画面に合わせる／拡大表示")
+      .help("画面に合わせる／拡大表示（\(Self.keyLabel(.videoToggleFillScreen))）")
       .accessibilityLabel("拡大表示切替")
     }
     .padding(.horizontal, 14)
@@ -159,35 +159,70 @@ struct DetachedVideoPlayerWindowView: View {
     .frame(maxWidth: 920)
   }
 
+  /// この画面で受け付けるショートカット（判定する順）（#89）．
+  /// キーは通常再生と同じ設定（`MediaShortcutSettings`）を使うので，同じキーが画面によって別の動作になることはない．
+  /// 一覧が無いので「前／次の項目」は受け付けず，←→ は下の固定キーで ±5 秒にする．
+  /// ループは，通常再生の「リピート切替」（既定 E）に当てる．
+  static let keyActions: [MediaShortcutAction] = [
+    .videoPlayPause,
+    .videoSeekBack15,
+    .videoSeekBack10,
+    .videoSeekBack5,
+    .videoSeekForward5,
+    .videoSeekForward10,
+    .videoSeekForward15,
+    .videoVolumeUp,
+    .videoVolumeDown,
+    .videoToggleMute,
+    .videoCycleRepeat,
+    .videoToggleFillScreen,
+  ]
+
+  /// ボタンのヘルプに出すキー（設定で変えたキーを出す）．
+  private static func keyLabel(_ action: MediaShortcutAction) -> String {
+    MediaShortcutSettings.keys(for: action).map(\.displayName).joined(separator: " / ")
+  }
+
   private func handleKeyPress(_ press: KeyPress) -> KeyPress.Result {
-    switch press.key {
-    case .space:
+    guard let command = PlayerKeyCommandMapper.command(for: press, actions: Self.keyActions) else {
+      return handleFixedKey(press)
+    }
+    switch command {
+    case .playPause:
       viewModel.togglePlayPause()
-      return .handled
+    case .seek(let seconds):
+      viewModel.seek(by: seconds)
+    case .jump(let fraction):
+      viewModel.seek(toSeconds: viewModel.duration * fraction)
+    case .toggleMute:
+      viewModel.toggleMute()
+    case .custom(.videoVolumeUp):
+      viewModel.adjustVolume(by: 0.1)
+    case .custom(.videoVolumeDown):
+      viewModel.adjustVolume(by: -0.1)
+    case .custom(.videoCycleRepeat):
+      viewModel.toggleLoop()
+    case .custom(.videoToggleFillScreen):
+      viewModel.toggleFillsScreen()
+    case .close, .escape, .toggleShortcutHelp, .randomSeek, .toggleAudioConsole, .custom:
+      // ウィンドウはタイトルバーで閉じる．ヘルプ・ランダム位置・ミキサーはこの画面に無い．
+      return .ignored
+    }
+    return .handled
+  }
+
+  /// 設定に無い固定キー．←→ は ±5 秒（一覧が無いので，前／次の項目の代わり）．
+  private func handleFixedKey(_ press: KeyPress) -> KeyPress.Result {
+    guard press.modifiers.isDisjoint(with: [.command, .control, .option]) else { return .ignored }
+    switch press.key {
     case .leftArrow:
       viewModel.seek(by: -5)
-      return .handled
     case .rightArrow:
       viewModel.seek(by: 5)
-      return .handled
-    case .upArrow:
-      viewModel.adjustVolume(by: 0.1)
-      return .handled
-    case .downArrow:
-      viewModel.adjustVolume(by: -0.1)
-      return .handled
     default:
-      switch press.characters.lowercased() {
-      case "m":
-        viewModel.toggleMute()
-        return .handled
-      case "l":
-        viewModel.toggleLoop()
-        return .handled
-      default:
-        return .ignored
-      }
+      return .ignored
     }
+    return .handled
   }
 
   private func formatClock(_ seconds: Double) -> String {

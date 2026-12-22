@@ -102,7 +102,7 @@ struct VideoPlayerViewModelTests {
       currentVideo: fixture.videos[0],
       dataManager: fixture.library,
       watchState: fixture.watchState,
-      settings: fixture.settings
+      settings: fixture.settings, heatmapStore: HoldBoostHeatmapStore(rootURL: FileManager.default.temporaryDirectory, persistenceEnabled: false)
     )
     vm.setupPlayer()
     defer { vm.cleanup() }
@@ -144,7 +144,7 @@ struct VideoPlayerViewModelTests {
       currentVideo: fixture.videos[0],
       dataManager: fixture.library,
       watchState: fixture.watchState,
-      settings: fixture.settings
+      settings: fixture.settings, heatmapStore: HoldBoostHeatmapStore(rootURL: FileManager.default.temporaryDirectory, persistenceEnabled: false)
     )
     vm.setupPlayer()
     defer { vm.cleanup() }
@@ -183,7 +183,7 @@ struct VideoPlayerViewModelTests {
       currentVideo: fixture.videos[0],
       dataManager: fixture.library,
       watchState: fixture.watchState,
-      settings: fixture.settings
+      settings: fixture.settings, heatmapStore: HoldBoostHeatmapStore(rootURL: FileManager.default.temporaryDirectory, persistenceEnabled: false)
     )
     vm.setupPlayer()
     defer { vm.cleanup() }

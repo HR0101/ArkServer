@@ -17,11 +17,15 @@ enum NavigationSelection: Hashable {
   case sceneExtraction
   /// 曲に合わせてライブラリの動画を自動で編集する画面。
   case musicVideo
+  /// 写っているものを言葉で探し，動画の該当する時刻から再生する画面（#130）。
+  case sceneSearch
   /// 詳細設定のページ。設定中は左のサイドバーが項目の一覧に切り替わる。
   case settings(SettingsPane)
   /// 動画・画像のアルバムを表紙つきで一覧するページ。
   case albums
   case album(UUID)
+  /// タグ・星の数などの条件で中身が決まるアルバム（#121）。定義は WebSyncStore にある。
+  case smartAlbum(UUID)
   /// アルバム名の "/" 区切りで表現されるフォルダ。実体を持たないためIDではなく
   /// パス文字列で指す。動画ツリーと画像ツリーは別建てで同名フォルダが両立しうるので、
   /// どちらのツリーのフォルダかを isPhoto で区別する。

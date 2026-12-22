@@ -40,7 +40,12 @@ var CHAPTER_MIN_DURATION = 20; // これより短い動画では出さない（�
 /** サーバー(GET /sync)から来る JSON。形は主張であって検証済みではないので，使う側で || 0 などの防御を残す。 */
 /** @typedef {{ progress?: Object<string, { t?: number, at?: number } | null>, favorites?: Object<string, { on?: boolean, at?: number } | null>, shortsFavs?: Object<string, { on?: boolean, t?: number, at?: number } | null>, historyRemoved?: Object<string, number>, history?: Array<{ id?: string, at?: number } | null> }} SyncDocWire */
 /** Mac の再生状態(GET /remote/playback)。これも検証前の形。 */
-/** @typedef {{ isAvailable?: boolean, duration?: unknown, currentTime?: unknown, isPlaying?: boolean, isMuted?: boolean, title?: unknown, canPlayPrevious?: boolean, canPlayNext?: boolean, volume?: unknown }} RemoteSnapshotWire */
+/** @typedef {{ isAvailable?: boolean, videoID?: unknown, duration?: unknown, currentTime?: unknown, isPlaying?: boolean, isMuted?: boolean, title?: unknown, canPlayPrevious?: boolean, canPlayNext?: boolean, volume?: unknown }} RemoteSnapshotWire */
+/** 手元の端末との連携の状態(GET /remote/companion/state)。これも検証前の形。 */
+/** @typedef {{ isAvailable?: boolean, videoID?: unknown, mediaTime?: unknown, duration?: unknown, isPlaying?: boolean, rate?: unknown, isMuted?: boolean, abLoopStart?: unknown, abLoopEnd?: unknown, isSubtitleOverlayHidden?: boolean, listenerCount?: unknown, serverTime?: unknown }} CompanionStateWire */
+/** 手元に出す字幕 1 行(GET /remote/companion/subtitles の cues の要素)。 */
+/** @typedef {{ index?: unknown, start?: unknown, end?: unknown, primary?: unknown, secondary?: unknown, loopStart?: unknown, loopEnd?: unknown }} CompanionCueWire */
+/** @typedef {{ start: number, end: number, primary: string, secondary: string, loopStart: number, loopEnd: number }} CompanionCue */
 /** @typedef {{ id: string, t: number, at: number }} ShortsFavoriteEntry */
 /** @typedef {{ autoplay: boolean, repeat: string, shuffle: boolean, rate: number, volume: number, muted: boolean }} PlaybackSettings */
 
@@ -753,7 +758,20 @@ function albumNameOf(v) {
  * @param {string} id
  * @param {string} [q]
  */
-function mediaURL(id, q) { return '/video/' + encodeURIComponent(id) + (q ? '?q=' + q : ''); }
+function mediaURL(id, q) {
+    // 「自動（HLS）」はサーバーがその場で変換して配信する（Safari の video 要素はそのまま再生できる）
+    if (q === 'hls') return '/hls/' + encodeURIComponent(id) + '/master.m3u8';
+    return '/video/' + encodeURIComponent(id) + (q ? '?q=' + q : '');
+}
+/** @type {boolean | null} */
+var nativeHLSSupported = null;
+/// この端末の video 要素が HLS をそのまま再生できるか（Safari・iOS）。Chrome などは hls.js が要るので対象外。
+function supportsNativeHLS() {
+    if (nativeHLSSupported === null) {
+        nativeHLSSupported = document.createElement('video').canPlayType('application/vnd.apple.mpegurl') !== '';
+    }
+    return nativeHLSSupported;
+}
 // 縦横比を保つサムネ（iOS版と同じURLなのでサーバー側のキャッシュを共有できる）
 /**
  * @param {string} id
@@ -988,6 +1006,180 @@ function remoteCommandBody(action, value) {
 }
 // ===== remote-core:end =====
 
+// ===== companion-core:begin（DOM に触れない純粋関数。ArkServerTests が JavaScriptCore で読み込んで確かめる）=====
+// 手元の端末との連携（#147 字幕と A-B ループ・#152 手元で聴く・#153 引き継ぎとリアクション）。
+var COMPANION_REACTION_EMOJI = ['👍', '😂', '😮', '😢', '❤️', '👏', '🔥', '❓'];   // サーバーの LiveReactionDeck.allowedEmoji と同じ
+var COMPANION_REACTION_MESSAGE_MAX = 80;
+var COMPANION_REACTION_AUTHOR_MAX = 24;
+var WHISPER_SEEK_THRESHOLD_SECONDS = 0.35;   // これより大きくずれたら，なめらかに寄せずに飛ぶ
+var WHISPER_DEADBAND_SECONDS = 0.02;         // これより小さなずれは直さない（速度を揺らさない）
+var WHISPER_RATE_GAIN = 0.5;                 // ずれ 1 秒あたりの速度の補正
+var WHISPER_RATE_MIN = 0.98;
+var WHISPER_RATE_MAX = 1.02;
+var WHISPER_OFFSET_LIMIT_MS = 500;           // イヤホンの遅れの手動補正の上限
+
+/**
+ * @template T
+ * @param {unknown} n
+ * @param {T} fallback
+ * @returns {number | T}
+ */
+function companionFinite(n, fallback) {
+    return typeof n === 'number' && isFinite(n) ? n : fallback;
+}
+
+/// サーバーの字幕（GET /remote/companion/subtitles の JSON）を確かめて，画面に出す形にする。壊れた行は捨てる。
+/**
+ * @param {unknown} wire
+ * @returns {CompanionCue[]}
+ */
+function companionCues(wire) {
+    if (!wire || typeof wire !== 'object') return [];
+    var list = /** @type {{ cues?: unknown }} */ (wire).cues;
+    if (!Array.isArray(list)) return [];
+    /** @type {CompanionCue[]} */
+    var out = [];
+    for (var i = 0; i < list.length; i++) {
+        var c = /** @type {CompanionCueWire | null} */ (list[i]);
+        if (!c || typeof c !== 'object') continue;
+        var start = companionFinite(c.start, null);
+        var end = companionFinite(c.end, null);
+        if (start === null || end === null || end < start || typeof c.primary !== 'string') continue;
+        var loopStart = companionFinite(c.loopStart, start);
+        var loopEnd = companionFinite(c.loopEnd, end);
+        out.push({
+            start: start,
+            end: end,
+            primary: c.primary,
+            secondary: typeof c.secondary === 'string' ? c.secondary : '',
+            loopStart: loopStart,
+            loopEnd: loopEnd > loopStart ? loopEnd : end
+        });
+    }
+    return out;
+}
+
+/// 再生位置 t（秒）に出ている字幕の番号。重なっていれば，あとから始まったもの。無ければ -1。
+/// cues は開始の昇順。
+/**
+ * @param {CompanionCue[]} cues
+ * @param {unknown} t
+ */
+function companionCueIndexAt(cues, t) {
+    var time = companionFinite(t, null);
+    if (time === null || !cues.length) return -1;
+    // 開始が t 以下の最後の字幕を二分探索で探す
+    var lo = 0, hi = cues.length - 1, found = -1;
+    while (lo <= hi) {
+        var mid = (lo + hi) >> 1;
+        if (cues[mid].start <= time) { found = mid; lo = mid + 1; } else { hi = mid - 1; }
+    }
+    // 重なった字幕に備えて，少しだけさかのぼる
+    for (var i = found, n = 0; i >= 0 && n < 8; i--, n++) {
+        if (cues[i].end > time) return i;
+    }
+    return -1;
+}
+
+/// POST /remote/companion/command の本文（JSON 文字列）。知らない操作や壊れた値は null（送らない）。
+/**
+ * @param {string} action
+ * @param {unknown} [first]
+ * @param {unknown} [second]
+ */
+function companionCommandBody(action, first, second) {
+    if (action === 'clearABLoop') return JSON.stringify({ action: action });
+    if (action === 'setSubtitleOverlayHidden') return JSON.stringify({ action: action, hidden: first === true });
+    if (action === 'setABLoop') {
+        var start = companionFinite(first, null);
+        var end = companionFinite(second, null);
+        if (start === null || end === null || start < 0 || !(end > start)) return null;
+        return JSON.stringify({ action: action, start: start, end: end });
+    }
+    return null;
+}
+
+/// この端末の ID。保存してあるものが正しい形ならそれを使い，だめなら作る。
+/**
+ * @param {unknown} saved
+ * @param {string} randomPart
+ */
+function companionDeviceID(saved, randomPart) {
+    if (typeof saved === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(saved)) return saved;
+    return ('web-' + String(randomPart).replace(/[^A-Za-z0-9]/g, '')).slice(0, 64);
+}
+
+/// 手元の音声が合わせるべき位置（秒）。状態を受け取るまでにかかった時間（往復の半分と，受け取ってからの時間）だけ進め，
+/// イヤホンの遅れの補正（ミリ秒。正の値は音を先に出す）を足す。位置が分からなければ null。
+/**
+ * @param {unknown} state
+ * @param {number} rttSeconds
+ * @param {number} sinceResponseSeconds
+ * @param {number} offsetMs
+ */
+function whisperTarget(state, rttSeconds, sinceResponseSeconds, offsetMs) {
+    if (!state || typeof state !== 'object') return null;
+    var s = /** @type {CompanionStateWire} */ (state);
+    var media = companionFinite(s.mediaTime, null);
+    if (media === null) return null;
+    var rate = companionFinite(s.rate, 1);
+    if (!(rate > 0)) rate = 1;
+    var target = media;
+    if (s.isPlaying === true) {
+        target += (Math.max(0, companionFinite(rttSeconds, 0)) / 2 + Math.max(0, companionFinite(sinceResponseSeconds, 0))) * rate;
+    }
+    var offset = Math.min(WHISPER_OFFSET_LIMIT_MS, Math.max(-WHISPER_OFFSET_LIMIT_MS, companionFinite(offsetMs, 0)));
+    target += offset / 1000;
+    var duration = companionFinite(s.duration, 0);
+    if (duration > 0) target = Math.min(target, duration);
+    return Math.max(0, target);
+}
+
+/// 手元の音声をどう合わせるか。大きくずれていれば飛び（seekTo），小さなずれは速度を 0.98〜1.02 倍の範囲で変えて寄せる。
+/**
+ * @param {number} target
+ * @param {number} local
+ * @param {unknown} macRate
+ * @param {boolean} isPlaying
+ * @returns {{ pause: boolean, seekTo: number | null, rate: number }}
+ */
+function whisperPlan(target, local, macRate, isPlaying) {
+    var base = companionFinite(macRate, 1);
+    if (!(base > 0)) base = 1;
+    var error = target - local;
+    var far = !isFinite(error) || Math.abs(error) > WHISPER_SEEK_THRESHOLD_SECONDS;
+    if (!isPlaying) return { pause: true, seekTo: far ? target : null, rate: base };
+    if (far) return { pause: false, seekTo: target, rate: base };
+    if (Math.abs(error) < WHISPER_DEADBAND_SECONDS) return { pause: false, seekTo: null, rate: base };
+    var factor = Math.min(WHISPER_RATE_MAX, Math.max(WHISPER_RATE_MIN, 1 + error * WHISPER_RATE_GAIN));
+    return { pause: false, seekTo: null, rate: base * factor };
+}
+
+/// POST /remote/companion/reactions の本文（JSON 文字列）。選べない絵文字なら null（送らない）。
+/// ひとことと名前は，改行を空白にして前後の空白を除き，上限の文字数で切る。
+/**
+ * @param {string} emoji
+ * @param {unknown} message
+ * @param {unknown} author
+ */
+function reactionBody(emoji, message, author) {
+    if (COMPANION_REACTION_EMOJI.indexOf(emoji) < 0) return null;
+    /**
+     * @param {unknown} text
+     * @param {number} max
+     */
+    function tidy(text, max) {
+        var flat = String(typeof text === 'string' ? text : '').replace(/[\r\n\t]+/g, ' ').trim();
+        return Array.from(flat).slice(0, max).join('');
+    }
+    return JSON.stringify({
+        emoji: emoji,
+        message: tidy(message, COMPANION_REACTION_MESSAGE_MAX),
+        author: tidy(author, COMPANION_REACTION_AUTHOR_MAX)
+    });
+}
+// ===== companion-core:end =====
+
 // ======================= Mac リモコン（#122）=======================
 // スマホのブラウザから，Mac のアプリで再生中の動画を操作する。状態は 1 秒ごとに取り直す
 // （モーダルを開いている間だけ。画面が隠れている間は取らない）。
@@ -1081,6 +1273,7 @@ function remoteOpenModal() {
     document.addEventListener('keydown', remoteKeydown);
     remote.inflight = false;
     remotePoll();
+    if (lensIsOpen()) lensStart();
     el('remote-close').focus();
 }
 
@@ -1090,20 +1283,39 @@ function remoteCloseModal() {
     remote.timer = null;
     remote.dragging = null;
     document.removeEventListener('keydown', remoteKeydown);
+    // 字幕の取り直しは止める（手元で聴くのは，閉じても続ける）
+    lensStop();
 }
 
 /// 開いている動画を，Mac の画面で再生する（POST /remote/playback/open）。
+/// 手元で観ていた位置から続けて再生する（#153）。Mac ですでに同じ動画を開いていれば，その位置へ移して再生する。
 function macPlayCurrent() {
     var v = playlistFor(state.playerOrigin)[state.playerIndex];
     if (!v || isPhoto(v)) return;
-    /** @type {{ videoID: string, albumID?: string }} */
+    var local = /** @type {HTMLVideoElement | null} */ (document.querySelector('#main-media'));
+    var at = local && local.tagName === 'VIDEO' && isFinite(local.currentTime) ? local.currentTime : 0;
+    /** @type {{ videoID: string, albumID?: string, startSeconds?: number }} */
     var payload = { videoID: v.id };
     if (state.playerOrigin === 'album' && state.currentAlbum && state.currentAlbum.id) payload.albumID = state.currentAlbum.id;
-    api('/remote/playback/open', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+    if (at > 0) payload.startSeconds = at;
+    var videoID = v.id;
+    api('/remote/playback').then(function (r) { return r.json(); }).then(function (/** @type {RemoteSnapshotWire} */ snap) {
+        if (snap && snap.isAvailable === true && snap.videoID === videoID) {
+            // 同じ動画が Mac で開いているので，開き直さずに位置だけ合わせる
+            var seek = remoteCommandBody('seekTo', at);
+            var play = remoteCommandBody('play');
+            var post = function (/** @type {string | null} */ body) {
+                return body === null ? Promise.resolve(null) : api('/remote/playback/command', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body
+                });
+            };
+            return (at > 0 ? post(seek) : Promise.resolve(null)).then(function () { return post(play); });
+        }
+        return api('/remote/playback/open', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+        });
     }).then(function () {
         // 手元でも鳴ったままだと二重になるので，ここでは止める
-        var local = /** @type {HTMLVideoElement} */ (document.querySelector('#main-media'));
         if (local && typeof local.pause === 'function') local.pause();
         toast('Mac で再生を始めました');
         remoteOpenModal();
@@ -1152,6 +1364,405 @@ function initRemote() {
     });
     document.addEventListener('visibilitychange', function () {
         if (!document.hidden && el('remote-modal').classList.contains('open')) remotePoll();
+    });
+}
+
+// ======================= 手元の端末との連携（#147・#152・#153）=======================
+// Mac リモコンの中から使う。字幕を手元で読んでタップで A-B ループ（#147），Mac を消音して手元で聴く（#152），
+// Mac の再生を手元へ引き継ぐ・リアクションを Mac の画面へ送る（#153）。
+var LENS_POLL_MS = 500;
+var LENS_RETRY_MS = 3000;        // 字幕がまだ読み込まれていないときに取り直す間隔
+var WHISPER_POLL_MS = 1000;
+var COMPANION_DEVICE_KEY = 'mms_companion_device';
+var WHISPER_OFFSET_KEY = 'mms_whisper_offset_ms';
+/**
+ * @type {{
+ *   deviceID: string,
+ *   lensTimer: ReturnType<typeof setInterval> | null, lensInflight: boolean, lensCues: CompanionCue[],
+ *   lensVideoID: string, lensActive: number, lensLoadedAt: number, lensLoading: boolean,
+ *   whisperAudio: HTMLAudioElement | null, whisperTimer: ReturnType<typeof setInterval> | null,
+ *   whisperInflight: boolean, whisperVideoID: string, offsetMs: number
+ * }}
+ */
+var companion = {
+    deviceID: '',
+    lensTimer: null, lensInflight: false, lensCues: [], lensVideoID: '', lensActive: -1, lensLoadedAt: 0, lensLoading: false,
+    whisperAudio: null, whisperTimer: null, whisperInflight: false, whisperVideoID: '', offsetMs: 0
+};
+
+function companionEnsureDeviceID() {
+    if (companion.deviceID) return companion.deviceID;
+    var random = Math.random().toString(36).slice(2) + Date.now().toString(36);
+    companion.deviceID = companionDeviceID(localStorage.getItem(COMPANION_DEVICE_KEY), random);
+    localStorage.setItem(COMPANION_DEVICE_KEY, companion.deviceID);
+    return companion.deviceID;
+}
+
+/**
+ * @param {string} id
+ * @param {string} text
+ * @param {boolean} [isError]
+ */
+function companionSetStatus(id, text, isError) {
+    var box = el(id);
+    box.textContent = text;
+    box.classList.toggle('error', !!isError);
+}
+
+/**
+ * @param {string} [listener]
+ * @returns {Promise<CompanionStateWire>}
+ */
+function companionFetchState(listener) {
+    var path = '/remote/companion/state' + (listener ? '?listener=' + encodeURIComponent(listener) : '');
+    return api(path).then(function (r) { return r.json(); });
+}
+
+/**
+ * @param {string} action
+ * @param {unknown} [first]
+ * @param {unknown} [second]
+ * @returns {Promise<void>}
+ */
+function companionSend(action, first, second) {
+    var body = companionCommandBody(action, first, second);
+    if (body === null) return Promise.resolve();
+    return api('/remote/companion/command', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body
+    }).then(function (r) { return r.json(); }).then(lensApplyState, function (e) {
+        if (e instanceof AuthError) return;
+        if (e instanceof ApiError && e.status === 409) {
+            companionSetStatus('lens-status', 'Mac で再生中の動画がないか，その区間ではループできません。', true);
+            return;
+        }
+        companionSetStatus('lens-status', 'Mac に送れませんでした。', true);
+    });
+}
+
+// ----- 字幕を手元で読む（#147）-----
+
+function lensIsOpen() {
+    return el('remote-modal').classList.contains('open') && /** @type {HTMLDetailsElement} */ (el('lens-details')).open;
+}
+
+function lensStart() {
+    if (companion.lensTimer) return;
+    companionSetStatus('lens-status', '字幕を読み込んでいます…', false);
+    companion.lensInflight = false;
+    companion.lensTimer = setInterval(lensTick, LENS_POLL_MS);
+    lensTick();
+}
+
+function lensStop() {
+    clearInterval(companion.lensTimer || undefined);
+    companion.lensTimer = null;
+}
+
+function lensTick() {
+    if (document.hidden || companion.lensInflight) return;
+    if (!lensIsOpen()) { lensStop(); return; }
+    companion.lensInflight = true;
+    companionFetchState().then(lensApplyState, function (e) {
+        if (e instanceof AuthError) { lensStop(); return; }
+        companionSetStatus('lens-status', 'Mac の状態を取得できません。', true);
+    }).then(function () { companion.lensInflight = false; });
+}
+
+/**
+ * @param {CompanionStateWire} state
+ */
+function lensApplyState(state) {
+    if (!state || state.isAvailable !== true) {
+        companion.lensVideoID = '';
+        companion.lensCues = [];
+        companion.lensActive = -1;
+        el('lens-cues').innerHTML = '';
+        companionSetStatus('lens-status', 'Mac で再生中の動画はありません。', false);
+        return;
+    }
+    var videoID = typeof state.videoID === 'string' ? state.videoID : '';
+    elInput('lens-hide-mac').checked = state.isSubtitleOverlayHidden === true;
+    var loopStart = companionFinite(state.abLoopStart, null);
+    var loopEnd = companionFinite(state.abLoopEnd, null);
+    var looping = loopStart !== null && loopEnd !== null;
+    elButton('lens-clear-loop').disabled = !looping;
+    el('lens-loop').textContent = looping
+        ? 'A-B ループ中 ' + formatRemoteClock(/** @type {number} */ (loopStart)) + '〜' + formatRemoteClock(/** @type {number} */ (loopEnd))
+        : '';
+    // 動画が変わった，またはまだ字幕が無い（Mac 側が読み込み中かもしれない）ときは取り直す
+    var stale = videoID !== companion.lensVideoID ||
+        (!companion.lensCues.length && Date.now() - companion.lensLoadedAt > LENS_RETRY_MS);
+    if (stale && !companion.lensLoading) lensLoad(videoID);
+    lensHighlight(companionCueIndexAt(companion.lensCues, state.mediaTime));
+}
+
+/**
+ * @param {string} videoID
+ */
+function lensLoad(videoID) {
+    companion.lensLoading = true;
+    api('/remote/companion/subtitles').then(function (r) { return r.json(); }).then(function (/** @type {unknown} */ wire) {
+        var w = /** @type {{ videoID?: unknown, secondaryName?: unknown }} */ (wire || {});
+        companion.lensVideoID = typeof w.videoID === 'string' ? w.videoID : videoID;
+        companion.lensCues = companionCues(wire);
+        companion.lensLoadedAt = Date.now();
+        companion.lensActive = -1;
+        lensRender(typeof w.secondaryName === 'string');
+    }, function (e) {
+        if (!(e instanceof AuthError)) companionSetStatus('lens-status', '字幕を取得できませんでした。', true);
+        companion.lensLoadedAt = Date.now();
+    }).then(function () { companion.lensLoading = false; });
+}
+
+/**
+ * @param {boolean} bilingual
+ */
+function lensRender(bilingual) {
+    var cues = companion.lensCues;
+    if (!cues.length) {
+        el('lens-cues').innerHTML = '';
+        companionSetStatus('lens-status', 'この動画には，Mac で表示中の字幕ファイル（.srt / .vtt）がありません。', false);
+        return;
+    }
+    companionSetStatus('lens-status', (bilingual ? '対訳つき・' : '') + cues.length + ' 行。タップすると Mac でその区間をくり返します。', false);
+    var html = '';
+    for (var i = 0; i < cues.length; i++) {
+        var c = cues[i];
+        html += '<li><button type="button" class="lens-cue" data-index="' + i + '">' +
+            '<span class="lens-time">' + esc(formatRemoteClock(c.start)) + '</span>' +
+            '<span class="lens-primary">' + esc(c.primary) + '</span>' +
+            (c.secondary ? '<span class="lens-secondary">' + esc(c.secondary) + '</span>' : '') +
+            '</button></li>';
+    }
+    el('lens-cues').innerHTML = html;
+}
+
+/**
+ * @param {number} index
+ */
+function lensHighlight(index) {
+    if (index === companion.lensActive) return;
+    var list = el('lens-cues');
+    var old = list.querySelector('.lens-cue.active');
+    if (old) old.classList.remove('active');
+    companion.lensActive = index;
+    if (index < 0) return;
+    var node = list.querySelector('.lens-cue[data-index="' + index + '"]');
+    if (!node) return;
+    node.classList.add('active');
+    node.scrollIntoView({ block: 'nearest' });
+}
+
+/**
+ * @param {Event} e
+ */
+function lensTap(e) {
+    var target = /** @type {HTMLElement | null} */ (e.target);
+    var button = target ? /** @type {HTMLElement | null} */ (target.closest('.lens-cue')) : null;
+    if (!button) return;
+    var cue = companion.lensCues[Number(button.getAttribute('data-index'))];
+    if (!cue) return;
+    companionSend('setABLoop', cue.loopStart, cue.loopEnd);
+}
+
+// ----- 手元で聴く（#152）-----
+
+function whisperActive() { return companion.whisperAudio !== null; }
+
+function whisperRenderButton() {
+    var on = whisperActive();
+    el('whisper-toggle').textContent = on ? '手元で聴くのをやめる' : '手元で聴く';
+    el('whisper-toggle').classList.toggle('btn-accent', !on);
+}
+
+function whisperStart() {
+    var snap = remote.snapshot;
+    var videoID = snap && snap.isAvailable === true && typeof snap.videoID === 'string' ? snap.videoID : '';
+    if (!videoID) { companionSetStatus('whisper-status', 'Mac で再生中の動画はありません。', true); return; }
+    // ブラウザで観ている動画が鳴っていると二重になるので止める
+    var local = /** @type {HTMLVideoElement | null} */ (document.querySelector('#main-media'));
+    if (local && typeof local.pause === 'function') local.pause();
+    var audio = new Audio();
+    audio.preload = 'auto';
+    audio.src = mediaURL(videoID);
+    companion.whisperAudio = audio;
+    companion.whisperVideoID = videoID;
+    // iPhone の Safari は，タップの直後でないと音を出させてくれないので，ここで再生を始めておく
+    audio.play().catch(function () {});
+    whisperRenderButton();
+    companionSetStatus('whisper-status', '手元で聴く準備をしています…', false);
+    api('/remote/companion/listen', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceID: companionEnsureDeviceID(), active: true })
+    }).then(function () {
+        if ('mediaSession' in navigator && typeof MediaMetadata === 'function') {
+            navigator.mediaSession.metadata = new MediaMetadata({ title: snap && typeof snap.title === 'string' ? snap.title : '' });
+        }
+        clearInterval(companion.whisperTimer || undefined);
+        companion.whisperTimer = setInterval(whisperTick, WHISPER_POLL_MS);
+        whisperTick();
+    }, function (e) {
+        whisperStop(false);
+        if (e instanceof AuthError) return;
+        companionSetStatus('whisper-status', e instanceof ApiError && e.status === 409
+            ? 'Mac で再生中の動画がないか，同時に聴ける端末の数を超えています。'
+            : '手元で聴くのを始められませんでした。', true);
+    });
+}
+
+/**
+ * @param {boolean} notifyServer
+ */
+function whisperStop(notifyServer) {
+    clearInterval(companion.whisperTimer || undefined);
+    companion.whisperTimer = null;
+    var audio = companion.whisperAudio;
+    companion.whisperAudio = null;
+    companion.whisperVideoID = '';
+    if (audio) {
+        audio.pause();
+        audio.removeAttribute('src');
+        audio.load();
+    }
+    whisperRenderButton();
+    if (!notifyServer) return;
+    companionSetStatus('whisper-status', '', false);
+    api('/remote/companion/listen', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceID: companionEnsureDeviceID(), active: false })
+    }).catch(function () {});
+}
+
+function whisperTick() {
+    if (!companion.whisperAudio || companion.whisperInflight) return;
+    var audio = /** @type {HTMLAudioElement} */ (companion.whisperAudio);
+    companion.whisperInflight = true;
+    var sentAt = performance.now();
+    companionFetchState(companionEnsureDeviceID()).then(function (state) {
+        var receivedAt = performance.now();
+        if (companion.whisperAudio !== audio) return;   // 待っている間にやめた
+        if (!state || state.isAvailable !== true || typeof state.videoID !== 'string') {
+            whisperStop(true);
+            companionSetStatus('whisper-status', 'Mac の再生が終わったので，手元で聴くのをやめました。', false);
+            return;
+        }
+        if (state.videoID !== companion.whisperVideoID) {
+            // Mac で次の動画へ移った
+            companion.whisperVideoID = state.videoID;
+            audio.src = mediaURL(state.videoID);
+        }
+        if (audio.readyState < 1) {
+            companionSetStatus('whisper-status', '音声を読み込んでいます…', false);
+            return;
+        }
+        var target = whisperTarget(state, (receivedAt - sentAt) / 1000, (performance.now() - receivedAt) / 1000, companion.offsetMs);
+        if (target === null) return;
+        var plan = whisperPlan(target, audio.currentTime, state.rate, state.isPlaying === true);
+        if (plan.seekTo !== null) audio.currentTime = plan.seekTo;
+        audio.playbackRate = plan.rate;
+        if (plan.pause) {
+            if (!audio.paused) audio.pause();
+            companionSetStatus('whisper-status', 'Mac が一時停止中です。', false);
+        } else {
+            if (audio.paused) audio.play().catch(function () {
+                companionSetStatus('whisper-status', '音を出せませんでした。「手元で聴く」をもう一度押してください。', true);
+            });
+            var drift = Math.round((target - audio.currentTime) * 1000);
+            companionSetStatus('whisper-status', '手元で再生中（Mac は消音中）・ずれ ' + drift + ' ms', false);
+        }
+    }, function (e) {
+        if (e instanceof AuthError) { whisperStop(false); return; }
+        companionSetStatus('whisper-status', 'Mac の状態を取得できません。再接続を待っています…', true);
+    }).then(function () { companion.whisperInflight = false; });
+}
+
+function whisperRenderOffset() {
+    el('whisper-offset-value').textContent = (companion.offsetMs > 0 ? '+' : '') + companion.offsetMs + ' ms';
+    elInput('whisper-offset').value = String(companion.offsetMs);
+}
+
+// ----- 引き継ぎとリアクション（#153）-----
+
+/// Mac の再生を止めて，続きをこの端末のブラウザで観る。
+function remoteGrab() {
+    api('/remote/playback').then(function (r) { return r.json(); }).then(function (/** @type {RemoteSnapshotWire} */ snap) {
+        if (!snap || snap.isAvailable !== true || typeof snap.videoID !== 'string') {
+            remoteSetStatus('Mac で再生中の動画はありません。', true);
+            return;
+        }
+        var videoID = snap.videoID;
+        var at = remoteFinite(snap.currentTime, 0);
+        if (whisperActive()) whisperStop(true);
+        return api('/remote/playback/command', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'pause' })
+        }).then(function () {
+            // 開くときは保存した続きから始まるので，Mac の位置を続きとして書いてから開く
+            if (at > 0) setProgress(videoID, at);
+            remoteCloseModal();
+            toast('Mac の再生を手元に引き継ぎました');
+            openDeepLink(videoID);
+        });
+    }).catch(function (/** @type {unknown} */ e) {
+        if (!(e instanceof AuthError)) remoteFailed(e);
+    });
+}
+
+/**
+ * @param {string} emoji
+ */
+function reactSend(emoji) {
+    var body = reactionBody(emoji, elInput('react-message').value, elInput('react-author').value);
+    if (body === null) return;
+    localStorage.setItem('mms_react_author', elInput('react-author').value);
+    api('/remote/companion/reactions', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body
+    }).then(function () {
+        elInput('react-message').value = '';
+        companionSetStatus('react-status', emoji + ' を Mac の画面に送りました', false);
+    }, function (e) {
+        if (e instanceof AuthError) return;
+        companionSetStatus('react-status', e instanceof ApiError && e.status === 409
+            ? 'Mac で再生中の動画はありません。'
+            : 'リアクションを送れませんでした。', true);
+    });
+}
+
+function initCompanion() {
+    var saved = Number(localStorage.getItem(WHISPER_OFFSET_KEY) || '0');
+    companion.offsetMs = isFinite(saved) ? Math.max(-WHISPER_OFFSET_LIMIT_MS, Math.min(WHISPER_OFFSET_LIMIT_MS, saved)) : 0;
+    whisperRenderOffset();
+    whisperRenderButton();
+    elInput('react-author').value = localStorage.getItem('mms_react_author') || '';
+
+    el('lens-details').addEventListener('toggle', function () {
+        if (lensIsOpen()) lensStart(); else lensStop();
+    });
+    el('lens-cues').addEventListener('click', lensTap);
+    el('lens-clear-loop').addEventListener('click', function () { companionSend('clearABLoop'); });
+    elInput('lens-hide-mac').addEventListener('change', function () {
+        companionSend('setSubtitleOverlayHidden', elInput('lens-hide-mac').checked);
+    });
+
+    el('whisper-toggle').addEventListener('click', function () {
+        if (whisperActive()) whisperStop(true); else whisperStart();
+    });
+    elInput('whisper-offset').addEventListener('input', function () {
+        companion.offsetMs = Number(elInput('whisper-offset').value) || 0;
+        localStorage.setItem(WHISPER_OFFSET_KEY, String(companion.offsetMs));
+        whisperRenderOffset();
+    });
+    // タブを閉じるときは，聴くのをやめたことを伝える（届かなくても，しばらくするとサーバーが外す）
+    window.addEventListener('pagehide', function () {
+        if (!whisperActive() || !navigator.sendBeacon) return;
+        var blob = new Blob([JSON.stringify({ deviceID: companionEnsureDeviceID(), active: false })], { type: 'application/json' });
+        navigator.sendBeacon('/remote/companion/listen', blob);
+    });
+
+    el('remote-grab').addEventListener('click', remoteGrab);
+    el('react-emoji').addEventListener('click', function (e) {
+        var target = /** @type {HTMLElement | null} */ (e.target);
+        var button = target ? target.closest('[data-emoji]') : null;
+        if (button) reactSend(button.getAttribute('data-emoji') || '');
     });
 }
 
@@ -2541,16 +3152,29 @@ function showPlaybackError(media, video) {
         ? 'ネットワークまたはファイル読み込みでエラーが発生しました。'
         : 'このブラウザは' + (extension ? extension + 'の' : '') + '映像形式またはコーデックを再生できません。';
     el('playback-error-title').textContent = '「' + cleanTitle(media.filename) + '」を再生できませんでした';
-    el('playback-error-message').textContent = detail +
-        ' 1080pへ変換すると再生できる可能性があります。変換用プロキシはサーバー全体で1本だけ保持されるため、ほかの端末が利用中のプロキシは置き換わります。';
+    el('playback-error-message').textContent = detail + (canFallBackToHLS()
+        ? ' 変換して再生すると、サーバーがその場で変換しながら配信します（ほかの端末の再生には影響しません）。'
+        : ' 1080pへ変換すると再生できる可能性があります。変換用プロキシはサーバー全体で1本だけ保持されるため、ほかの端末が利用中のプロキシは置き換わります。');
     el('playback-error-progress').textContent = '';
+    elButton('convert-btn').textContent = canFallBackToHLS() ? '変換して再生' : '1080pへ変換して再生';
     el('playback-error').classList.remove('hidden');
     setPlaybackFailed(true);
+}
+
+/// 再生できなかったとき、1080p プロキシの代わりにオンデマンド HLS へ切り替えられるか。
+/// プロキシはサーバー全体で 1 本しか持てないが、HLS は動画ごとに作るので、ほかの端末のプロキシを壊さない。
+function canFallBackToHLS() {
+    return supportsNativeHLS() && state.quality !== 'hls';
 }
 
 function prepareCurrentMedia() {
     var media = playlistFor(state.playerOrigin)[state.playerIndex];
     if (!media || isPhoto(media)) return;
+    if (canFallBackToHLS()) {
+        elSelect('quality-select').value = 'hls';
+        changeQuality('hls');
+        return;
+    }
     var button = elButton('convert-btn');
     button.disabled = true;
     el('playback-error-progress').textContent = '変換を開始しています…';
@@ -3849,6 +4473,12 @@ function bindGlobal() {
     elButton('convert-btn').addEventListener('click', prepareCurrentMedia);
     el('arrow-prev').addEventListener('click', function () { navMedia(-1); });
     el('arrow-next').addEventListener('click', function () { navMedia(1); });
+    if (supportsNativeHLS()) {
+        var hlsOption = document.createElement('option');
+        hlsOption.value = 'hls';
+        hlsOption.textContent = '自動（HLS・その場で変換）';
+        elSelect('quality-select').appendChild(hlsOption);
+    }
     elSelect('quality-select').addEventListener('change', function () { changeQuality(this.value); });
     el('trash-btn').addEventListener('click', function () { removeCurrent('standard'); });
     el('restore-btn').addEventListener('click', restoreCurrentFromTrash);
@@ -3985,6 +4615,7 @@ function bindGlobal() {
     });
 
     initRemote();
+    initCompanion();
 
     // ログイン
     el('login-btn').addEventListener('click', submitPIN);

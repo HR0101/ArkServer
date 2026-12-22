@@ -37,8 +37,13 @@ final class AppViewModel {
   /// 視聴位置と再生履歴。実体はサーバーの WebSyncStore なので
   /// ブラウザ UI・iPhone・Android と同じ記録を共有する。
   let watchState: WatchStateStore
+  /// 動画のタグ・星評価・スマートアルバム（#121）。実体は watchState と同じ WebSyncStore。
+  let mediaMetadata: MediaMetadataStore
   /// 自動再生・リピート・シャッフル・再生速度（端末ごとの好みなので同期しない）。
   let playbackSettings = PlaybackSettings()
+  /// 通常再生での視聴の記録（長押し早送り・見返し・お気に入りの区間，#143）。
+  /// 実体は `<保存先>/holdboost_heatmaps.json`。オートグライドと時間の予算の再生がこれを読む。
+  let heatmapStore: HoldBoostHeatmapStore
   /// シーン抽出画面の状態（画面を開くまで遅延生成 #109）。
   @ObservationIgnored private var _sceneExtraction: SceneExtractionViewModel?
   var sceneExtraction: SceneExtractionViewModel {
@@ -59,8 +64,21 @@ final class AppViewModel {
   }
   var isMusicVideoLoaded: Bool { _musicVideo != nil }
 
+  /// シーン検索の索引づくりと検索結果（画面を開くまで遅延生成 #109）。
+  /// 画面を離れても裏の解析を続けられるよう，ここが持つ（#130）。
+  @ObservationIgnored private var _sceneSearch: SceneSearchViewModel?
+  var sceneSearch: SceneSearchViewModel {
+    if let existing = _sceneSearch { return existing }
+    let created = SceneSearchViewModel()
+    _sceneSearch = created
+    return created
+  }
+  var isSceneSearchLoaded: Bool { _sceneSearch != nil }
+
   @ObservationIgnored private var cancellables = Set<AnyCancellable>()
   @ObservationIgnored private var sceneExtractionReturnSelection: NavigationSelection = .home
+  /// シーン抽出の画面へ渡したライブラリの動画。採用区間を MV へ送るとき (#129) の動画 ID の手がかりにする。
+  @ObservationIgnored private var sceneExtractionItem: VideoItem?
   @ObservationIgnored private var settingsRouting = SettingsRouting()
 
   convenience init() {
@@ -90,6 +108,8 @@ final class AppViewModel {
     self.webServerManager = webServerManager
     self.appSettings = appSettings
     self.watchState = WatchStateStore(store: webServerManager.syncStore)
+    self.mediaMetadata = MediaMetadataStore(store: webServerManager.syncStore)
+    self.heatmapStore = HoldBoostHeatmapStore(rootURL: dataManager.appRootURL)
 
     // ServerViewModel は @Observable（#109）。稼働中かと URL が変わるたびに，書き換わったあとの値を写す。
     ObservationChangeWatcher.watch { [weak webServerManager] in
@@ -150,9 +170,45 @@ final class AppViewModel {
       sceneExtractionReturnSelection = selection ?? .home
     }
     selection = .sceneExtraction
+    sceneExtractionItem = item
     Task {
       await sceneExtraction.loadVideo(from: url)
     }
+  }
+
+  /// シーン抽出で採用した区間を，ミュージックビデオの素材として送り，その画面を開きます (#129)．
+  ///
+  /// シーン抽出は動画をファイルの場所で扱うので，ここでライブラリの動画に対応づけます．
+  /// MV 側は受け取った区間の中からだけカットを選びます．
+  func sendAcceptedScenesToMusicVideo() {
+    let sceneExtraction = self.sceneExtraction
+    guard let document = sceneExtraction.videoDocument else {
+      sceneExtraction.errorMessage = "動画が開かれていません．"
+      return
+    }
+    let dataManager = self.dataManager
+    let sourceKey = AcceptedSceneStore.sourceKey(document.url)
+    guard let item = CreativePipeline.libraryVideo(
+      matching: sourceKey,
+      preferred: sceneExtractionItem,
+      in: dataManager.videos,
+      keyForVideo: { item in dataManager.fileURL(for: item).map { AcceptedSceneStore.sourceKey($0) } }
+    ) else {
+      sceneExtraction.errorMessage = "この動画がライブラリに見つかりません．MV の素材にできるのはライブラリの動画だけです．"
+      return
+    }
+    let clips = CreativePipeline.drafts(
+      fromAccepted: sceneExtraction.candidates,
+      videoID: item.id,
+      videoDuration: document.duration
+    )
+    guard !clips.isEmpty else {
+      sceneExtraction.errorMessage = "採用した区間がありません．候補を「採用」にしてから送ってください（1秒未満の区間は送りません）．"
+      return
+    }
+    sceneExtraction.pause()
+    musicVideo.receiveSceneClips(clips)
+    selection = .musicVideo
   }
 
   /// 解析結果を保持したまま，元のライブラリ画面へ戻します．
