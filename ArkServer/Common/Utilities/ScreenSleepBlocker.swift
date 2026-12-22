@@ -1,6 +1,7 @@
 import Foundation
 
-/// 再生中だけ画面のスリープ（とシステムのアイドルスリープ）を止める。
+/// 必要な間だけ画面のスリープ（とシステムのアイドルスリープ）を止める。
+/// `keepsDisplayAwake` を false にすると、画面は消えてよいことにして、システムのスリープだけを止める。
 ///
 /// `ProcessInfo.beginActivity` は macOS 標準の仕組みで、エンタイトルメントも管理者権限も要らない。
 /// 返ってきたトークンを取り違えると二度と解除できなくなるため、
@@ -10,9 +11,13 @@ final class ScreenSleepBlocker {
 
     private var token: NSObjectProtocol?
     private let reason: String
+    private let options: ProcessInfo.ActivityOptions
 
-    init(reason: String) {
+    init(reason: String, keepsDisplayAwake: Bool = true) {
         self.reason = reason
+        self.options = keepsDisplayAwake
+            ? [.idleDisplaySleepDisabled, .idleSystemSleepDisabled, .userInitiated]
+            : [.idleSystemSleepDisabled, .userInitiated]
     }
 
     var isActive: Bool { token != nil }
@@ -22,7 +27,7 @@ final class ScreenSleepBlocker {
         if active {
             guard token == nil else { return }
             token = ProcessInfo.processInfo.beginActivity(
-                options: [.idleDisplaySleepDisabled, .idleSystemSleepDisabled, .userInitiated],
+                options: options,
                 reason: reason
             )
         } else {
