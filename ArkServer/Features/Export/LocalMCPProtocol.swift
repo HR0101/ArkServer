@@ -2,7 +2,14 @@ import Foundation
 
 /// ローカル AI エージェント向けにライブラリ検索・系譜参照・FCPXML/EDL 書き出しを提供する
 /// JSON-RPC 2.0 ベースの MCP (Model Context Protocol) エンジン（#137）。
+///
+/// 通信路は持たない。HTTP サーバーの `POST /mcp`（PIN 認証つき・Streamable HTTP の JSON 応答）が
+/// 受け取った本文をそのまま渡す。読み取りだけの道具に絞り，ライブラリを書き換える操作は公開しない。
 nonisolated struct LocalMCPServer: Sendable {
+  /// 対応する MCP のプロトコル版（新しい順）。クライアントが求めた版に対応していればそれを，
+  /// していなければ最新を返す（仕様の取り決めどおり。合わなければクライアント側が切断する）。
+  static let supportedProtocolVersions = ["2025-06-18", "2025-03-26", "2024-11-05"]
+
   let librarySnapshot: @Sendable () -> LibrarySnapshotData
   let lineageSnapshot: @Sendable () -> [MediaLineageRecord]
 
@@ -14,20 +21,36 @@ nonisolated struct LocalMCPServer: Sendable {
     self.lineageSnapshot = lineageSnapshot
   }
 
-  func handleJSON(_ data: Data) -> Data {
-    guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+  /// JSON-RPC のメッセージ 1 件を処理し，応答の本文を返す。
+  /// 通知（`id` のないメッセージ。`notifications/initialized` など）には応答しないので nil を返す
+  /// （HTTP では 202 Accepted を本文なしで返す）。
+  func handleJSON(_ data: Data) -> Data? {
+    guard let parsed = try? JSONSerialization.jsonObject(with: data) else {
       return encodeError(id: nil, code: -32700, message: "Parse error")
     }
-    let requestID = object["id"]
-    guard let method = object["method"] as? String else {
-      return encodeError(id: requestID, code: -32600, message: "Invalid Request")
+    guard let object = parsed as? [String: Any] else {
+      // 一括（配列）の要求は 2025-06-18 の仕様で廃止されたため受け付けない。
+      return encodeError(id: nil, code: -32600, message: "Invalid Request")
     }
+    guard let method = object["method"] as? String else {
+      // クライアントからの応答（サーバーは要求を送らないので来ない）や不正なメッセージ。
+      if object["id"] == nil { return nil }
+      return encodeError(id: object["id"], code: -32600, message: "Invalid Request")
+    }
+    guard object.keys.contains("id") else {
+      // 通知には応答しない。
+      return nil
+    }
+    let requestID = object["id"]
     let params = object["params"] as? [String: Any] ?? [:]
 
     switch method {
     case "initialize":
+      let requested = params["protocolVersion"] as? String
+      let version = requested.flatMap { Self.supportedProtocolVersions.contains($0) ? $0 : nil }
+        ?? Self.supportedProtocolVersions[0]
       return encodeResult(id: requestID, result: [
-        "protocolVersion": "2024-11-05",
+        "protocolVersion": version,
         "serverInfo": [
           "name": "ArkServer",
           "version": "1.0"
@@ -126,6 +149,16 @@ nonisolated struct LocalMCPServer: Sendable {
         payload["outputFilename"] = record.outputFilename
         payload["kind"] = record.recipe.kind.rawValue
         payload["segmentCount"] = record.recipe.segments.count
+        payload["parentVideoIDs"] = record.parentVideoIDs.map(\.uuidString)
+        payload["segments"] = record.recipe.segments.map { segment -> [String: Any] in
+          [
+            "sourceVideoID": segment.sourceVideoID.uuidString,
+            "sourceFilename": segment.sourceFilename,
+            "sourceStartSeconds": segment.sourceStartSeconds,
+            "durationSeconds": segment.durationSeconds,
+            "timelineStartSeconds": segment.timelineStartSeconds
+          ]
+        }
       }
       return encodeToolText(id: id, jsonObject: payload)
 
@@ -139,9 +172,8 @@ nonisolated struct LocalMCPServer: Sendable {
       guard let record = lineageSnapshot().first(where: { $0.outputVideoID == outputID }) else {
         return encodeError(id: id, code: -32602, message: "Lineage record not found for outputVideoID")
       }
-      let exported = format == "fcpxml"
-        ? TimelineExporter.exportFCPXML(recipe: record.recipe)
-        : TimelineExporter.exportEDL(recipe: record.recipe)
+      // LAN 越しのクライアントへ Mac のファイルの場所（ユーザー名を含む）を渡さないよう，素材は名前だけで書く。
+      let exported = (TimelineExportFormat(rawValue: format) ?? .edl).export(recipe: record.recipe)
       return encodeResult(id: id, result: [
         "content": [
           [
@@ -206,6 +238,7 @@ nonisolated struct LocalMCPServer: Sendable {
     [
       "name": "search_library",
       "description": "Search non-trashed media items in the ArkServer library by filename.",
+      "annotations": ["readOnlyHint": true],
       "inputSchema": [
         "type": "object",
         "properties": [
@@ -217,11 +250,13 @@ nonisolated struct LocalMCPServer: Sendable {
     [
       "name": "list_albums",
       "description": "List all albums with their types and item counts.",
+      "annotations": ["readOnlyHint": true],
       "inputSchema": ["type": "object", "properties": [:]]
     ],
     [
       "name": "get_media_lineage",
       "description": "Retrieve the provenance recipe and ancestor source IDs of a derived video.",
+      "annotations": ["readOnlyHint": true],
       "inputSchema": [
         "type": "object",
         "properties": ["videoID": ["type": "string"]],
@@ -230,7 +265,8 @@ nonisolated struct LocalMCPServer: Sendable {
     ],
     [
       "name": "export_timeline",
-      "description": "Export a stored media recipe to FCPXML v1.10 or CMX 3600 EDL.",
+      "description": "Export a stored media recipe to FCPXML v1.10 or CMX 3600 EDL. Source clips are referenced by file name only (no file paths).",
+      "annotations": ["readOnlyHint": true],
       "inputSchema": [
         "type": "object",
         "properties": [

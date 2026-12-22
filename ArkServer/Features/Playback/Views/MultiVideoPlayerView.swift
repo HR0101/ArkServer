@@ -209,6 +209,14 @@ struct MultiVideoPlayerView: View {
         let players = viewModel.players
         if players.isEmpty {
             Text("再生する動画がありません").frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if viewModel.isCompareMode, players.count == 2 {
+            CompareWipePlayerView(
+                leftPlayer: players[0],
+                rightPlayer: players[1],
+                leftTitle: viewModel.tileAudio.first?.title ?? "",
+                rightTitle: viewModel.tileAudio.dropFirst().first?.title ?? "",
+                leftFraction: Bindable(viewModel).compareLeftFraction
+            )
         } else {
             VStack(spacing: 2) {
                 ForEach(Array(MultiPlayerLayout.rows(for: players.count).enumerated()), id: \.offset) { _, row in
@@ -292,6 +300,11 @@ struct MultiVideoPlayerView: View {
                     .padding(.horizontal, 16)
                     .padding(.top, 16)
                     .frame(maxWidth: 1200)
+            }
+            // 分割比較の間は，配合の操作を操作の帯の上に出す（#138）。
+            if viewModel.isCompareMode {
+                StemCrossSplitControlView(viewModel: viewModel)
+                    .padding(.horizontal, 16)
             }
             controls
         }
@@ -457,6 +470,7 @@ struct MultiVideoPlayerView: View {
                 .frame(minWidth: 44, alignment: .leading)
             stageToggleButtons
             audioAlignmentButton
+            compareButton
             rateMenu
         }
         .padding(.horizontal, 14)
@@ -561,6 +575,32 @@ struct MultiVideoPlayerView: View {
             .disabled(viewModel.isAligningAudio)
             .help(viewModel.audioAlignmentOffsets != nil ? "音声相関による同期オフセットをリセット" : "音声波形（GCC-PHAT）から開始位置を自動同期")
             .accessibilityLabel(viewModel.audioAlignmentOffsets != nil ? "音声同期を解除" : "音声で自動同期")
+        }
+    }
+
+    /// 2 本のときだけ出す，分割比較（ステム・クロススプリット，#138）の切り替え。
+    @ViewBuilder
+    private var compareButton: some View {
+        if viewModel.canCompare {
+            Button {
+                viewModel.setCompareMode(!viewModel.isCompareMode)
+                isFocused = true
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "rectangle.split.2x1")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text(viewModel.isCompareMode ? "比較をやめる" : "分割比較")
+                        .font(.system(size: 12, weight: .medium))
+                }
+                .foregroundStyle(viewModel.isCompareMode ? Color.accentColor : PlayerChrome.icon)
+                .padding(.horizontal, 8)
+                .frame(height: 30)
+            }
+            .buttonStyle(.plain)
+            .help(viewModel.isCompareMode
+                ? "並べた表示に戻す"
+                : "2本を重ねて境界で見比べる．境界を動かすとボーカルと伴奏の配合も変わる")
+            .accessibilityLabel(viewModel.isCompareMode ? "分割比較をやめる" : "分割比較")
         }
     }
 

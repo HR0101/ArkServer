@@ -294,6 +294,40 @@
                 <button class="pill" id="remote-mute" type="button">消音</button>
                 <input type="range" class="remote-range" id="remote-vol" min="0" max="100" value="100" step="1" aria-label="音量">
             </div>
+            <button class="pill remote-stop" id="remote-grab" type="button" title="Mac の再生を止めて，続きをこの端末で観る">手元に引き継ぐ</button>
+            <details class="companion" id="lens-details">
+                <summary>字幕を手元で読む（タップで A-B ループ）</summary>
+                <div class="companion-status" id="lens-status" role="status" aria-live="polite"></div>
+                <div class="remote-row companion-row">
+                    <label class="companion-check"><input type="checkbox" id="lens-hide-mac"> Mac の字幕を隠す</label>
+                    <button class="pill" id="lens-clear-loop" type="button" disabled>ループをやめる</button>
+                </div>
+                <div class="companion-loop" id="lens-loop"></div>
+                <ol class="lens-cues" id="lens-cues" aria-label="字幕"></ol>
+            </details>
+            <details class="companion" id="whisper-details">
+                <summary>手元で聴く（Mac は消音）</summary>
+                <div class="companion-status" id="whisper-status" role="status" aria-live="polite"></div>
+                <button class="pill btn-accent companion-wide" id="whisper-toggle" type="button">手元で聴く</button>
+                <label class="companion-label" for="whisper-offset">音のずれの補正（イヤホンで音が遅れるときは ＋）<span id="whisper-offset-value">0 ms</span></label>
+                <input type="range" class="remote-range" id="whisper-offset" min="-500" max="500" step="10" value="0" aria-label="音のずれの補正">
+            </details>
+            <details class="companion" id="react-details">
+                <summary>リアクションを Mac の画面に送る</summary>
+                <div class="react-emoji" id="react-emoji">
+                    <button class="pill" type="button" data-emoji="👍" aria-label="いいね">👍</button>
+                    <button class="pill" type="button" data-emoji="😂" aria-label="笑い">😂</button>
+                    <button class="pill" type="button" data-emoji="😮" aria-label="おどろき">😮</button>
+                    <button class="pill" type="button" data-emoji="😢" aria-label="かなしい">😢</button>
+                    <button class="pill" type="button" data-emoji="❤️" aria-label="好き">❤️</button>
+                    <button class="pill" type="button" data-emoji="👏" aria-label="拍手">👏</button>
+                    <button class="pill" type="button" data-emoji="🔥" aria-label="熱い">🔥</button>
+                    <button class="pill" type="button" data-emoji="❓" aria-label="疑問">❓</button>
+                </div>
+                <div class="field"><input id="react-message" maxlength="80" placeholder="ひとこと（なくてもよい）" aria-label="ひとこと"></div>
+                <div class="field"><input id="react-author" maxlength="24" placeholder="名前（なくてもよい）" aria-label="名前"></div>
+                <div class="companion-status" id="react-status" role="status" aria-live="polite"></div>
+            </details>
             <button class="pill danger remote-stop" id="remote-stop" type="button">Mac の再生を閉じる</button>
         </div>
         <button class="pill" id="remote-close" type="button" style="margin-top:14px; width:100%; justify-content:center">閉じる</button>

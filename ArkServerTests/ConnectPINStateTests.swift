@@ -27,4 +27,16 @@ struct ConnectPINStateTests {
     #expect(!ConnectPINState.disabled.needsPINEntry)
     #expect(!ConnectPINState.notIssued.needsPINEntry, "PIN が無いのに「入力します」と案内しない")
   }
+
+  // MARK: 「スマホのブラウザで開く」QR の説明
+
+  @Test func browserQRDetailAsksForPINOnlyWhenRequired() {
+    #expect(ConnectPINState.required("482913").browserQRDetail.contains("PINを入力"))
+    #expect(!ConnectPINState.disabled.browserQRDetail.contains("PINを入力"))
+    #expect(!ConnectPINState.notIssued.browserQRDetail.contains("PINを入力"), "PIN が無いのに「入力します」と案内しない")
+  }
+
+  @Test func browserQRDetailNeverShowsThePIN() {
+    #expect(!ConnectPINState(authEnabled: true, pin: "482913").browserQRDetail.contains("482913"))
+  }
 }

@@ -27,6 +27,15 @@ final class VideoPlayerViewModel {
     let settings: PlaybackSettings
     /// 「◯:◯◯ から再開しました」の一時表示。nil のときは出さない。
     var resumeNotice: String?
+    /// 続きから観るときに流す「前回までのあらすじ」(#145)。
+    let autoRecap = AutoRecapController()
+    /// シークバーに印を付ける盛り上がりの位置（秒）。採用したシーンとストックした場面から作る (#145)。
+    private(set) var climaxMarkerSeconds: [Double] = []
+    /// いま開いている動画の，採用したシーンとストックした場面。
+    @ObservationIgnored private var climaxScenes: [CandidateSegment] = []
+    /// シークバーの吸着点（盛り上がり・シーンの頭・章）。
+    @ObservationIgnored private var snapAnchors: [MagneticSnapAnchor] = []
+    @ObservationIgnored private var snapEngine: MagneticClimaxScrubberEngine?
     /// いま観ている動画がお気に入りか。
     /// ビューは `dataManager` を監視していない（巨大な配列の更新で再描画が走らないよう
     /// ただの let で持っている）ので、表示に要る分だけここへ写しておく。
@@ -39,6 +48,13 @@ final class VideoPlayerViewModel {
     private(set) var selectedSubtitleIndex = MediaTrackChoice.offIndex
     /// 動画の隣にある（または手で選んだ）外部の字幕ファイル（.srt / .vtt）。埋め込み字幕とは別に重ねて出す。
     let externalSubtitles = ExternalSubtitleController()
+    /// 手元の端末で字幕をタップしたときの A-B ループの区間。nil はループしない（#147）。
+    /// 動画を切り替えたら外す。
+    private(set) var abLoop: ClosedRange<Double>?
+    /// Mac 側の外部字幕の重ね表示を消す（手元の端末で字幕を読むとき。#147）。
+    var isSubtitleOverlayHidden = false
+    /// 声 / BGM / 環境音のステムミキサーと Living Pause（#144）。
+    let stemMix = PlaybackStemMixSession()
     @ObservationIgnored private var chapterGenerationTask: Task<Void, Never>?
     @ObservationIgnored private var playerTimeObserver: Any?
     private weak var observedPlayer: AVPlayer?
@@ -55,6 +71,9 @@ final class VideoPlayerViewModel {
     @ObservationIgnored private var preloadTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var assetCache: [UUID: AVURLAsset] = [:]
     private var isSliderEditing = false
+    /// つまみを動かし始めたときの再生位置。離したときに，どこからどこへ移ったかを
+    /// 視聴シグナル（#135）と視聴の記録（「飛ばした」「見返した」#143）にする。
+    @ObservationIgnored private var sliderEditStartTime: Double?
     @ObservationIgnored private var resumeNoticeTask: Task<Void, Never>?
     @ObservationIgnored private var audibleGroup: AVMediaSelectionGroup?
     @ObservationIgnored private var legibleGroup: AVMediaSelectionGroup?
@@ -65,6 +84,18 @@ final class VideoPlayerViewModel {
     let holdBoost: HoldBoostController
     /// 長押し中だけ使う一時的な速度．`settings.rate`（保存される値）には書き込まない．
     private var rateOverride: Double?
+    /// 視聴の記録（長押し早送り・見返し・お気に入りの区間）の保管庫（#143）．アプリで1つを共有する．
+    private let heatmapStore: HoldBoostHeatmapStore
+    /// 自動テンポ（オートグライド #143 ／ 時間の予算 #149）．
+    let adaptiveTempo: AdaptiveTempoController
+    /// 自動テンポがいま当てている速度．オフなら nil．`settings.rate`（保存される値）には書き込まない．
+    @ObservationIgnored private var tempoRate: Double?
+    /// 長押し早送りを始めた動画と位置．離したときに区間として記録する．
+    @ObservationIgnored private var holdBoostStart: (videoID: UUID, seconds: Double)?
+    /// これより大きく動かしたシークは，内容の好みではなく移動とみなして記録しない（秒）．
+    private let engagementSeekLimitSeconds: Double = 120
+    /// 再生中にお気に入りへ入れたとき，記録する前後の幅（秒）．
+    private let favoriteMarkRadiusSeconds: Double = 5
     /// ピッチを保ったまま速度を変えるアルゴリズム．既定値は OS で変わりうるので，item ごとに明示する．
     /// 自宅の動画は話し声と音楽が混ざるので，音楽でも揺れにくい `.spectral` を使う．
     static let timePitchAlgorithm: AVAudioTimePitchAlgorithm = .spectral
@@ -136,6 +167,7 @@ final class VideoPlayerViewModel {
         dataManager: LibraryViewModel,
         watchState: WatchStateStore,
         settings: PlaybackSettings,
+        heatmapStore: HoldBoostHeatmapStore,
         initialStartTime: Double? = nil,
         holdBoost: HoldBoostController? = nil
     ) {
@@ -147,6 +179,11 @@ final class VideoPlayerViewModel {
         self.settings = settings
         // デフォルト引数は非分離の文脈で評価されるので，MainActor の型はここで作る．
         self.holdBoost = holdBoost ?? HoldBoostController()
+        self.heatmapStore = heatmapStore
+        self.adaptiveTempo = AdaptiveTempoController(
+            heatmapStore: heatmapStore,
+            cache: TempoAnalysisCache(directoryURL: dataManager.appRootURL.appendingPathComponent("TempoAnalysis"))
+        )
         // 未設定なら最大音量から始める（bool/double の既定値 0 をそのまま使うと無音になる）。
         let storedVolume = UserDefaults.standard.object(forKey: Self.volumeDefaultsKey) as? Double
         self.volume = Float(storedVolume ?? 1.0)
@@ -176,6 +213,7 @@ final class VideoPlayerViewModel {
             // play() が使う速度。rate に直接入れると一時停止中でも再生が始まってしまう。
             newPlayer.defaultRate = Float(self.effectiveRate)
             self.player = newPlayer
+            self.stemMix.bind(player: newPlayer)
             self.configurePlaybackMonitoring(for: newPlayer)
             self.observeSessionState()
             self.startWatching(self.currentVideo, on: newPlayer)
@@ -218,6 +256,8 @@ final class VideoPlayerViewModel {
                 self.chapterPoints.append(chapterPoint)
                 self.chapterPoints.sort { $0.percentage < $1.percentage }
             }
+            // 章が揃ったら吸着点に加える。
+            self.rebuildSnapAnchors()
         }
     }
 
@@ -225,12 +265,17 @@ final class VideoPlayerViewModel {
         // 長押しの途中で閉じても，次に開いたときへ一時的な速度を持ち越さない．
         holdBoost.reset()
         rateOverride = nil
+        holdBoostStart = nil
+        adaptiveTempo.reset()
+        tempoRate = nil
         commitProgress()
         nowPlaying.deactivate()
         mediaSelectionTask?.cancel()
         externalSubtitles.reset()
+        abLoop = nil
         resumeNoticeTask?.cancel()
         resumeNotice = nil
+        autoRecap.cancel()
         chapterGenerationTask?.cancel()
         cancelLoopBlackFrameAnalysis()
         analyzedLoopVideoIDs.removeAll()
@@ -250,6 +295,7 @@ final class VideoPlayerViewModel {
         preloadTasks.removeAll()
         assetCache.removeAll()
         player?.pause()
+        stemMix.unbind()
         clearLoopQueue()
         player = nil
         monitoredItem = nil
@@ -261,9 +307,21 @@ final class VideoPlayerViewModel {
 
     func seek(by seconds: Double) {
         guard let player else { return }
-        let baseSeconds = player.currentTime().seconds
+        // あらすじの途中なら，あらすじの位置ではなく続きの位置から動かす。
+        let baseSeconds = autoRecap.resumeSeconds ?? player.currentTime().seconds
         guard baseSeconds.isFinite else { return }
+        recordSeekEngagement(from: baseSeconds, to: baseSeconds + seconds)
         seek(toSeconds: baseSeconds + seconds)
+        recordSeekSignal(from: baseSeconds, to: currentTime)
+    }
+
+    /// 利用者が戻って見直した・先へ飛ばした区間を，おまかせリミックスの学習用に記録する (#135)。
+    /// 動画ごとに記録するので，別の動画のシグナルとは混ざらない。
+    private func recordSeekSignal(from: Double, to: Double) {
+        guard let event = WatchBehaviorSignalDetector.event(
+            videoID: currentVideo.id, seekFrom: from, to: to, duration: duration
+        ) else { return }
+        WatchBehaviorStore.record(event)
     }
 
     func seek(toPercentage percentage: Double) {
@@ -328,8 +386,71 @@ final class VideoPlayerViewModel {
 
     func playbackSliderEditingChanged(isEditing: Bool) {
         isSliderEditing = isEditing
-        guard !isEditing else { return }
+        guard !isEditing else {
+            if sliderEditStartTime == nil { sliderEditStartTime = currentTime }
+            return
+        }
         seek(toSeconds: currentTime)
+        if let start = sliderEditStartTime {
+            recordSeekEngagement(from: start, to: currentTime)
+            recordSeekSignal(from: start, to: currentTime)
+        }
+        sliderEditStartTime = nil
+    }
+
+    // MARK: - 盛り上がりへの吸着と前回までのあらすじ (#145)
+
+    /// シークバーを動かしたときの位置。盛り上がり・シーンの頭・章の近くなら吸い付かせ，
+    /// 吸い付いた瞬間にトラックパッドを鳴らす。`trackWidth` はシークバーの幅（ポイント）。
+    func setScrubPosition(_ rawSeconds: Double, trackWidth: Double) {
+        let radius = MagneticClimaxScrubberEngine.snapRadiusSeconds(durationSeconds: duration, trackWidth: trackWidth)
+        guard ClimaxRecapSettings().isSnapEnabled, !snapAnchors.isEmpty, radius > 0 else {
+            currentTime = rawSeconds
+            return
+        }
+        // 幅が変わったら作り直す（同じ幅なら，続けて同じ点に吸い付いている間は鳴らさないよう使い回す）。
+        if snapEngine == nil || abs((snapEngine?.snapRadiusSeconds ?? 0) - radius) > radius * 0.25 {
+            snapEngine = MagneticClimaxScrubberEngine(anchors: snapAnchors, snapRadiusSeconds: radius)
+        }
+        guard var engine = snapEngine else { return }
+        let resolution = engine.resolveScrub(rawSeconds: rawSeconds, durationSeconds: duration)
+        snapEngine = engine
+        currentTime = resolution.resolvedSeconds
+        if resolution.shouldTriggerHaptic { ClimaxSnapFeedback.perform() }
+    }
+
+    /// あらすじを飛ばして，すぐ続きから観る。
+    func skipAutoRecap() {
+        autoRecap.skip()
+    }
+
+    /// 開いた動画の採用シーン・ストックした場面を読み直す。
+    private func loadClimaxScenes(for video: VideoItem) {
+        climaxScenes = dataManager.fileURL(for: video).map { ClimaxSceneLoader.scenes(for: $0) } ?? []
+        climaxMarkerSeconds = ClimaxAnchorBuilder.anchors(
+            scenes: climaxScenes, chapterSeconds: [], durationSeconds: video.duration
+        ).filter { $0.kind == .climaxPeak }.map(\.timestamp)
+        // この時点の章はまだ前の動画のもの（作り直しは後から届く）なので入れない。
+        rebuildSnapAnchors(includesChapters: false)
+    }
+
+    private func rebuildSnapAnchors(includesChapters: Bool = true) {
+        let chapterSeconds = includesChapters ? chapterPoints.map { CMTimeGetSeconds($0.time) } : []
+        snapAnchors = ClimaxAnchorBuilder.anchors(
+            scenes: climaxScenes, chapterSeconds: chapterSeconds, durationSeconds: effectiveDuration
+        )
+        snapEngine = nil
+    }
+
+    /// 続きから観るときのあらすじ。設定がオフ，前回からあまり空いていない，材料が無いときは nil。
+    private func makeRecapPlan(for video: VideoItem, resume: Double, lastWatchedAt: Date?) -> AutoRecapPlan? {
+        guard ClimaxRecapSettings().isRecapEnabled,
+              ClimaxRecapSettings.shouldOfferRecap(lastWatchedAt: lastWatchedAt) else { return nil }
+        // ネタバレしないよう，続きの位置より前で終わる場面だけを使う（`AutoRecapPlanner` が切り詰める）。
+        return AutoRecapPlanner.buildPlan(
+            highlights: ClimaxAnchorBuilder.recapHighlights(scenes: climaxScenes),
+            lastWatchedPosition: resume
+        ).map(ClimaxAnchorBuilder.mergingOverlaps)
     }
 
     /// 再生する動画を差し替える。
@@ -344,6 +465,8 @@ final class VideoPlayerViewModel {
         holdBoost.interrupt(.mediaChanged)
         cancelLoopBlackFrameAnalysis()
         isRestartingLoop = false
+        // 自動テンポの速度は動画ごとに決め直す．新しい動画は通常の速度から追従を始める．
+        tempoRate = nil
         // 切り替える前に、いま観ていた動画の位置を確定させる。
         commitProgress()
         if recordsPlayedStack, newVideo.id != currentVideo.id {
@@ -570,6 +693,13 @@ final class VideoPlayerViewModel {
     /// 「自動再生」が次へ進むかどうかの親スイッチで、「リストをリピート」は
     /// その上で末尾を先頭へ折り返すかを決める。1本リピートだけは進む話ではないので常に効く。
     private func handlePlaybackEnded() {
+        // A-B ループの終わりが動画の終わりと重なるときは，次へ進まずループの始まりへ戻す（#147）．
+        if let abLoop {
+            seek(toSeconds: abLoop.lowerBound)
+            player?.play()
+            isPlaybackPlaying = true
+            return
+        }
         // 次の周回が予約済みなら，シークを挟まずキューの自動切り替えに任せる．
         if queuedLoopVideoID == currentVideo.id,
            let queuePlayer = player as? AVQueuePlayer,
@@ -784,6 +914,14 @@ final class VideoPlayerViewModel {
     func toggleCurrentVideoFavorite() {
         dataManager.toggleFavorite(videoIDs: [currentVideo.id])
         refreshFavoriteState()
+        // 観ている最中にお気に入りへ入れたら，その前後を「よく見る区間」として記録する（#143）．
+        if isCurrentVideoFavorite {
+            recordEngagement(
+                .favoriteMark,
+                from: currentTime - favoriteMarkRadiusSeconds,
+                to: currentTime + favoriteMarkRadiusSeconds
+            )
+        }
     }
 
     /// 置き場(`WatchStateStore`)を正として読み直す。
@@ -796,6 +934,12 @@ final class VideoPlayerViewModel {
     /// 速度を変える。一時停止中は次に再生した時から効かせる（勝手に再生を始めない）。
     func applyRate(_ rate: Double) {
         settings.rate = PlaybackSettings.normalizedRate(rate)
+        // 手で速度を選んだら，自動テンポより利用者の操作を優先して止める（#143）．
+        if adaptiveTempo.isActive {
+            adaptiveTempo.setMode(.off)
+            tempoRate = nil
+            showNotice("速度を選んだので自動テンポを止めました")
+        }
         guard let player else { return }
         // 長押し中は選ばれた値を戻り先にするだけで，離すまで一時的な速度を続ける．
         guard rateOverride == nil else {
@@ -812,13 +956,22 @@ final class VideoPlayerViewModel {
         applyRate(settings.rate)
     }
 
-    /// 実際に再生へ使う速度．長押し中は一時的な速度，それ以外はユーザーが選んだ速度．
-    var effectiveRate: Double { rateOverride ?? settings.rate }
+    /// 実際に再生へ使う速度．長押し中は一時的な速度，自動テンポ中はその速度，それ以外はユーザーが選んだ速度．
+    var effectiveRate: Double { rateOverride ?? baseRate }
+
+    /// 長押しを離したときに戻る速度．自動テンポ中はその速度．
+    private var baseRate: Double { tempoRate ?? settings.rate }
 
     // MARK: - 視聴位置と再生履歴
 
     /// 履歴に積み、前回の続きがあればそこへ飛ばす。
     private func startWatching(_ video: VideoItem, on player: AVPlayer) {
+        // A-B ループは動画ごとのもの。別の動画へ持ち越さない（#147）。
+        abLoop = nil
+        autoRecap.cancel()
+        // 履歴に積む前に，前回いつまで観ていたかを控える（あらすじを流すかの判断に使う）。
+        let lastWatchedAt = watchState.progressRecordedAt(for: video.id)
+        loadClimaxScenes(for: video)
         watchState.recordHistory(videoID: video.id)
         reloadMediaSelections(for: video)
         // 取り込み時にコピーした動画には元のフォルダが無いので，隣の字幕は探さない（手で選べる）。
@@ -828,7 +981,14 @@ final class VideoPlayerViewModel {
         )
         refreshFavoriteState()
         refreshNowPlaying()
+        adaptiveTempo.prepare(
+            videoID: video.id,
+            durationSeconds: video.duration,
+            fileURL: dataManager.fileURL(for: video)
+        )
 
+        // 位置を指定して開いたとき（続きからではない）は，あらすじを流さない。
+        let isExplicitStart = pendingInitialStartTime != nil
         let savedResume = pendingInitialStartTime ?? watchState.resumeSeconds(for: video.id, duration: video.duration)
         pendingInitialStartTime = nil
         let resume: Double?
@@ -846,13 +1006,19 @@ final class VideoPlayerViewModel {
             resumeNotice = nil
             return
         }
+        // 続きから観るとき，しばらく空いていたら先に「前回までのあらすじ」を流す (#145)。
+        // ループ再生の区間指定中は区間の外へ出られないので流さない。
+        let recapPlan = (savedResume != nil && !isExplicitStart && activeLoopPlaybackRange == nil)
+            ? makeRecapPlan(for: video, resume: resume, lastWatchedAt: lastWatchedAt)
+            : nil
+        let startSeconds = recapPlan?.segments.first?.startSeconds ?? resume
         // seek 完了を待たずに currentTime を進めておく。シークバーが一瞬 0 に戻るのを防ぐ。
-        currentTime = resume
+        currentTime = startSeconds
         // 完了までの間に届く「移動前の再生位置」で視聴位置を上書きしないよう蓋をする。
         // 別のシークに割り込まれた場合も finished: false で必ず呼ばれるので開けっ放しにならない。
         isRestoringPosition = true
         player.seek(
-            to: CMTime(seconds: resume, preferredTimescale: 600),
+            to: CMTime(seconds: startSeconds, preferredTimescale: 600),
             toleranceBefore: .zero,
             toleranceAfter: .zero
         ) { [weak self] _ in
@@ -862,13 +1028,27 @@ final class VideoPlayerViewModel {
                 self.isRestoringPosition = false
             }
         }
-        if savedResume != nil { showResumeNotice(seconds: resume) }
+        if let recapPlan {
+            resumeNotice = nil
+            autoRecap.begin(plan: recapPlan, player: player) { [weak self] seconds in
+                guard let self, self.currentVideo.id == video.id else { return }
+                self.seek(toSeconds: seconds)
+                self.showResumeNotice(seconds: seconds)
+            }
+        } else if savedResume != nil {
+            showResumeNotice(seconds: resume)
+        }
     }
 
     /// 勝手に途中から始まったように見えないよう、再開位置を数秒だけ知らせる。
     private func showResumeNotice(seconds: Double) {
+        showNotice("\(Self.timeLabel(seconds)) から再開しました")
+    }
+
+    /// 映像の上に短い知らせを数秒だけ出す．
+    private func showNotice(_ text: String) {
         withAnimation(.easeOut(duration: 0.2)) {
-            resumeNotice = "\(Self.timeLabel(seconds)) から再開しました"
+            resumeNotice = text
         }
         resumeNoticeTask?.cancel()
         resumeNoticeTask = Task { [weak self] in
@@ -882,7 +1062,8 @@ final class VideoPlayerViewModel {
 
     /// いま観ている位置を保管庫へ書く。`force` でないと間引かれる。
     private func recordCurrentProgress(force: Bool) {
-        let seconds = currentTime
+        // あらすじの間は，続きの位置のまま（あらすじの位置で視聴位置を巻き戻さない）。
+        let seconds = autoRecap.resumeSeconds ?? currentTime
         guard seconds.isFinite, seconds > 0 else { return }
         watchState.recordProgress(
             videoID: currentVideo.id,
@@ -937,6 +1118,7 @@ final class VideoPlayerViewModel {
             .sink { [weak self] seconds in
                 Task { @MainActor [weak self] in
                     self?.duration = seconds
+                    self?.adaptiveTempo.updateDuration(seconds)
                     self?.updateLoopQueue()
                 }
             }
@@ -1002,15 +1184,46 @@ final class VideoPlayerViewModel {
                       seconds.isFinite else { return }
                 // 周回前に届いた通知でも，現在の項目の時刻を読み直して表示する．
                 self.currentTime = min(max(seconds, 0), self.duration)
+                // A-B ループ（#147）．終わりを過ぎたら始まりへ戻す．
+                if let abLoop = self.abLoop, self.isPlaybackPlaying, seconds >= abLoop.upperBound {
+                    self.seek(toSeconds: abLoop.lowerBound)
+                    return
+                }
                 // 保管庫側で間引くので、ここは毎回呼んでよい。
                 self.recordCurrentProgress(force: false)
+                self.applyAdaptiveTempo(atSeconds: seconds)
             }
         }
     }
 
+    // MARK: - A-B ループ（#147）
+
+    /// 手元の端末から指定された区間で A-B ループする。始まりへ移って再生する。
+    /// 区間が壊れている・短すぎる・プレイヤーが無いときは何もしない（false）。
+    @discardableResult
+    func setABLoop(start: Double, end: Double) -> Bool {
+        guard let player, start.isFinite, end.isFinite else { return false }
+        let itemDuration = player.currentItem?.duration.seconds ?? .nan
+        let lower = max(0, start)
+        let upper = itemDuration.isFinite && itemDuration > 0 ? min(end, itemDuration) : end
+        guard upper - lower >= Self.minimumABLoopSeconds else { return false }
+        abLoop = lower...upper
+        seek(toSeconds: lower)
+        play()
+        return true
+    }
+
+    func clearABLoop() {
+        abLoop = nil
+    }
+
+    /// A-B ループとして受け付ける最短の長さ（秒）。
+    static let minimumABLoopSeconds = 0.2
+
     func seek(toSeconds seconds: Double) {
         guard let player = player else { return }
-        // 自分でシークしたなら、もう再開位置へ戻す途中ではない。
+        // 自分でシークしたなら、もう再開位置へ戻す途中ではない。あらすじもそこでやめる。
+        autoRecap.cancel()
         isRestoringPosition = false
         isRestartingLoop = false
         let effectiveDuration = player.currentItem?.duration.seconds ?? duration
@@ -1022,6 +1235,7 @@ final class VideoPlayerViewModel {
         let targetTime = CMTime(seconds: clampedSeconds, preferredTimescale: 600)
         currentTime = clampedSeconds
         player.seek(to: targetTime, toleranceBefore: .zero, toleranceAfter: .zero)
+        adaptiveTempo.resetFollower()
         refreshNowPlaying()
     }
 
@@ -1031,6 +1245,7 @@ final class VideoPlayerViewModel {
         let item = AVPlayerItem(asset: asset)
         item.preferredForwardBufferDuration = 1
         item.audioTimePitchAlgorithm = Self.timePitchAlgorithm
+        stemMix.prepare(item)
         return item
     }
 
@@ -1063,6 +1278,8 @@ final class VideoPlayerViewModel {
         // 周回ごとに item を作り直すので，ピッチのアルゴリズムも毎回指定する．
         nextItem.audioTimePitchAlgorithm = Self.timePitchAlgorithm
         copyMediaSelections(from: currentItem, to: nextItem)
+        // ステムミキサーが元の音を下げる処理タップを，周回が始まる前に挟んでおく．
+        stemMix.prepare(nextItem)
         guard queuePlayer.canInsert(nextItem, after: queuePlayer.items().last) else {
           // 追加できない場合は，既存の終端処理で先頭へ戻れる状態を保つ．
           if queuePlayer.items().count == 1 { clearLoopQueue() }
@@ -1304,6 +1521,61 @@ final class VideoPlayerViewModel {
     }
 }
 
+// MARK: - 視聴の記録と自動テンポ（#143 / #149）
+
+extension VideoPlayerViewModel {
+    /// いま観ている動画の視聴の記録．シークバーの帯に使う．
+    var currentHeatmapProfile: VideoHeatmapProfile? {
+        heatmapStore.profile(for: currentVideo.id)
+    }
+
+    /// 自動テンポを切り替える．オフにしたら選んでいる速度へ戻す．
+    func setAdaptiveTempoMode(_ mode: AdaptiveTempoMode) {
+        adaptiveTempo.setMode(mode)
+        guard mode == .off, tempoRate != nil else { return }
+        tempoRate = nil
+        guard let player, rateOverride == nil else { return }
+        player.defaultRate = Float(settings.rate)
+        if player.rate != 0 { player.rate = Float(settings.rate) }
+        refreshNowPlaying()
+    }
+
+    /// 再生位置の通知ごとに呼ぶ．自動テンポの速度を当てる．長押し中・止まっている間・シーク中は触らない．
+    fileprivate func applyAdaptiveTempo(atSeconds seconds: Double) {
+        guard let player, rateOverride == nil, player.rate != 0, !isRestoringPosition else { return }
+        guard let rate = adaptiveTempo.nextRate(atSeconds: seconds, currentRate: Double(player.rate)) else {
+            return
+        }
+        tempoRate = rate
+        player.defaultRate = Float(rate)
+        if abs(Double(player.rate) - rate) > 0.005 {
+            player.rate = Float(rate)
+        }
+    }
+
+    /// 前後への小さなシークを記録する．前へ飛ばした区間は「飛ばした」，戻って観直す区間は「見返した」．
+    fileprivate func recordSeekEngagement(from start: Double, to end: Double) {
+        guard start.isFinite, end.isFinite else { return }
+        let distance = end - start
+        guard abs(distance) >= 1, abs(distance) <= engagementSeekLimitSeconds else { return }
+        if distance > 0 {
+            recordEngagement(.holdBoostFastForward, from: start, to: end)
+        } else {
+            recordEngagement(.replayLoop, from: end, to: start)
+        }
+    }
+
+    /// 視聴の記録へ書く（#143）．区間は動画の尺に収める．
+    fileprivate func recordEngagement(_ signal: EngagementSignal, from start: Double, to end: Double) {
+        let total = duration > 1 ? duration : currentVideo.duration
+        guard total > 0, start.isFinite, end.isFinite else { return }
+        let lower = min(max(0, min(start, end)), total)
+        let upper = min(max(0, max(start, end)), total)
+        guard upper > lower else { return }
+        heatmapStore.record(videoID: currentVideo.id, duration: total, range: lower...upper, signal: signal)
+    }
+}
+
 // MARK: - スペースキー長押しで一時的に速く再生
 
 extension VideoPlayerViewModel: HoldBoostPlayer {
@@ -1315,7 +1587,7 @@ extension VideoPlayerViewModel: HoldBoostPlayer {
 
     var isPlayingForHoldBoost: Bool { (player?.rate ?? 0) != 0 }
 
-    var baseRateForHoldBoost: Double { settings.rate }
+    var baseRateForHoldBoost: Double { baseRate }
 
     func togglePlayPause() {
         playPause()
@@ -1324,6 +1596,13 @@ extension VideoPlayerViewModel: HoldBoostPlayer {
     func beginTemporaryRate(_ rate: Double) {
         rateOverride = rate
         guard let player else { return }
+        // 押し始めの位置を覚えておき，離したときに「飛ばした区間」として記録する（#143）．
+        let startSeconds = player.currentTime().seconds
+        if startSeconds.isFinite {
+            holdBoostStart = (videoID: currentVideo.id, seconds: startSeconds)
+        } else {
+            holdBoostStart = nil
+        }
         // play() が使う速度も合わせておく．長押し中に再生ボタンで再開しても一時的な速度になる．
         player.defaultRate = Float(rate)
         if player.rate != 0 {
@@ -1342,12 +1621,21 @@ extension VideoPlayerViewModel: HoldBoostPlayer {
         guard rateOverride != nil else { return }
         rateOverride = nil
         guard let player else { return }
-        player.defaultRate = Float(settings.rate)
+        if let start = holdBoostStart, start.videoID == currentVideo.id {
+            let endSeconds = player.currentTime().seconds
+            if endSeconds.isFinite {
+                recordEngagement(.holdBoostFastForward, from: start.seconds, to: endSeconds)
+            }
+        }
+        holdBoostStart = nil
+        // 自動テンポ中は，離した位置からいまの速度で追従し直す．
+        adaptiveTempo.resetFollower()
+        player.defaultRate = Float(baseRate)
         if restoresPause {
             // 長押し前は一時停止していたので，進んだ位置のまま止める．
             pause()
         } else if player.rate != 0 {
-            player.rate = Float(settings.rate)
+            player.rate = Float(baseRate)
         }
         refreshNowPlaying()
     }

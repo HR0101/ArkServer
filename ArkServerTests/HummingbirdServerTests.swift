@@ -67,9 +67,14 @@ final class HummingbirdServerTests: XCTestCase {
     let generatedThumbnail = LockedBox<Data?>(Data("JPEGDATA".utf8))
     let proxyStatus = LockedBox(ProxyPrepareStatus(state: "ready", progress: 0, message: nil))
     let importedContents = LockedBox<[String]>([])
+    /// オンデマンド HLS（#131）．本物を使い，キャッシュは一時ディレクトリに置く．
+    let hls: OnDemandHLSManager
+    /// フィルムストリップのシート画像として返すもの（nil なら作れなかった扱い）．
+    let generatedSprite = LockedBox<Data?>(Data("SPRITEDATA".utf8))
 
     init() {
       root = FileManager.default.temporaryDirectory.appendingPathComponent("hb-media-\(UUID().uuidString)")
+      hls = OnDemandHLSManager(rootURL: root.appendingPathComponent("hls"))
       storage = MediaStorageURLs(
         video: root.appendingPathComponent("videos"),
         download: root.appendingPathComponent("downloads"),
@@ -81,12 +86,15 @@ final class HummingbirdServerTests: XCTestCase {
       }
     }
 
-    deinit { try? FileManager.default.removeItem(at: root) }
+    deinit {
+      hls.cancelAll()
+      try? FileManager.default.removeItem(at: root)
+    }
 
     func record(_ call: String) { calls.value.append(call) }
 
     var services: HBMediaServices {
-      HBMediaServices(
+      var services = HBMediaServices(
         storage: { [storage] in storage },
         maxUploadBytes: { [maxUploadBytes] in maxUploadBytes.value },
         thumbnailLimiter: thumbnailLimiter.value,
@@ -106,8 +114,14 @@ final class HummingbirdServerTests: XCTestCase {
           importedContents.value.append(text)
           record("import \(filename) \(albumID.uuidString)")
         },
-        shutdown: { [self] in record("shutdown") }
+        shutdown: { [self] in record("shutdown") },
+        hls: hls
       )
+      services.generateScrubberSprite = { [self] _, manifest, sheetIndex in
+        record("sprite \(sheetIndex)/\(manifest.sheetCount)")
+        return generatedSprite.value
+      }
+      return services
     }
   }
 
@@ -587,6 +601,47 @@ final class HummingbirdServerTests: XCTestCase {
     }
   }
 
+  /// ローカル MCP（#137）．ほかの API と同じ PIN 認証と Host/Origin 検証を通り，JSON-RPC を JSON で返す．
+  func testMCPRequiresPINAndAnswersJSONRPC() async throws {
+    try await withServer { server in
+      let initialize = #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#
+      let anonymous = try await send(server, method: "POST", path: "/mcp", body: initialize)
+      XCTAssertEqual(anonymous.status, 401)
+
+      let crossOrigin = try await send(
+        server, method: "POST", path: "/mcp",
+        headers: Self.pinHeader.merging(["Origin": "http://evil.example"]) { $1 }, body: initialize
+      )
+      XCTAssertEqual(crossOrigin.status, 403)
+
+      let reply = try await send(server, method: "POST", path: "/mcp", headers: Self.pinHeader, body: initialize)
+      XCTAssertEqual(reply.status, 200)
+      XCTAssertEqual(reply.headers["content-type"], "application/json")
+      let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(reply.body.utf8)) as? [String: Any])
+      XCTAssertEqual((object["result"] as? [String: Any])?["protocolVersion"] as? String, "2025-06-18")
+
+      // Authorization: Bearer <PIN> でも通る（MCP クライアントの一般的な渡し方）．
+      let bearer = try await send(
+        server, method: "POST", path: "/mcp",
+        headers: ["Authorization": "Bearer \(Self.testPIN)"],
+        body: #"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#
+      )
+      XCTAssertEqual(bearer.status, 200)
+      XCTAssertTrue(bearer.body.contains("search_library"))
+
+      let notification = try await send(
+        server, method: "POST", path: "/mcp", headers: Self.pinHeader,
+        body: #"{"jsonrpc":"2.0","method":"notifications/initialized"}"#
+      )
+      XCTAssertEqual(notification.status, 202)
+      XCTAssertEqual(notification.body, "")
+
+      let stream = try await send(server, path: "/mcp", headers: Self.pinHeader)
+      XCTAssertEqual(stream.status, 405)
+      XCTAssertEqual(stream.headers["allow"], "POST")
+    }
+  }
+
   func testAlbumsListsCountsWithoutTrashedVideos() async throws {
     try await withServer { server in
       let seeded = seedLibrary(server)
@@ -758,6 +813,48 @@ final class HummingbirdServerTests: XCTestCase {
         "command pause",
         "command pause",
       ])
+    }
+  }
+
+  /// 手元の端末との連携（#147・#152・#153）のルートが PIN つきでつながり，Mac で何も再生していないときの応答を返すこと．
+  /// 偽のライブラリは連携の入口を渡さない（`HBCompanionServices.unavailable`）ので，何も再生していない扱いになる．
+  func testCompanionRoutesRequirePINAndAnswerWhenNothingIsPlaying() async throws {
+    try await withServer { server in
+      for (method, path) in [("GET", "/remote/companion/state"), ("GET", "/remote/companion/subtitles"),
+                             ("GET", "/remote/companion/reactions"), ("POST", "/remote/companion/command"),
+                             ("POST", "/remote/companion/listen"), ("POST", "/remote/companion/reactions")] {
+        let reply = try await send(server, method: method, path: path)
+        XCTAssertEqual(reply.status, 401, "\(method) \(path)")
+      }
+
+      let state = try await send(server, path: "/remote/companion/state?listener=web-abc", headers: Self.pinHeader)
+      XCTAssertEqual(state.status, 200)
+      XCTAssertEqual(state.headers["cache-control"], "no-store")
+      XCTAssertTrue(state.body.contains(#""isAvailable":false"#))
+      XCTAssertTrue(state.body.contains(#""serverTime":"#))
+
+      let subtitles = try await send(server, path: "/remote/companion/subtitles", headers: Self.pinHeader)
+      XCTAssertEqual(subtitles.status, 200)
+      XCTAssertTrue(subtitles.body.contains(#""cues":[]"#))
+
+      let reactions = try await send(server, path: "/remote/companion/reactions", headers: Self.pinHeader)
+      XCTAssertEqual(reactions.status, 200)
+      XCTAssertEqual(reactions.body, "[]")
+
+      let badLoop = try await send(server, method: "POST", path: "/remote/companion/command", headers: Self.pinHeader, body: #"{"action":"setABLoop","start":5,"end":2}"#)
+      XCTAssertEqual(badLoop.status, 400)
+      let loop = try await send(server, method: "POST", path: "/remote/companion/command", headers: Self.pinHeader, body: #"{"action":"setABLoop","start":2,"end":5}"#)
+      XCTAssertEqual(loop.status, 409, "再生中のプレイヤーが無いとき")
+
+      let badListen = try await send(server, method: "POST", path: "/remote/companion/listen", headers: Self.pinHeader, body: #"{"deviceID":"../x","active":true}"#)
+      XCTAssertEqual(badListen.status, 400)
+      let listen = try await send(server, method: "POST", path: "/remote/companion/listen", headers: Self.pinHeader, body: #"{"deviceID":"web-abc","active":true}"#)
+      XCTAssertEqual(listen.status, 409)
+
+      let badReaction = try await send(server, method: "POST", path: "/remote/companion/reactions", headers: Self.pinHeader, body: #"{"emoji":"x"}"#)
+      XCTAssertEqual(badReaction.status, 400)
+      let reaction = try await send(server, method: "POST", path: "/remote/companion/reactions", headers: Self.pinHeader, body: #"{"emoji":"👍","message":"いいね"}"#)
+      XCTAssertEqual(reaction.status, 409)
     }
   }
 
@@ -1008,6 +1105,59 @@ final class HummingbirdServerTests: XCTestCase {
     }
   }
 
+  /// オンデマンド HLS（#131）。プレイリストとセグメントを返す。認可はヘッダか Cookie で，`?pin=` は受け付けない。
+  func testHLSRoutesServePlaylistsAndSegmentsWithHeaderOrCookieAuth() async throws {
+    try await withServer { server in
+      let name = "hls-source.mp4"
+      try await OnDemandHLSManagerTests.writeSmallVideo(to: server.media.storage.video.appendingPathComponent(name), seconds: 6)
+      let item = VideoItem(
+        id: UUID(), originalFilename: name, internalFilename: name, duration: 6, importDate: Date(),
+        creationDate: nil, fileHash: "h"
+      )
+      server.library.snapshot.value = LibrarySnapshotData(videos: [item], albums: [])
+      let base = "/hls/\(item.id.uuidString)"
+
+      let master = try await send(server, path: base + "/master.m3u8", headers: Self.pinHeader)
+      XCTAssertEqual(master.status, 200)
+      XCTAssertEqual(master.headers["content-type"], "application/vnd.apple.mpegurl")
+      XCTAssertEqual(master.headers["cache-control"], "no-cache")
+      XCTAssertTrue(master.body.contains("\n480p/playlist.m3u8\n"))
+
+      // ブラウザは Cookie で取りに来る
+      let media = try await send(server, path: base + "/480p/playlist.m3u8", headers: ["Cookie": "pin=\(Self.testPIN)"])
+      XCTAssertEqual(media.status, 200)
+      XCTAssertTrue(media.body.contains("#EXT-X-MAP:URI=\"init.mp4\""))
+      XCTAssertTrue(media.body.contains("seg_1.m4s"))
+      XCTAssertFalse(media.body.contains("seg_2.m4s"))
+
+      let initSegment = try await send(server, path: base + "/480p/init.mp4", headers: ["Cookie": "pin=\(Self.testPIN)"])
+      XCTAssertEqual(initSegment.status, 200)
+      XCTAssertEqual(initSegment.headers["content-type"], "video/mp4")
+      let segment = try await send(server, path: base + "/480p/seg_0.m4s", headers: ["Cookie": "pin=\(Self.testPIN)"])
+      XCTAssertEqual(segment.status, 200)
+      XCTAssertEqual(segment.headers["content-type"], "video/mp4")
+      XCTAssertTrue(segment.body.contains("moof"))
+
+      // PIN なし・`?pin=` は 401
+      let anonymous = try await send(server, path: base + "/master.m3u8")
+      XCTAssertEqual(anonymous.status, 401)
+      let queryPIN = try await send(server, path: base + "/480p/seg_0.m4s?pin=\(Self.testPIN)")
+      XCTAssertEqual(queryPIN.status, 401)
+
+      // 範囲外の番号・元より大きい段・不正な名前・知らない動画は 404
+      for path in [
+        base + "/480p/seg_2.m4s",
+        base + "/1080p/playlist.m3u8",
+        base + "/480p/seg_01.m4s",
+        base + "/480p/..%2Flibrary.json",
+        "/hls/\(UUID().uuidString)/master.m3u8",
+      ] {
+        let reply = try await send(server, path: path, headers: Self.pinHeader)
+        XCTAssertEqual(reply.status, 404, path)
+      }
+    }
+  }
+
   /// 動画の隣の字幕（.srt）を WebVTT にして返す（#123）。参照で取り込んだ動画だけが対象。
   func testSubtitleServesSiblingFileAsWebVTT() async throws {
     try await withServer { server in
@@ -1231,6 +1381,76 @@ final class HummingbirdServerTests: XCTestCase {
       try FileManager.default.removeItem(at: server.media.storage.video.appendingPathComponent("movie.mp4"))
       let missing = try await send(server, path: "/thumbnail/\(item.id.uuidString)", headers: Self.pinHeader)
       XCTAssertEqual(missing.status, 404, "実ファイルが無ければ作れない")
+    }
+  }
+
+  // MARK: フィルムストリップ（#146）
+
+  func testScrubberManifestListsSheetsForVideo() async throws {
+    try await withServer { server in
+      let item = try seedVideoFile(server)
+      let reply = try await send(server, path: "/video/\(item.id.uuidString)/scrubber", headers: Self.pinHeader)
+      XCTAssertEqual(reply.status, 200)
+      XCTAssertEqual(reply.headers["cache-control"], "no-store")
+      let manifest = try JSONDecoder().decode(ScrubberManifestResponse.self, from: Data(reply.body.utf8))
+      // 60 秒・2 秒間隔なら 31 コマ（0 秒を含む）．8×4 = 32 コマのシート 1 枚に収まる．
+      XCTAssertEqual(manifest.videoID, item.id.uuidString)
+      XCTAssertEqual(manifest.intervalSeconds, 2)
+      XCTAssertEqual(manifest.tileCount, 31)
+      XCTAssertEqual(manifest.sheetCount, 1)
+      XCTAssertEqual(manifest.sheets.first?.url, "/video/\(item.id.uuidString)/scrubber/0")
+      XCTAssertEqual(manifest.sheets.first?.endSeconds, 60)
+      XCTAssertTrue(server.media.calls.value.isEmpty, "目録だけなら画像は作らない")
+    }
+  }
+
+  func testScrubberRequiresPIN() async throws {
+    try await withServer { server in
+      let item = try seedVideoFile(server)
+      let manifest = try await send(server, path: "/video/\(item.id.uuidString)/scrubber")
+      XCTAssertEqual(manifest.status, 401)
+      let sheet = try await send(server, path: "/video/\(item.id.uuidString)/scrubber/0")
+      XCTAssertEqual(sheet.status, 401)
+      XCTAssertTrue(server.media.calls.value.isEmpty)
+    }
+  }
+
+  func testScrubberSheetGeneratesCachesAndAnswersNotModified() async throws {
+    try await withServer { server in
+      let item = try seedVideoFile(server)
+      let path = "/video/\(item.id.uuidString)/scrubber/0"
+      let first = try await send(server, path: path, headers: Self.pinHeader)
+      XCTAssertEqual(first.status, 200)
+      XCTAssertEqual(first.body, "SPRITEDATA")
+      XCTAssertEqual(first.headers["content-type"], "image/jpeg")
+      XCTAssertEqual(first.headers["cache-control"], "max-age=86400")
+      let eTag = try XCTUnwrap(first.headers["etag"])
+      XCTAssertEqual(server.media.calls.value, ["sprite 0/1"])
+
+      let second = try await send(server, path: path, headers: Self.pinHeader)
+      XCTAssertEqual(second.body, "SPRITEDATA")
+      XCTAssertEqual(server.media.calls.value.count, 1, "2 回目はキャッシュから返す")
+
+      let notModified = try await send(server, path: path, headers: Self.pinHeader.merging(["If-None-Match": eTag]) { $1 })
+      XCTAssertEqual(notModified.status, 304)
+      XCTAssertEqual(notModified.body, "")
+    }
+  }
+
+  func testScrubberSheetRejectsOutOfRangeAndUnknown() async throws {
+    try await withServer { server in
+      let item = try seedVideoFile(server)
+      for bad in ["1", "-1", "abc"] {
+        let reply = try await send(server, path: "/video/\(item.id.uuidString)/scrubber/\(bad)", headers: Self.pinHeader)
+        XCTAssertEqual(reply.status, 404, "sheet=\(bad)")
+      }
+      let unknown = try await send(server, path: "/video/\(UUID().uuidString)/scrubber", headers: Self.pinHeader)
+      XCTAssertEqual(unknown.status, 404)
+
+      server.media.generatedSprite.value = nil
+      let failed = try await send(server, path: "/video/\(item.id.uuidString)/scrubber/0", headers: Self.pinHeader)
+      XCTAssertEqual(failed.status, 500)
+      XCTAssertTrue(server.media.calls.value.allSatisfy { $0.hasPrefix("sprite") })
     }
   }
 

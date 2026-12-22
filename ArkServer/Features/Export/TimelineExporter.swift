@@ -1,5 +1,48 @@
 import Foundation
 
+/// タイムライン書き出しの形式（#137）。
+nonisolated enum TimelineExportFormat: String, CaseIterable, Sendable {
+  case fcpxml
+  case edl
+
+  /// 画面に出す名前。
+  var displayName: String {
+    switch self {
+    case .fcpxml: return "FCPXML（Final Cut Pro）"
+    case .edl: return "EDL（DaVinci Resolve など）"
+    }
+  }
+
+  var fileExtension: String {
+    switch self {
+    case .fcpxml: return "fcpxml"
+    case .edl: return "edl"
+    }
+  }
+
+  /// レシピをこの形式の文字列にする。
+  func export(recipe: MediaRecipe, sources: [UUID: TimelineSourceMedia] = [:]) -> String {
+    switch self {
+    case .fcpxml: return TimelineExporter.exportFCPXML(recipe: recipe, sources: sources)
+    case .edl: return TimelineExporter.exportEDL(recipe: recipe)
+    }
+  }
+
+  /// 保存パネルに出す既定のファイル名。ファイル名に使えない文字は `_` にする。
+  func suggestedFileName(for recipe: MediaRecipe) -> String {
+    let invalid = CharacterSet(charactersIn: "/:\\?%*|\"<>").union(.controlCharacters)
+    let base = recipe.title.components(separatedBy: invalid).joined(separator: "_")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    return "\(base.isEmpty ? "timeline" : base).\(fileExtension)"
+  }
+}
+
+/// 書き出し時に分かる元動画の実体。FCPXML の `<media-rep>` に使い，Final Cut Pro が素材を自動でつなげるようにする。
+nonisolated struct TimelineSourceMedia: Equatable, Sendable {
+  let fileURL: URL?
+  let durationSeconds: Double?
+}
+
 /// Final Cut Pro XML (FCPXML v1.10) および CMX 3600 EDL 形式のタイムライン書き出し（#137）。
 nonisolated enum TimelineExporter: Sendable {
   /// 秒数とフレームレートから SMPTE 非ドロップタイムコード（`HH:MM:SS:FF`）を生成する。
@@ -40,7 +83,13 @@ nonisolated enum TimelineExporter: Sendable {
   }
 
   /// Final Cut Pro FCPXML v1.10 形式でタイムラインを書き出す。
-  static func exportFCPXML(recipe: MediaRecipe, title: String? = nil) -> String {
+  /// - Parameter sources: 元動画の実体（分かるものだけ）。ファイルの場所が分かれば `<media-rep>` を書き，
+  ///   長さが分かれば `<asset>` の長さに使う。分からない素材は名前だけの（オフラインの）素材になる。
+  static func exportFCPXML(
+    recipe: MediaRecipe,
+    title: String? = nil,
+    sources: [UUID: TimelineSourceMedia] = [:]
+  ) -> String {
     let fpsInt = max(1, Int((recipe.frameRate > 0 ? recipe.frameRate : 30.0).rounded()))
     let projectTitle = escapeXML(title ?? recipe.title)
     let width = max(1, recipe.width)
@@ -48,7 +97,7 @@ nonisolated enum TimelineExporter: Sendable {
 
     // 同一ソース動画は同じ <asset> リソースを参照するよう重複排除する。
     var assetIDByVideoID: [UUID: String] = [:]
-    var orderedAssets: [(id: String, name: String, durationSeconds: Double)] = []
+    var orderedAssets: [(id: String, videoID: UUID, name: String, durationSeconds: Double)] = []
     for segment in recipe.segments {
       let neededEnd = segment.sourceStartSeconds + max(0.01, segment.durationSeconds)
       if let existingID = assetIDByVideoID[segment.sourceVideoID],
@@ -57,7 +106,7 @@ nonisolated enum TimelineExporter: Sendable {
       } else {
         let assetID = "r\(orderedAssets.count + 2)"
         assetIDByVideoID[segment.sourceVideoID] = assetID
-        orderedAssets.append((assetID, segment.sourceFilename, neededEnd))
+        orderedAssets.append((assetID, segment.sourceVideoID, segment.sourceFilename, neededEnd))
       }
     }
 
@@ -67,15 +116,23 @@ nonisolated enum TimelineExporter: Sendable {
     xml.append(#"<!DOCTYPE fcpxml>"#)
     xml.append(#"<fcpxml version="1.10">"#)
     xml.append(#"    <resources>"#)
+    // 縦長など標準外のサイズもあるため，format の name（FFVideoFormat…）は付けず，寸法とフレーム長だけで表す。
     xml.append(
-      #"        <format id="r1" name="FFVideoFormat\#(height)p\#(fpsInt)" frameDuration="1/\#(fpsInt)s" width="\#(width)" height="\#(height)"/>"#
+      #"        <format id="r1" frameDuration="1/\#(fpsInt)s" width="\#(width)" height="\#(height)"/>"#
     )
     for asset in orderedAssets {
       let escapedName = escapeXML(asset.name)
-      let dur = rationalTime(seconds: asset.durationSeconds, fps: fpsInt)
-      xml.append(
-        #"        <asset id="\#(asset.id)" name="\#(escapedName)" start="0s" duration="\#(dur)" hasVideo="1" hasAudio="1" format="r1"/>"#
-      )
+      let source = sources[asset.videoID]
+      let knownDuration = source?.durationSeconds.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 0
+      let dur = rationalTime(seconds: max(asset.durationSeconds, knownDuration), fps: fpsInt)
+      let opening = #"        <asset id="\#(asset.id)" name="\#(escapedName)" start="0s" duration="\#(dur)" hasVideo="1" hasAudio="1" format="r1""#
+      if let fileURL = source?.fileURL {
+        xml.append(opening + ">")
+        xml.append(#"            <media-rep kind="original-media" src="\#(escapeXML(fileURL.absoluteString))"/>"#)
+        xml.append(#"        </asset>"#)
+      } else {
+        xml.append(opening + "/>")
+      }
     }
     xml.append(#"    </resources>"#)
     xml.append(#"    <library>"#)
@@ -100,36 +157,6 @@ nonisolated enum TimelineExporter: Sendable {
     xml.append(#"    </library>"#)
     xml.append(#"</fcpxml>"#)
     return xml.joined(separator: "\n") + "\n"
-  }
-
-  static func exportEDL(
-    cutPlan: CutPlan,
-    title: String,
-    sourceFilenames: [UUID: String],
-    render: MusicVideoRenderSettings
-  ) -> String {
-    let recipe = MediaRecipe.from(
-      cutPlan: cutPlan,
-      title: title,
-      sourceFilenames: sourceFilenames,
-      render: render
-    )
-    return exportEDL(recipe: recipe, title: title)
-  }
-
-  static func exportFCPXML(
-    cutPlan: CutPlan,
-    title: String,
-    sourceFilenames: [UUID: String],
-    render: MusicVideoRenderSettings
-  ) -> String {
-    let recipe = MediaRecipe.from(
-      cutPlan: cutPlan,
-      title: title,
-      sourceFilenames: sourceFilenames,
-      render: render
-    )
-    return exportFCPXML(recipe: recipe, title: title)
   }
 
   // MARK: - Helpers

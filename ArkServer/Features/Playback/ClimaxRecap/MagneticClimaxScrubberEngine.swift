@@ -156,3 +156,14 @@ nonisolated enum AutoRecapPlanner {
         )
     }
 }
+
+extension MagneticClimaxScrubberEngine {
+    /// 吸着させる範囲（シークバー上のポイント数）。動画の長さによらず，指先の感覚で同じ幅にする。
+    static let snapRadiusPoints = 6.0
+
+    /// シークバーの幅と動画の長さから，吸着させる範囲を秒で求める。幅が分からないときは 0（吸着しない）。
+    static func snapRadiusSeconds(durationSeconds: Double, trackWidth: Double) -> Double {
+        guard durationSeconds.isFinite, durationSeconds > 0, trackWidth.isFinite, trackWidth > 0 else { return 0 }
+        return durationSeconds * snapRadiusPoints / trackWidth
+    }
+}

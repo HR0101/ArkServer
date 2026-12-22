@@ -8,6 +8,7 @@ struct MainSidebarView: View {
     @Environment(AppSettings.self) var appSettings
     let webServerManager: ServerViewModel
     @Environment(WatchStateStore.self) private var watchState
+    @Environment(MediaMetadataStore.self) private var mediaMetadata
     @Binding var selection: NavigationSelection?
     var columnWidth: CGFloat = SidebarLayoutMetrics.defaultWidth
 
@@ -70,6 +71,23 @@ struct MainSidebarView: View {
     }
 
     @State private var collapsedSections: Set<SidebarAlbumSection> = []
+
+    /// スマートアルバムの作成・編集シートの対象（#121）。
+    private enum SmartAlbumEditorTarget: Identifiable {
+        case new
+        case edit(SmartAlbumRule)
+        var id: String {
+            switch self {
+            case .new: return "new"
+            case .edit(let rule): return rule.id.uuidString
+            }
+        }
+        var rule: SmartAlbumRule? {
+            if case .edit(let rule) = self { return rule }
+            return nil
+        }
+    }
+    @State private var smartAlbumEditorTarget: SmartAlbumEditorTarget?
 
     /// 展開中のフォルダ（動画/画像ツリーで独立させるため dropKey と同じキーを使う）。
     /// DisclosureGroup 標準の「＞」は当たり判定が小さいため、タイトルをクリックしても
@@ -338,6 +356,25 @@ struct MainSidebarView: View {
                           }
                         }
                       }
+                      // スマートアルバムは動画・画像のどちらも入りうるので，絞り込みに関係なく出す。
+                      collapsibleSectionHeader(
+                        .smart,
+                        count: mediaMetadata.smartAlbums.count,
+                        onAdd: { smartAlbumEditorTarget = .new },
+                        addHelp: "新規スマートアルバムを作成"
+                      )
+                      if !collapsedSections.contains(.smart) {
+                        if mediaMetadata.smartAlbums.isEmpty {
+                          Text("＋から，星の数やタグの条件で作れます")
+                            .font(.appMicro)
+                            .foregroundStyle(NeomorphicTheme.muted)
+                            .padding(.leading, sidebarRowLeadingPadding)
+                            .frame(width: sidebarRowWidth, alignment: .leading)
+                        }
+                        ForEach(mediaMetadata.smartAlbums) { rule in
+                          smartAlbumRow(rule)
+                        }
+                      }
                     }
                 }
                 .frame(width: sidebarRowWidth, alignment: .leading)
@@ -366,6 +403,16 @@ struct MainSidebarView: View {
         .onChange(of: selection) { revealSelectedAlbumInSidebar() }
         .sheet(isPresented: $isShowingAddAlbumSheet) {
             addAlbumSheet
+        }
+        .sheet(item: $smartAlbumEditorTarget) { target in
+            SmartAlbumEditorSheet(
+                initialRule: target.rule,
+                knownTags: mediaMetadata.allTags,
+                onSave: { rule in
+                    mediaMetadata.upsertSmartAlbum(rule)
+                    selection = .smartAlbum(rule.id)
+                }
+            )
         }
         .appConfirmationPanel(
             "アルバムの削除",
@@ -519,9 +566,32 @@ struct MainSidebarView: View {
             .foregroundStyle(NeomorphicTheme.ink)
     }
 
-    private func collapsibleSectionHeader(_ section: SidebarAlbumSection, count: Int) -> some View {
+    private func collapsibleSectionHeader(
+        _ section: SidebarAlbumSection,
+        count: Int,
+        onAdd: (() -> Void)? = nil,
+        addHelp: String = ""
+    ) -> some View {
         let isCollapsed = collapsedSections.contains(section)
-        return Button {
+        return HStack(spacing: 0) {
+            collapsibleSectionToggle(section, count: count, isCollapsed: isCollapsed)
+            if let onAdd {
+                Button(action: onAdd) {
+                    Image(systemName: "plus.circle")
+                        .font(.system(size: 12))
+                        .foregroundStyle(NeomorphicTheme.muted)
+                }
+                .buttonStyle(.plain)
+                .help(addHelp)
+                .accessibilityLabel(addHelp)
+                .padding(.trailing, sidebarRowTrailingPadding)
+            }
+        }
+        .frame(width: sidebarRowWidth, alignment: .leading)
+    }
+
+    private func collapsibleSectionToggle(_ section: SidebarAlbumSection, count: Int, isCollapsed: Bool) -> some View {
+        Button {
             withAnimation(.easeOut(duration: 0.14)) {
                 if isCollapsed {
                     collapsedSections.remove(section)
@@ -549,7 +619,7 @@ struct MainSidebarView: View {
             .padding(.leading, sidebarRowLeadingPadding - 2)
             .padding(.trailing, sidebarRowTrailingPadding)
             .padding(.vertical, 3)
-            .frame(width: sidebarRowWidth, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -644,6 +714,27 @@ struct MainSidebarView: View {
                 requestAlbumDeletion(albumIDs: [album.id])
             }
         })
+    }
+
+    /// スマートアルバムの行。件数は条件の判定に全項目を見る必要があるので，サイドバーでは出さない。
+    private func smartAlbumRow(_ rule: SmartAlbumRule) -> some View {
+        Button {
+            selection = .smartAlbum(rule.id)
+            isAlbumSearchFocused = false
+        } label: {
+            sidebarRowLabel(rule.name, systemImage: "sparkles.rectangle.stack", isActive: selection == .smartAlbum(rule.id))
+        }
+        .buttonStyle(.plain)
+        .help("\(rule.name)\n\(rule.summary)")
+        .appContextMenu {
+            Button("編集…") { smartAlbumEditorTarget = .edit(rule) }
+            Divider()
+            // 消えるのは条件の定義だけで，中身の項目には触れない。
+            Button("スマートアルバムを削除", role: .destructive) {
+                if selection == .smartAlbum(rule.id) { selection = .albums }
+                mediaMetadata.deleteSmartAlbum(id: rule.id)
+            }
+        }
     }
 
     private func iconForAlbum(_ album: Album) -> String {

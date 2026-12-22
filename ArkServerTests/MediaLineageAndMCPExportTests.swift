@@ -124,7 +124,7 @@ struct MediaLineageAndMCPExportTests {
       duration: 6.5,
       importDate: Date(timeIntervalSince1970: 200),
       creationDate: nil,
-      fileHash: "hmv"
+      fileHash: "hb"
     )
     let album = Album(id: albumID, name: "Live", videoIDs: [src1, mvID], type: .video)
     let record = MediaLineageRecord(outputVideoID: mvID, outputFilename: "MV_Export.mp4", recipe: recipe)
@@ -136,14 +136,15 @@ struct MediaLineageAndMCPExportTests {
 
     func call(_ payload: [String: Any]) throws -> [String: Any] {
       let data = try JSONSerialization.data(withJSONObject: payload)
-      let replyData = server.handleJSON(data)
+      let replyData = try #require(server.handleJSON(data))
       return try #require(try JSONSerialization.jsonObject(with: replyData) as? [String: Any])
     }
 
     // initialize & ping
     let initResp = try call(["jsonrpc": "2.0", "id": 1, "method": "initialize"])
     let initResult = try #require(initResp["result"] as? [String: Any])
-    #expect(initResult["protocolVersion"] as? String == "2024-11-05")
+    // 版を求めなければ最新を返す。
+    #expect(initResult["protocolVersion"] as? String == LocalMCPServer.supportedProtocolVersions.first)
 
     let pingResp = try call(["jsonrpc": "2.0", "id": 2, "method": "ping"])
     #expect(pingResp["result"] != nil)
@@ -204,7 +205,8 @@ struct MediaLineageAndMCPExportTests {
     #expect(summaryText.contains("\"totalVideos\":2"))
 
     // エラー処理（不正 JSON / 未知メソッド / パラメータ不備）
-    let parseErrObj = try #require(try JSONSerialization.jsonObject(with: server.handleJSON(Data("{bad".utf8))) as? [String: Any])
+    let parseErrData = try #require(server.handleJSON(Data("{bad".utf8)))
+    let parseErrObj = try #require(try JSONSerialization.jsonObject(with: parseErrData) as? [String: Any])
     #expect((parseErrObj["error"] as? [String: Any])?["code"] as? Int == -32700)
 
     let unknownMethodResp = try call(["jsonrpc": "2.0", "id": 8, "method": "nope"])
@@ -217,5 +219,111 @@ struct MediaLineageAndMCPExportTests {
       "params": ["name": "export_timeline", "arguments": ["outputVideoID": "not-uuid", "format": "fcpxml"]]
     ])
     #expect((badParamResp["error"] as? [String: Any])?["code"] as? Int == -32602)
+  }
+
+  @Test func localMCPServerNegotiatesVersionAndIgnoresNotifications() throws {
+    let server = LocalMCPServer(librarySnapshot: { LibrarySnapshotData(videos: [], albums: []) })
+
+    func call(_ payload: Any) throws -> [String: Any]? {
+      let data = try JSONSerialization.data(withJSONObject: payload)
+      guard let reply = server.handleJSON(data) else { return nil }
+      return try #require(try JSONSerialization.jsonObject(with: reply) as? [String: Any])
+    }
+
+    // 対応している版を求められたら，その版で答える。
+    let old = try #require(try call(["jsonrpc": "2.0", "id": 1, "method": "initialize", "params": ["protocolVersion": "2024-11-05"]]))
+    #expect((old["result"] as? [String: Any])?["protocolVersion"] as? String == "2024-11-05")
+    // 知らない版なら最新で答える。
+    let future = try #require(try call(["jsonrpc": "2.0", "id": 2, "method": "initialize", "params": ["protocolVersion": "2099-01-01"]]))
+    #expect((future["result"] as? [String: Any])?["protocolVersion"] as? String == LocalMCPServer.supportedProtocolVersions.first)
+
+    // 通知（id なし）には応答しない（HTTP では 202）。
+    #expect(try call(["jsonrpc": "2.0", "method": "notifications/initialized"]) == nil)
+    #expect(try call(["jsonrpc": "2.0", "method": "unknown/notification"]) == nil)
+
+    // 一括（配列）の要求は受け付けない。
+    let batch = try #require(try call([["jsonrpc": "2.0", "id": 3, "method": "ping"]]))
+    #expect((batch["error"] as? [String: Any])?["code"] as? Int == -32600)
+
+    // 道具はすべて読み取りだけと宣言する。
+    let list = try #require(try call(["jsonrpc": "2.0", "id": 4, "method": "tools/list"]))
+    let tools = try #require((list["result"] as? [String: Any])?["tools"] as? [[String: Any]])
+    #expect(tools.allSatisfy { ($0["annotations"] as? [String: Any])?["readOnlyHint"] as? Bool == true })
+  }
+
+  @Test func fcpxmlReferencesKnownSourceFilesAndExportFormatsNameFiles() throws {
+    let (recipe, src1, src2) = makeSampleRecipe(title: "My/MV:1")
+    let sources = [
+      src1: TimelineSourceMedia(fileURL: URL(fileURLWithPath: "/Volumes/Media/cam A & 1.mp4"), durationSeconds: 120)
+    ]
+    let fcpxml = TimelineExportFormat.fcpxml.export(recipe: recipe, sources: sources)
+    let doc = try XMLDocument(xmlString: fcpxml, options: [])
+    let reps = try doc.nodes(forXPath: "//asset/media-rep")
+    #expect(reps.count == 1)
+    let src = try #require((reps.first as? XMLElement)?.attribute(forName: "src")?.stringValue)
+    #expect(src == URL(fileURLWithPath: "/Volumes/Media/cam A & 1.mp4").absoluteString)
+    // 長さが分かっている素材は，その長さを asset に使う（120 秒 × 30fps）。
+    let firstAsset = try #require(try doc.nodes(forXPath: "//asset").first as? XMLElement)
+    #expect(firstAsset.attribute(forName: "duration")?.stringValue == "3600/30s")
+    // 実体が分からない素材は，名前だけの asset になる。
+    let assets = try doc.nodes(forXPath: "//asset").compactMap { $0 as? XMLElement }
+    #expect(assets.count == 2)
+    #expect(assets[1].elements(forName: "media-rep").isEmpty)
+    _ = src2
+
+    #expect(TimelineExportFormat.fcpxml.suggestedFileName(for: recipe) == "My_MV_1.fcpxml")
+    #expect(TimelineExportFormat.edl.suggestedFileName(for: recipe) == "My_MV_1.edl")
+    #expect(TimelineExportFormat.edl.export(recipe: recipe).hasPrefix("TITLE: My/MV:1"))
+  }
+
+  @Test func timelineSourcesSkipTrashedAndMissingVideos() {
+    let (recipe, src1, src2) = makeSampleRecipe()
+    let present = VideoItem(id: src1, originalFilename: "a.mp4", internalFilename: "a.mp4", duration: 30,
+                            importDate: Date(timeIntervalSince1970: 0), creationDate: nil, fileHash: "a")
+    let trashed = VideoItem(id: src2, originalFilename: "b.mp4", internalFilename: "b.mp4", duration: 40,
+                            importDate: Date(timeIntervalSince1970: 0), creationDate: nil, fileHash: "b", isInTrash: true)
+    let unrelated = VideoItem(id: UUID(), originalFilename: "c.mp4", internalFilename: "c.mp4", duration: 50,
+                              importDate: Date(timeIntervalSince1970: 0), creationDate: nil, fileHash: "c")
+    let sources = MediaLineageSources.timelineSources(
+      for: recipe,
+      videos: [present, trashed, unrelated],
+      fileURL: { URL(fileURLWithPath: "/media/\($0.originalFilename)") }
+    )
+    #expect(sources == [src1: TimelineSourceMedia(fileURL: URL(fileURLWithPath: "/media/a.mp4"), durationSeconds: 30)])
+
+    // 実ファイルが見つからない元動画も含めない。
+    let none = MediaLineageSources.timelineSources(for: recipe, videos: [present], fileURL: { _ in nil })
+    #expect(none.isEmpty)
+  }
+
+  @Test @MainActor
+  func deletingMediaCompletelyRemovesItsLineageButKeepsDerivedRecords() throws {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("LineageDeleteTests-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let library = LibraryViewModel(storageEnvironment: LibraryStorageEnvironment(
+      moviesDirectory: { root.appendingPathComponent("Movies", isDirectory: true) },
+      downloadsDirectory: { root.appendingPathComponent("Downloads", isDirectory: true) },
+      createDirectory: { try FileManager.default.createDirectory(at: $0, withIntermediateDirectories: true) }
+    ))
+
+    let (recipe, src1, _) = makeSampleRecipe()
+    let source = VideoItem(id: src1, originalFilename: "src.mp4", internalFilename: "src.mp4", duration: 30,
+                           importDate: Date(timeIntervalSince1970: 0), creationDate: nil, fileHash: "s")
+    let output = VideoItem(id: UUID(), originalFilename: "mv.mp4", internalFilename: "mv.mp4", duration: 6.5,
+                           importDate: Date(timeIntervalSince1970: 0), creationDate: nil, fileHash: "m")
+    library.videos = [source, output]
+    library.lineageStore.upsert(MediaLineageRecord(outputVideoID: output.id, outputFilename: "mv.mp4", recipe: recipe))
+    #expect(library.lineageStore.snapshotRecords.value.count == 1)
+
+    // 元動画を消しても，派生メディアの記録（元のファイル名と区間）は残る。
+    library.deleteVideos(videoIDs: [source.id])
+    #expect(library.lineageStore.record(forOutputVideoID: output.id) != nil)
+
+    // 派生メディア自身を消すと，その記録も消える。
+    library.deleteVideos(videoIDs: [output.id])
+    #expect(library.lineageStore.records.isEmpty)
+    #expect(library.lineageStore.snapshotRecords.value.isEmpty)
   }
 }

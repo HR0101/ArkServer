@@ -36,11 +36,14 @@ nonisolated enum SidebarLayoutMetrics: Sendable {
 nonisolated enum SidebarAlbumSection: String, CaseIterable, Codable, Hashable, Sendable {
   case videos
   case photos
+  /// タグ・星の数などの条件で中身が決まるアルバム（#121）。
+  case smart
 
   var displayTitle: String {
     switch self {
     case .videos: return "動画アルバム"
     case .photos: return "画像アルバム"
+    case .smart: return "スマートアルバム"
     }
   }
 
@@ -48,6 +51,7 @@ nonisolated enum SidebarAlbumSection: String, CaseIterable, Codable, Hashable, S
     switch self {
     case .videos: return "film.stack"
     case .photos: return "photo.stack"
+    case .smart: return "sparkles.rectangle.stack"
     }
   }
 }
