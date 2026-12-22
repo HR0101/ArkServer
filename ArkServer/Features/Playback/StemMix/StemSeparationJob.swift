@@ -31,7 +31,7 @@ final class StemSeparationJob {
   @ObservationIgnored private var task: Task<Void, Never>?
 
   /// 再生中のステムは、音楽動画づくりのファイルとは別の場所へ保存する（あちらの整理で、再生中のファイルを消されないように）。
-  static var standardSeparator: SourceAudioSeparator {
+  nonisolated static var standardSeparator: SourceAudioSeparator {
     let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
       ?? FileManager.default.temporaryDirectory
     return SourceAudioSeparator(cacheDirectory: base.appendingPathComponent("ArkServer/PlaybackStems", isDirectory: true))
