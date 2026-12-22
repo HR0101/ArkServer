@@ -24,6 +24,8 @@ nonisolated struct HBMediaServices: Sendable {
     var importUpload: @Sendable (_ tempURL: URL, _ albumID: UUID, _ filename: String) -> Void
     /// アプリを終了する（応答を返したあとに行う）．
     var shutdown: @Sendable () -> Void
+    /// オンデマンド HLS（#131）．nil なら `/hls/...` は 404．
+    var hls: OnDemandHLSManager? = nil
 }
 
 // MARK: - 補助
@@ -56,6 +58,15 @@ private extension Response {
             status: status,
             headers: [.contentType: "image/jpeg", .cacheControl: cacheControl],
             body: .init(byteBuffer: ByteBuffer(bytes: data))
+        )
+    }
+
+    /// HLS のプレイリスト．中身は同じ URL でも変わりうる（段の選び方を変えたときなど）ので，キャッシュさせない．
+    static func hlsPlaylist(_ text: String) -> Response {
+        Response(
+            status: .ok,
+            headers: [.contentType: "application/vnd.apple.mpegurl", .cacheControl: "no-cache"],
+            body: .init(byteBuffer: ByteBuffer(string: text))
         )
     }
 }
@@ -119,6 +130,58 @@ extension HBRouterFactory {
         group.post("upload") { request, context in
             try await upload(request: request, context: context, library: library, media: media)
         }
+
+        // --- オンデマンド HLS（#131）．認証はほかのルートと同じ（ヘッダか Cookie）．
+        // プレイリストの URI は相対なので，プレイヤーは同じオリジンへ Cookie を付けて取りに来る．
+        group.get("hls/:id/master.m3u8") { _, context in
+            guard let target = hlsTarget(context: context, library: library, media: media),
+                  let text = await target.manager.masterPlaylist(mediaID: target.videoID, sourceURL: target.sourceURL) else {
+                return APIResponse.notFound.hbResponse
+            }
+            return Response.hlsPlaylist(text)
+        }
+
+        group.get("hls/:id/:variant/:file") { request, context in
+            guard let target = hlsTarget(context: context, library: library, media: media),
+                  let variant = context.parameters.get("variant"),
+                  let name = context.parameters.get("file").flatMap(HLSFileName.init) else {
+                return APIResponse.notFound.hbResponse
+            }
+            if name == .mediaPlaylist {
+                guard let text = await target.manager.mediaPlaylist(
+                    mediaID: target.videoID, variant: variant, sourceURL: target.sourceURL
+                ) else {
+                    return APIResponse.notFound.hbResponse
+                }
+                return Response.hlsPlaylist(text)
+            }
+            switch await target.manager.file(mediaID: target.videoID, variant: variant, name: name, sourceURL: target.sourceURL) {
+            case .file(let url):
+                return try await serveFile(at: url, request: request, context: context, mimeType: "video/mp4")
+            case .notFound:
+                return APIResponse.notFound.hbResponse
+            case .unavailable:
+                // 変換が間に合わない．プレイヤーは少し待ってから取り直す．
+                return HBResponses.jsonError("hls_unavailable", status: .serviceUnavailable, extraHeaders: [HTTPField.Name("Retry-After")!: "2"])
+            }
+        }
+    }
+
+    /// `/hls/:id/...` の対象（動画の ID と元ファイル）．写真・見つからない動画は nil．
+    private static func hlsTarget(
+        context: ArkRequestContext,
+        library: HBLibraryServices,
+        media: HBMediaServices
+    ) -> (manager: OnDemandHLSManager, videoID: UUID, sourceURL: URL)? {
+        guard let manager = media.hls,
+              let videoID = context.parameters.get("id").flatMap(UUID.init(uuidString:)),
+              let item = library.snapshot().videos.first(where: { $0.id == videoID }) else { return nil }
+        guard case .video = item.mediaType else { return nil }
+        let storage = media.storage()
+        guard let url = LibraryViewModel.resolveFileURL(for: item, videoStorageURL: storage.video, downloadStorageURL: storage.download) else {
+            return nil
+        }
+        return (manager, videoID, url)
     }
 
     /// 削除系・終了（削除系の PIN 認証つきのグループ）．
@@ -211,12 +274,12 @@ extension HBRouterFactory {
     // MARK: ファイル配信
 
     /// ファイルを配信する．`Range` があれば 206，無ければ全体を返す．中身は塊ごとに読んで流す（全体をメモリに載せない）．
-    private static func serveFile(at url: URL, request: Request, context: ArkRequestContext) async throws -> Response {
+    private static func serveFile(at url: URL, request: Request, context: ArkRequestContext, mimeType: String? = nil) async throws -> Response {
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
               let size = attributes[.size] as? UInt64 else {
             return APIResponse.internalError.hbResponse
         }
-        let mime = MimeType.forPath(url.path)
+        let mime = mimeType ?? MimeType.forPath(url.path)
 
         if let rangeHeader = request.headers[.range], let (start, end) = RangeHeader.parse(rangeHeader, totalSize: size) {
             let body = try await fileIO.loadFile(
