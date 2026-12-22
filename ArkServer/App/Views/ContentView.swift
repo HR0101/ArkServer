@@ -344,6 +344,12 @@ struct ContentView: View {
                             viewModel: viewModel.musicVideo,
                             dataManager: dataManager
                         )
+                    case .sceneSearch:
+                        SceneSearchView(
+                            viewModel: viewModel.sceneSearch,
+                            dataManager: dataManager
+                        )
+                            .navigationTitle("シーン検索")
                     case .albums:
                         AlbumOverviewView(
                             dataManager: dataManager,

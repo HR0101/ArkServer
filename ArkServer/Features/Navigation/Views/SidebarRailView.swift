@@ -145,7 +145,7 @@ struct SidebarRailView: View {
         var count: Int? = nil
     }
 
-    /// 区切り線で分ける4つのまとまり：管理（接続・ファイル・使用状況）／ライブラリ全体／自分用の入口／作成ツール。
+    /// 区切り線で分ける4つのまとまり：管理（接続・ファイル・使用状況）／ライブラリ全体／自分用の入口／作成・検索のツール。
     private var groups: [[Destination]] {
         let c = countsModel.counts
         return [
@@ -167,6 +167,7 @@ struct SidebarRailView: View {
             ],
             [
                 Destination(id: "musicVideo", title: "ミュージックビデオ", symbol: "music.note.tv", target: .musicVideo),
+                Destination(id: "sceneSearch", title: "シーン検索", symbol: "text.magnifyingglass", target: .sceneSearch),
             ],
         ]
     }
