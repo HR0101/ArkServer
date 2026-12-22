@@ -11,6 +11,8 @@ private struct PlayerCellView: View {
     /// ミキサーを開いている間だけ、コンソールの行と見比べられるよう番号とミュート状態を出す。
     var badgeNumber: Int?
     var isMuted: Bool = false
+    /// 空間フォーカスでいま聴いているタイル（#150）。
+    var isHighlighted: Bool = false
 
     var body: some View {
         PlayerContainerView(
@@ -24,6 +26,13 @@ private struct PlayerCellView: View {
             RoundedRectangle(cornerRadius: 8)
                 .stroke(Color.white.opacity(0.2), lineWidth: 1)
         )
+        .overlay {
+            if isHighlighted {
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(Color.accentColor, lineWidth: 3)
+                    .allowsHitTesting(false)
+            }
+        }
         .overlay(alignment: .topLeading) {
             if let badgeNumber {
                 HStack(spacing: 5) {
@@ -50,6 +59,8 @@ struct MultiVideoPlayerView: View {
     @FocusState private var isFocused: Bool
     @State private var showShortcutHelp = false
     @State private var isAudioConsoleVisible = false
+    /// タイルを並べた領域の大きさ。空間フォーカスでカーソル位置を `0...1` に直すのに使う（#150）。
+    @State private var stageSize: CGSize = .zero
     /// 操作系の出し入れ（他のプレイヤーと共通）。
     @State private var chrome = PlayerChromeController()
     /// 一時停止中は操作系を出したままにしたいが、`viewModel.isPlaying` は
@@ -90,19 +101,12 @@ struct MultiVideoPlayerView: View {
     var body: some View {
         ZStack(alignment: .topTrailing) {
             // 操作系は映像に重ねる。下に積むと、出入りのたびにタイルが伸び縮みしてしまう。
-            grid
+            stage
                 .overlay(alignment: .bottom) {
                     if chrome.isShown {
-                        VStack(spacing: 0) {
-                            // 分割比較の間は，配合の操作を操作の帯の上に出す（#138）。
-                            if viewModel.isCompareMode {
-                                StemCrossSplitControlView(viewModel: viewModel)
-                                    .padding(.horizontal, 16)
-                            }
-                            controls
-                        }
-                        .playerChromeHoverGuard(chrome)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        controlsWithRadar
+                            .playerChromeHoverGuard(chrome)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                 }
             if chrome.isShown {
@@ -220,15 +224,89 @@ struct MultiVideoPlayerView: View {
                         ForEach(row, id: \.self) { index in
                             PlayerCellView(
                                 player: players[index],
-                                badgeNumber: isAudioConsoleVisible ? index + 1 : nil,
+                                badgeNumber: isAudioConsoleVisible || viewModel.isVoiceRadarVisible ? index + 1 : nil,
                                 isMuted: viewModel.tileAudio.indices.contains(index)
                                     ? viewModel.tileAudio[index].isMuted
-                                    : false
+                                    : false,
+                                isHighlighted: viewModel.spatialFocusedIndex == index
                             )
                         }
                     }
                 }
             }
+        }
+    }
+
+    /// タイルを並べる領域。オートディレクターが選んだ並びがあればそれで，無ければいつものグリッドで並べる。
+    /// 空間フォーカス用に，領域の上のカーソル位置を ViewModel へ渡す（#150 #151）。
+    private var stage: some View {
+        Group {
+            if viewModel.directorLayout != nil {
+                directedStage
+            } else {
+                grid
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { stageSize = $0 }
+        .onContinuousHover { phase in
+            guard case .active(let location) = phase, stageSize.width > 0, stageSize.height > 0 else { return }
+            viewModel.updateSpatialFocus(normalizedCursor: CGPoint(
+                x: location.x / stageSize.width,
+                y: location.y / stageSize.height
+            ))
+        }
+    }
+
+    /// オートディレクターの並び（#151）。話している動画を上に大きく，残りを下の帯に小さく並べる。
+    /// 並びが変わるときは，タイルが動いて入れ替わるように見せる。
+    private var directedStage: some View {
+        let players = viewModel.players
+        let frames = viewModel.tileFrames
+        return GeometryReader { proxy in
+            ZStack(alignment: .topLeading) {
+                ForEach(players.indices, id: \.self) { index in
+                    if frames.indices.contains(index) {
+                        let rect = frames[index]
+                        PlayerCellView(
+                            player: players[index],
+                            badgeNumber: isAudioConsoleVisible || viewModel.isVoiceRadarVisible ? index + 1 : nil,
+                            isMuted: viewModel.tileAudio.indices.contains(index)
+                                ? viewModel.tileAudio[index].isMuted
+                                : false,
+                            isHighlighted: viewModel.spatialFocusedIndex == index
+                        )
+                        .frame(
+                            width: max(rect.width * proxy.size.width - 2, 1),
+                            height: max(rect.height * proxy.size.height - 2, 1)
+                        )
+                        .position(
+                            x: rect.midX * proxy.size.width,
+                            y: rect.midY * proxy.size.height
+                        )
+                    }
+                }
+            }
+        }
+        .animation(.easeInOut(duration: 0.35), value: viewModel.directorLayout)
+    }
+
+    /// 操作の帯。声紋レーダーを出しているときは，その上にレーンを重ねる（#151）。
+    private var controlsWithRadar: some View {
+        VStack(spacing: 0) {
+            if viewModel.isVoiceRadarVisible {
+                MultiViewVoiceRadarPanel(viewModel: viewModel)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 16)
+                    .frame(maxWidth: 1200)
+            }
+            // 分割比較の間は，配合の操作を操作の帯の上に出す（#138）。
+            if viewModel.isCompareMode {
+                StemCrossSplitControlView(viewModel: viewModel)
+                    .padding(.horizontal, 16)
+            }
+            controls
         }
     }
 
@@ -342,7 +420,8 @@ struct MultiVideoPlayerView: View {
                         in: -1...1
                     )
                     .controlSize(.mini)
-                    .disabled(tile.isMuted)
+                    // 空間フォーカス中は，定位をカーソルの位置で決める。
+                    .disabled(tile.isMuted || viewModel.isSpatialFocusEnabled)
                     .accessibilityLabel("\(index + 1)番の左右バランス")
                     .accessibilityValue(Self.panDescription(tile.pan))
                     Text("R")
@@ -389,6 +468,7 @@ struct MultiVideoPlayerView: View {
                 .font(.system(size: 12, weight: .medium).monospacedDigit())
                 .foregroundStyle(PlayerChrome.iconMuted)
                 .frame(minWidth: 44, alignment: .leading)
+            stageToggleButtons
             audioAlignmentButton
             compareButton
             rateMenu
@@ -399,6 +479,71 @@ struct MultiVideoPlayerView: View {
         .environment(\.colorScheme, .dark)
         .padding(16)
         .frame(maxWidth: 1200)
+    }
+
+    /// 空間フォーカス（#150）・声紋レーダー・オートディレクター（#151）の入／切。
+    @ViewBuilder
+    private var stageToggleButtons: some View {
+        if viewModel.players.count >= 2 {
+            stageToggle(
+                title: "空間",
+                systemImage: "dot.radiowaves.left.and.right",
+                isOn: viewModel.isSpatialFocusEnabled,
+                help: viewModel.isSpatialFocusEnabled
+                    ? "空間フォーカスを切る"
+                    : "空間フォーカス：カーソルのあるタイルへ音を寄せ，ほかのタイルの声を下げる",
+                accessibilityLabel: "空間フォーカス"
+            ) {
+                viewModel.setSpatialFocusEnabled(!viewModel.isSpatialFocusEnabled)
+            }
+            stageToggle(
+                title: "声紋",
+                systemImage: "waveform.and.person.filled",
+                isOn: viewModel.isVoiceRadarVisible,
+                help: viewModel.isVoiceRadarVisible
+                    ? "声紋レーダーを隠す"
+                    : "声紋レーダー：動画ごとの人の声の大きさをレーンで表示する",
+                accessibilityLabel: "声紋レーダー"
+            ) {
+                viewModel.setVoiceRadarVisible(!viewModel.isVoiceRadarVisible)
+            }
+            stageToggle(
+                title: "自動切替",
+                systemImage: "person.2.wave.2",
+                isOn: viewModel.isAutoDirectorEnabled,
+                help: viewModel.isAutoDirectorEnabled
+                    ? "オートディレクターを切る（いつものグリッドに戻す）"
+                    : "オートディレクター：話している動画を大きく映し，2 人が同時に話したら 2 分割にする",
+                accessibilityLabel: "オートディレクター"
+            ) {
+                viewModel.setAutoDirectorEnabled(!viewModel.isAutoDirectorEnabled)
+            }
+        }
+    }
+
+    private func stageToggle(
+        title: String,
+        systemImage: String,
+        isOn: Bool,
+        help: String,
+        accessibilityLabel: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 12, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 12, weight: .medium))
+            }
+            .foregroundStyle(isOn ? Color.accentColor : PlayerChrome.icon)
+            .padding(.horizontal, 8)
+            .frame(height: 30)
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityValue(isOn ? "入" : "切")
     }
 
     @ViewBuilder

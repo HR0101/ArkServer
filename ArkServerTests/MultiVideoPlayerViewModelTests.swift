@@ -116,4 +116,59 @@ struct MultiVideoPlayerViewModelTests {
     #expect(paused.isChanged)
     #expect(!viewModel.isPlaying)
   }
+
+  @Test("空間フォーカス：入れるとカーソルのあるタイルを聴き，カーソルを動かすと追い，切ると外れる（#150）")
+  func spatialFocusFollowsCursor() throws {
+    let fixture = try makeFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let viewModel = MultiVideoPlayerViewModel(videos: fixture.videos, dataManager: fixture.library)
+    defer { viewModel.cleanup() }
+
+    // 3 本は上に 2 枚，下に 1 枚。切っている間のカーソル位置は覚えるだけ。
+    viewModel.updateSpatialFocus(normalizedCursor: CGPoint(x: 0.8, y: 0.2))
+    #expect(viewModel.spatialFocusedIndex == nil)
+
+    viewModel.setSpatialFocusEnabled(true)
+    #expect(viewModel.spatialFocusedIndex == 1, "入れた時点で，最後のカーソル位置のタイルを聴く")
+
+    let flag = ChangeFlag()
+    withObservationTracking { _ = viewModel.spatialFocusedIndex } onChange: { flag.markChanged() }
+    viewModel.updateSpatialFocus(normalizedCursor: CGPoint(x: 0.5, y: 0.9))
+    #expect(viewModel.spatialFocusedIndex == 2)
+    #expect(flag.isChanged, "枠の光るタイルが画面で変わる")
+
+    viewModel.setSpatialFocusEnabled(false)
+    #expect(viewModel.spatialFocusedIndex == nil)
+  }
+
+  @Test("オートディレクター：入れると 1 本を大きく映す並びになり，切るとグリッドに戻る（#151）")
+  func autoDirectorSwitchesStageLayout() throws {
+    let fixture = try makeFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let viewModel = MultiVideoPlayerViewModel(videos: fixture.videos, dataManager: fixture.library)
+    defer { viewModel.cleanup() }
+
+    #expect(viewModel.directorLayout == nil)
+    #expect(viewModel.tileFrames == MultiViewStageLayout.gridFrames(rows: [[0, 1], [2]], count: 3))
+
+    viewModel.setAutoDirectorEnabled(true)
+    #expect(viewModel.directorLayout == .single(playerIndex: 0), "まだ誰も話していなければ 1 番から")
+    #expect(viewModel.vocalEnvelopes.count == 3, "声の解析を始める")
+    #expect(viewModel.tileFrames[0].height > viewModel.tileFrames[1].height)
+
+    // 無音のあいだは並びを変えない。
+    viewModel.tickDirector(timestamp: 100)
+    #expect(viewModel.directorLayout == .single(playerIndex: 0))
+
+    viewModel.setAutoDirectorEnabled(false)
+    #expect(viewModel.directorLayout == nil)
+    #expect(viewModel.tileFrames == MultiViewStageLayout.gridFrames(rows: [[0, 1], [2]], count: 3))
+  }
+
+  @Test("声紋レーダー：レーンの高さは dB から 0〜1 に収まる（#151）")
+  func voiceLaneHeightIsClamped() {
+    #expect(MultiVideoPlayerViewModel.laneHeight(decibels: -80) == 0)
+    #expect(MultiVideoPlayerViewModel.laneHeight(decibels: -30) == 0.5)
+    #expect(MultiVideoPlayerViewModel.laneHeight(decibels: 6) == 1)
+  }
 }
