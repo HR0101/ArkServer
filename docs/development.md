@@ -80,6 +80,7 @@ npm run typecheck
 | 取り込み動画 | `~/Movies/MacVideoServerData/Videos/` |
 | サムネイル | `~/Movies/MacVideoServerData/Thumbnails/` |
 | プロキシ（一時） | `~/Movies/MacVideoServerData/Proxies/` |
+| HLS セグメント（一時・上限 1 GiB・サーバー起動時に消去） | `~/Movies/MacVideoServerData/HLS/` |
 | 差分検出のフレーム指紋 | `~/Movies/MacVideoServerData/VariantSignatures.json`（作り直せるので消しても可） |
 | 視聴位置・履歴・お気に入り（クライアント共有） | `~/Movies/MacVideoServerData/websync.sqlite`（1世代前は `websync.backup.sqlite`．JSON に戻すと `websync.json`） |
 | ダウンロード取込先 | `~/Downloads/VideoServerForMac_Media/` |

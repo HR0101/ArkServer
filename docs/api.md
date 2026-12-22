@@ -15,6 +15,7 @@ iPhone アプリやブラウザ UI が使っている HTTP API の一覧です�
   - [Mac リモコン再生](#mac-リモコン再生)
   - [手元の端末との連携（Mac リモコンの拡張）](#手元の端末との連携mac-リモコンの拡張)
   - [サーバー制御](#サーバー制御)
+  - [ローカル MCP（AI クライアント向け）](#ローカル-mcpai-クライアント向け)
 - [認証とセキュリティ](#認証とセキュリティ)
 
 ## 認証ポリシー
@@ -55,6 +56,8 @@ PIN 認証が有効なときは，**次の 5 ルートを除く全エンドポ�
 | GET | `/video/:id` | 動画・画像ストリーム配信（Range 対応・`?q=original\|1080p`・`?pin=` 可．プロキシがあれば優先） |
 | GET | `/video/:id/subtitle` | 動画の隣の字幕ファイル（`.srt` / `.vtt`。`.ja.srt` など言語つきも）を WebVTT（`text/vtt`）にして返す。元のファイルを動かさずに取り込んだ動画だけが対象で，字幕が無い・読めないときは 404 |
 | GET | `/video/:id/prepare` | 1080p プロキシのオンデマンド生成と進捗取得（`?q=1080p`・JSON `{state, progress}`） |
+| GET | `/hls/:id/master.m3u8` | オンデマンド HLS（fMP4）のマスタープレイリスト（`application/vnd.apple.mpegurl`）．元の解像度を超えない段（`1080p` / `720p` / `480p`．H.264 + AAC）を並べる．URI は相対．写真・元ファイルが無い動画は 404．詳しくは[オンデマンド HLS](#オンデマンド-hls) |
+| GET | `/hls/:id/:variant/:file` | 段ごとのファイル．`:file` は `playlist.m3u8`（VOD のメディアプレイリスト，4 秒ごと）／`init.mp4`（初期化セグメント）／`seg_N.m4s`（N 番目のセグメント．求められた時にその場で変換）．変換が間に合わなければ 503（`Retry-After: 2`），範囲外の番号や元より大きい段は 404．Range 対応 |
 | GET | `/thumbnail/:id` | サムネイル JPEG（`?time=秒` で 1 秒単位丸め・`?original=true`・`?max=400..3000`・`?pin=` 可） |
 
 ### ライブラリ操作・削除
@@ -109,6 +112,32 @@ Mac で再生中の動画を，手元の端末（ブラウザ UI の「Mac リ�
 |---|---|---|---|
 | GET | `/server/status` | 通常保護 | 稼働時間（`uptime`）やアップロード上限（`maxUploadBytes`）を取得（JSON） |
 | POST | `/server/shutdown` | **削除系保護** | HTTP サーバーを完全終了 |
+
+### ローカル MCP（AI クライアント向け）
+
+| メソッド | パス | 認可 | 説明 |
+|---|---|---|---|
+| POST | `/mcp` | 通常保護 | [MCP](https://modelcontextprotocol.io/)（Model Context Protocol）の JSON-RPC 2.0 メッセージを 1 件受け取り，`application/json` で応答する（Streamable HTTP の JSON 応答のみ．セッション ID・SSE はなし）．通知（`id` なし）は本文なしの `202`．道具は読み取りだけ：`search_library`（ファイル名で検索），`list_albums`，`get_media_lineage`（派生メディアの元動画と区間），`export_timeline`（レシピを FCPXML / EDL で返す．素材はファイル名だけで，Mac のファイルの場所は含めない）．リソース：`arkserver://library/summary`，`arkserver://lineage/records` |
+| GET | `/mcp` | 通常保護 | サーバーからの通知の経路（SSE）は持たないため，常に `405`（`Allow: POST`） |
+
+PIN は `X-Auth-PIN` か `Authorization: Bearer <PIN>` で渡します．たとえば Claude Code からは次のように登録します（同じ Mac なら `localhost`，LAN の別の Mac からは Mac の IP アドレスか `<名前>.local`）．
+
+```bash
+claude mcp add --transport http ark http://localhost:8080/mcp --header "X-Auth-PIN: <PIN>"
+```
+
+ポート番号は Mac アプリのサーバー画面に出ているものを使います．ほかの API と同じく LAN 内・平文 HTTP 前提で，Host / Origin の検証も同じように効きます．
+
+---
+
+## オンデマンド HLS
+
+ブラウザが再生できない形式（HEVC・ProRes・AVI など）や遅い回線でも見られるよう，動画を HLS（fMP4）でその場で変換して配信します（#131）．Safari（macOS・iPhone）は `<video src="/hls/:id/master.m3u8">` でそのまま再生できます．
+
+- **変換は求められた分だけ**：セグメントを求められた時に，その位置から変換を始めます．プレイヤーが求めた位置の 4 本先まで作ったら止まり，30 秒求められなければ終わります．シークすると，その位置から変換し直します．同時に動かす変換は 3 本までで，超えたら最も長く求められていないものを止めます．
+- **1080p プロキシとの違い**：プロキシ（`/video/:id/prepare`）はサーバー全体で 1 本しか持てず，ほかの端末が生成すると置き換わります．HLS は動画ごと・段ごとに別々に作るので，ほかの端末の再生を壊しません．
+- **ストレージ**：セグメントは `~/Movies/MacVideoServerData/HLS/<動画ID>/<段>/` に置き，合計 1 GiB を超えたら最後に使ってから長いものから消します．サーバーを起動するたびに全部消します．
+- **認証**：ほかのルートと同じく `X-Auth-PIN` ヘッダか `pin` Cookie で認可します（`?pin=` は受け付けません）．プレイリストの URI は相対なので，ブラウザはプレイリストと同じオリジンへ Cookie を付けてセグメントを取りに来ます．アプリから使うときは，プレイリスト・セグメントのすべての取得にヘッダか Cookie を付けてください．
 
 ---
 

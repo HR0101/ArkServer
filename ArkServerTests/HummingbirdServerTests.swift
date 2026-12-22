@@ -67,9 +67,12 @@ final class HummingbirdServerTests: XCTestCase {
     let generatedThumbnail = LockedBox<Data?>(Data("JPEGDATA".utf8))
     let proxyStatus = LockedBox(ProxyPrepareStatus(state: "ready", progress: 0, message: nil))
     let importedContents = LockedBox<[String]>([])
+    /// オンデマンド HLS（#131）．本物を使い，キャッシュは一時ディレクトリに置く．
+    let hls: OnDemandHLSManager
 
     init() {
       root = FileManager.default.temporaryDirectory.appendingPathComponent("hb-media-\(UUID().uuidString)")
+      hls = OnDemandHLSManager(rootURL: root.appendingPathComponent("hls"))
       storage = MediaStorageURLs(
         video: root.appendingPathComponent("videos"),
         download: root.appendingPathComponent("downloads"),
@@ -81,7 +84,10 @@ final class HummingbirdServerTests: XCTestCase {
       }
     }
 
-    deinit { try? FileManager.default.removeItem(at: root) }
+    deinit {
+      hls.cancelAll()
+      try? FileManager.default.removeItem(at: root)
+    }
 
     func record(_ call: String) { calls.value.append(call) }
 
@@ -106,7 +112,8 @@ final class HummingbirdServerTests: XCTestCase {
           importedContents.value.append(text)
           record("import \(filename) \(albumID.uuidString)")
         },
-        shutdown: { [self] in record("shutdown") }
+        shutdown: { [self] in record("shutdown") },
+        hls: hls
       )
     }
   }
@@ -587,6 +594,47 @@ final class HummingbirdServerTests: XCTestCase {
     }
   }
 
+  /// ローカル MCP（#137）．ほかの API と同じ PIN 認証と Host/Origin 検証を通り，JSON-RPC を JSON で返す．
+  func testMCPRequiresPINAndAnswersJSONRPC() async throws {
+    try await withServer { server in
+      let initialize = #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#
+      let anonymous = try await send(server, method: "POST", path: "/mcp", body: initialize)
+      XCTAssertEqual(anonymous.status, 401)
+
+      let crossOrigin = try await send(
+        server, method: "POST", path: "/mcp",
+        headers: Self.pinHeader.merging(["Origin": "http://evil.example"]) { $1 }, body: initialize
+      )
+      XCTAssertEqual(crossOrigin.status, 403)
+
+      let reply = try await send(server, method: "POST", path: "/mcp", headers: Self.pinHeader, body: initialize)
+      XCTAssertEqual(reply.status, 200)
+      XCTAssertEqual(reply.headers["content-type"], "application/json")
+      let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(reply.body.utf8)) as? [String: Any])
+      XCTAssertEqual((object["result"] as? [String: Any])?["protocolVersion"] as? String, "2025-06-18")
+
+      // Authorization: Bearer <PIN> でも通る（MCP クライアントの一般的な渡し方）．
+      let bearer = try await send(
+        server, method: "POST", path: "/mcp",
+        headers: ["Authorization": "Bearer \(Self.testPIN)"],
+        body: #"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#
+      )
+      XCTAssertEqual(bearer.status, 200)
+      XCTAssertTrue(bearer.body.contains("search_library"))
+
+      let notification = try await send(
+        server, method: "POST", path: "/mcp", headers: Self.pinHeader,
+        body: #"{"jsonrpc":"2.0","method":"notifications/initialized"}"#
+      )
+      XCTAssertEqual(notification.status, 202)
+      XCTAssertEqual(notification.body, "")
+
+      let stream = try await send(server, path: "/mcp", headers: Self.pinHeader)
+      XCTAssertEqual(stream.status, 405)
+      XCTAssertEqual(stream.headers["allow"], "POST")
+    }
+  }
+
   func testAlbumsListsCountsWithoutTrashedVideos() async throws {
     try await withServer { server in
       let seeded = seedLibrary(server)
@@ -1047,6 +1095,59 @@ final class HummingbirdServerTests: XCTestCase {
       XCTAssertEqual(reply.headers["content-type"], "video/mp4")
       XCTAssertEqual(reply.body.count, 1000)
       XCTAssertTrue(reply.body.hasPrefix("0123456789"))
+    }
+  }
+
+  /// オンデマンド HLS（#131）。プレイリストとセグメントを返す。認可はヘッダか Cookie で，`?pin=` は受け付けない。
+  func testHLSRoutesServePlaylistsAndSegmentsWithHeaderOrCookieAuth() async throws {
+    try await withServer { server in
+      let name = "hls-source.mp4"
+      try await OnDemandHLSManagerTests.writeSmallVideo(to: server.media.storage.video.appendingPathComponent(name), seconds: 6)
+      let item = VideoItem(
+        id: UUID(), originalFilename: name, internalFilename: name, duration: 6, importDate: Date(),
+        creationDate: nil, fileHash: "h"
+      )
+      server.library.snapshot.value = LibrarySnapshotData(videos: [item], albums: [])
+      let base = "/hls/\(item.id.uuidString)"
+
+      let master = try await send(server, path: base + "/master.m3u8", headers: Self.pinHeader)
+      XCTAssertEqual(master.status, 200)
+      XCTAssertEqual(master.headers["content-type"], "application/vnd.apple.mpegurl")
+      XCTAssertEqual(master.headers["cache-control"], "no-cache")
+      XCTAssertTrue(master.body.contains("\n480p/playlist.m3u8\n"))
+
+      // ブラウザは Cookie で取りに来る
+      let media = try await send(server, path: base + "/480p/playlist.m3u8", headers: ["Cookie": "pin=\(Self.testPIN)"])
+      XCTAssertEqual(media.status, 200)
+      XCTAssertTrue(media.body.contains("#EXT-X-MAP:URI=\"init.mp4\""))
+      XCTAssertTrue(media.body.contains("seg_1.m4s"))
+      XCTAssertFalse(media.body.contains("seg_2.m4s"))
+
+      let initSegment = try await send(server, path: base + "/480p/init.mp4", headers: ["Cookie": "pin=\(Self.testPIN)"])
+      XCTAssertEqual(initSegment.status, 200)
+      XCTAssertEqual(initSegment.headers["content-type"], "video/mp4")
+      let segment = try await send(server, path: base + "/480p/seg_0.m4s", headers: ["Cookie": "pin=\(Self.testPIN)"])
+      XCTAssertEqual(segment.status, 200)
+      XCTAssertEqual(segment.headers["content-type"], "video/mp4")
+      XCTAssertTrue(segment.body.contains("moof"))
+
+      // PIN なし・`?pin=` は 401
+      let anonymous = try await send(server, path: base + "/master.m3u8")
+      XCTAssertEqual(anonymous.status, 401)
+      let queryPIN = try await send(server, path: base + "/480p/seg_0.m4s?pin=\(Self.testPIN)")
+      XCTAssertEqual(queryPIN.status, 401)
+
+      // 範囲外の番号・元より大きい段・不正な名前・知らない動画は 404
+      for path in [
+        base + "/480p/seg_2.m4s",
+        base + "/1080p/playlist.m3u8",
+        base + "/480p/seg_01.m4s",
+        base + "/480p/..%2Flibrary.json",
+        "/hls/\(UUID().uuidString)/master.m3u8",
+      ] {
+        let reply = try await send(server, path: path, headers: Self.pinHeader)
+        XCTAssertEqual(reply.status, 404, path)
+      }
     }
   }
 

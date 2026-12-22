@@ -259,6 +259,10 @@ class ServerViewModel: NSObject, NetServiceDelegate {
     /// 時刻指定サムネイルのキャッシュ上限を守る掃除係。
     let thumbnailCacheTrimmer = ThumbnailCacheTrimmer()
 
+    // MARK: - オンデマンド HLS（#131）
+    /// サーバーを起動するたびに作り直す（作るときに前回のセグメントのキャッシュを消す）。
+    @ObservationIgnored private var hlsManager: OnDemandHLSManager?
+
     /// アクセスログに残すパスから認証情報を取り除く。
     /// AsyncImage / AVPlayer はヘッダーを付けられないため、クライアントはメディア取得で PIN を
     /// URLクエリで送ってくる。request.path をそのまま記録すると PIN が平文で
@@ -357,7 +361,10 @@ class ServerViewModel: NSObject, NetServiceDelegate {
 
     /// Hummingbird 版のルートが使う，動画配信・サムネイル・アップロード・プロキシ・終了への入口．
     private func makeHummingbirdMediaServices(dataManager: LibraryViewModel) -> HBMediaServices {
-        HBMediaServices(
+        hlsManager?.cancelAll()
+        let hls = OnDemandHLSManager(rootURL: dataManager.appRootURL.appendingPathComponent("HLS", isDirectory: true))
+        hlsManager = hls
+        return HBMediaServices(
             storage: {
                 MediaStorageURLs(
                     video: dataManager.videoStorageURL,
@@ -414,7 +421,8 @@ class ServerViewModel: NSObject, NetServiceDelegate {
                     self?.stopServerInternal()
                     NSApplication.shared.terminate(nil)
                 }
-            }
+            },
+            hls: hls
         )
     }
 
@@ -423,6 +431,8 @@ class ServerViewModel: NSObject, NetServiceDelegate {
     private func makeHummingbirdLibraryServices(dataManager: LibraryViewModel) -> HBLibraryServices {
         let scanner = variantScanner
         let remote = remotePlaybackSession
+        // 系譜はメインスレッドを経ずに読める写しを渡す（MCP の応答がアプリの画面に引きずられないように）。
+        let lineageSnapshot = dataManager.lineageStore.snapshotRecords
         let companionListenerCount = remotePlaybackSession.companion.listenerCount
         return HBLibraryServices(
             snapshot: { dataManager.snapshotLibrary.value },
@@ -486,6 +496,7 @@ class ServerViewModel: NSObject, NetServiceDelegate {
             remoteCommand: { command in
                 await MainActor.run { remote.perform(command) }
             },
+            lineage: { lineageSnapshot.value },
             companion: HBCompanionServices(
                 clock: { remote.companionClock.value },
                 listenerCount: { companionListenerCount.value },
@@ -571,6 +582,7 @@ class ServerViewModel: NSObject, NetServiceDelegate {
     func stopServerInternal() {
         netService?.stop(); netService = nil
         pairingTokens.revokeAll()
+        hlsManager?.cancelAll()
         let engine = hummingbirdEngine
         Task { await engine.stop() }
         // 溜まっているアクセスログを書き終える（停止・終了の直前の分を失わない）

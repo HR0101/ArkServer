@@ -758,7 +758,20 @@ function albumNameOf(v) {
  * @param {string} id
  * @param {string} [q]
  */
-function mediaURL(id, q) { return '/video/' + encodeURIComponent(id) + (q ? '?q=' + q : ''); }
+function mediaURL(id, q) {
+    // 「自動（HLS）」はサーバーがその場で変換して配信する（Safari の video 要素はそのまま再生できる）
+    if (q === 'hls') return '/hls/' + encodeURIComponent(id) + '/master.m3u8';
+    return '/video/' + encodeURIComponent(id) + (q ? '?q=' + q : '');
+}
+/** @type {boolean | null} */
+var nativeHLSSupported = null;
+/// この端末の video 要素が HLS をそのまま再生できるか（Safari・iOS）。Chrome などは hls.js が要るので対象外。
+function supportsNativeHLS() {
+    if (nativeHLSSupported === null) {
+        nativeHLSSupported = document.createElement('video').canPlayType('application/vnd.apple.mpegurl') !== '';
+    }
+    return nativeHLSSupported;
+}
 // 縦横比を保つサムネ（iOS版と同じURLなのでサーバー側のキャッシュを共有できる）
 /**
  * @param {string} id
@@ -3139,16 +3152,29 @@ function showPlaybackError(media, video) {
         ? 'ネットワークまたはファイル読み込みでエラーが発生しました。'
         : 'このブラウザは' + (extension ? extension + 'の' : '') + '映像形式またはコーデックを再生できません。';
     el('playback-error-title').textContent = '「' + cleanTitle(media.filename) + '」を再生できませんでした';
-    el('playback-error-message').textContent = detail +
-        ' 1080pへ変換すると再生できる可能性があります。変換用プロキシはサーバー全体で1本だけ保持されるため、ほかの端末が利用中のプロキシは置き換わります。';
+    el('playback-error-message').textContent = detail + (canFallBackToHLS()
+        ? ' 変換して再生すると、サーバーがその場で変換しながら配信します（ほかの端末の再生には影響しません）。'
+        : ' 1080pへ変換すると再生できる可能性があります。変換用プロキシはサーバー全体で1本だけ保持されるため、ほかの端末が利用中のプロキシは置き換わります。');
     el('playback-error-progress').textContent = '';
+    elButton('convert-btn').textContent = canFallBackToHLS() ? '変換して再生' : '1080pへ変換して再生';
     el('playback-error').classList.remove('hidden');
     setPlaybackFailed(true);
+}
+
+/// 再生できなかったとき、1080p プロキシの代わりにオンデマンド HLS へ切り替えられるか。
+/// プロキシはサーバー全体で 1 本しか持てないが、HLS は動画ごとに作るので、ほかの端末のプロキシを壊さない。
+function canFallBackToHLS() {
+    return supportsNativeHLS() && state.quality !== 'hls';
 }
 
 function prepareCurrentMedia() {
     var media = playlistFor(state.playerOrigin)[state.playerIndex];
     if (!media || isPhoto(media)) return;
+    if (canFallBackToHLS()) {
+        elSelect('quality-select').value = 'hls';
+        changeQuality('hls');
+        return;
+    }
     var button = elButton('convert-btn');
     button.disabled = true;
     el('playback-error-progress').textContent = '変換を開始しています…';
@@ -4447,6 +4473,12 @@ function bindGlobal() {
     elButton('convert-btn').addEventListener('click', prepareCurrentMedia);
     el('arrow-prev').addEventListener('click', function () { navMedia(-1); });
     el('arrow-next').addEventListener('click', function () { navMedia(1); });
+    if (supportsNativeHLS()) {
+        var hlsOption = document.createElement('option');
+        hlsOption.value = 'hls';
+        hlsOption.textContent = '自動（HLS・その場で変換）';
+        elSelect('quality-select').appendChild(hlsOption);
+    }
     elSelect('quality-select').addEventListener('change', function () { changeQuality(this.value); });
     el('trash-btn').addEventListener('click', function () { removeCurrent('standard'); });
     el('restore-btn').addEventListener('click', restoreCurrentFromTrash);

@@ -28,6 +28,8 @@ nonisolated struct HBLibraryServices: Sendable {
     var remoteSnapshot: @Sendable () -> RemotePlaybackSnapshot
     var remoteOpen: @Sendable (RemotePlaybackAPI.Open) async -> Void
     var remoteCommand: @Sendable (RemotePlaybackCommandRequest) async -> Bool
+    /// 派生メディアの系譜（#136）。ローカル MCP（`POST /mcp` #137）が読む。
+    var lineage: @Sendable () -> [MediaLineageRecord] = { [] }
     /// 手元の端末との連携（#147・#152・#153）．つながっていなければ，何も再生していない扱いになる．
     var companion: HBCompanionServices = .unavailable
 }
@@ -219,6 +221,25 @@ extension HBRouterFactory {
                 let handled = await services.remoteCommand(command)
                 return RemotePlaybackAPI.commandResult(handled: handled, snapshot: services.remoteSnapshot()).hbResponse
             }
+        }
+
+        // --- ローカル MCP（#137） ---
+        // 外部の AI クライアント（Claude Code など）向けの MCP サーバー．Streamable HTTP の JSON 応答だけに対応する．
+        // ほかの API と同じ PIN 認証（`X-Auth-PIN` か `Authorization: Bearer <PIN>`）と Host/Origin 検証を通る．
+        // 公開するのは読み取りだけの道具（検索・アルバム一覧・系譜・タイムライン書き出し）で，ライブラリは書き換えない．
+        let mcp = LocalMCPServer(librarySnapshot: services.snapshot, lineageSnapshot: services.lineage)
+        group.post("mcp") { request, _ in
+            let body = try await readBody(request, limit: maxJSONBodyBytes)
+            guard let reply = mcp.handleJSON(body) else {
+                // 通知（応答の要らないメッセージ）は，本文なしの 202 で受け付ける．
+                return Response(status: .accepted)
+            }
+            return HBResponses.json(reply, extraHeaders: [.cacheControl: "no-store"])
+        }
+
+        // サーバーから送る通知の経路（SSE）は持たない．仕様どおり 405 で「無い」と伝える．
+        group.get("mcp") { _, _ in
+            Response(status: .methodNotAllowed, headers: [.allow: "POST"])
         }
     }
 }

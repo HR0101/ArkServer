@@ -441,3 +441,31 @@ enum MediaShortcutAction: String, CaseIterable, Identifiable {
         .libraryEmptyTrash
     ]
 }
+
+// MARK: - キーの重なりの判定（#89）
+
+extension MediaShortcutAction {
+    /// 同じ画面で一緒に受け付ける動作のまとまり。まとまりの中でキーが重なると、片方が効かなくなる。
+    /// 差分切り替え再生は動画のキーもそのまま使うので、動画と差分は 1 つのまとまりにする。
+    /// 画面をまたぐ重なり（一覧の M と再生中の M など）は、同時に受け付けないので問題にしない。
+    static let conflictGroups: [[MediaShortcutAction]] = [
+        libraryActions,
+        videoActions + variantActions,
+        photoActions,
+    ]
+
+    /// まとまりの中で、2 つ以上の動作に割り当てられているキー（`rawValue`）。
+    /// 設定画面の警告と、既定の割り当てのテストの両方がこれを使う。
+    static func duplicateKeys(
+        in actions: [MediaShortcutAction],
+        keysFor: (MediaShortcutAction) -> [MediaShortcutKey]
+    ) -> Set<String> {
+        var counts: [String: Int] = [:]
+        for action in actions {
+            for rawValue in Set(keysFor(action).map(\.rawValue)) {
+                counts[rawValue, default: 0] += 1
+            }
+        }
+        return Set(counts.filter { $0.value > 1 }.keys)
+    }
+}
