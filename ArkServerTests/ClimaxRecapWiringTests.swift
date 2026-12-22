@@ -109,7 +109,7 @@ struct ClimaxRecapWiringTests {
         let long = TactileScrubberSpriteManifest.forVideo(id: UUID(), durationSeconds: 7_200, contentVersion: "a")
         #expect(long.spec.intervalSeconds == 12)
         #expect(long.tileCount <= TactileScrubberSpriteManifest.maximumTileCount + 1)
-        #expect(long.tileTimes(forSheetIndex: 1).first == 32 * 12)
+        #expect(long.tileTimes(forSheetIndex: 1).first == Double(32 * 12))
     }
 
     @Test func spriteETagChangesWithFileVersion() {
