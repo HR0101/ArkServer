@@ -20,6 +20,7 @@ final class PlaybackCoordinator {
         case continueWatching
         case history
         case trash
+        case smartAlbum(UUID)
     }
 
     struct LibraryReturnState {
