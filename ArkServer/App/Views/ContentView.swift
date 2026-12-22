@@ -351,7 +351,8 @@ struct ContentView: View {
                     case .sceneExtraction:
                         SceneExtractionView(
                             viewModel: viewModel.sceneExtraction,
-                            onClose: viewModel.closeSceneExtraction
+                            onClose: viewModel.closeSceneExtraction,
+                            onSendToMusicVideo: viewModel.sendAcceptedScenesToMusicVideo
                         )
                     case .musicVideo:
                         MusicVideoView(
