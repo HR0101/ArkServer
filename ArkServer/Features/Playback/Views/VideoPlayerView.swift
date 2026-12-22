@@ -371,6 +371,8 @@ struct VideoPlayerView: View {
     @State private var videoZoom = MarqueeZoomState()
     @State private var videoMarqueeStart: CGPoint?
     @State private var videoMarqueeCurrent: CGPoint?
+    /// 最後に囲んだ範囲（ズーム前の座標）。範囲ズームの追尾で被写体の枠に使う（#141）。
+    @State private var videoZoomSelection: CGRect?
     @AppStorage(MediaShortcutSettings.versionKey) private var shortcutSettingsVersion = 0
     /// 自動再生・リピート・シャッフル・再生速度。ViewModel が持つのと同じ実体。
     /// AppViewModel が持つ再生設定（@Observable．#109）。トグルの束縛を作るので @Bindable で持つ。
@@ -707,6 +709,9 @@ struct VideoPlayerView: View {
                             .contentShape(Rectangle())
                             .gesture(
                                 marqueeZoomGesture(start: $videoMarqueeStart, current: $videoMarqueeCurrent, containerSize: geo.size) { rect in
+                                    if rect.width > 8, rect.height > 8 {
+                                        videoZoomSelection = ZoomLoupeGeometry.contentRect(fromDisplayRect: rect, zoom: videoZoom)
+                                    }
                                     withAnimation(.easeInOut(duration: 0.2)) {
                                         videoZoom.zoom(into: rect, containerSize: geo.size)
                                     }
@@ -720,6 +725,15 @@ struct VideoPlayerView: View {
                         if let s = videoMarqueeStart, let c = videoMarqueeCurrent {
                             MarqueeRectangleShape(start: s, current: c)
                         }
+                        // ズーム中の「追尾」（#141）と「小窓」への切り出し（#142）。
+                        ZoomLoupeControls(
+                            zoom: $videoZoom,
+                            selection: videoZoomSelection,
+                            containerSize: geo.size,
+                            player: viewModel.player,
+                            fillsContainer: viewModel.videoGravity == .resizeAspectFill,
+                            videoID: viewModel.currentVideo.id
+                        )
                     }
                 }
             }
