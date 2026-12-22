@@ -39,6 +39,9 @@ final class AppViewModel {
   let watchState: WatchStateStore
   /// 自動再生・リピート・シャッフル・再生速度（端末ごとの好みなので同期しない）。
   let playbackSettings = PlaybackSettings()
+  /// 通常再生での視聴の記録（長押し早送り・見返し・お気に入りの区間，#143）。
+  /// 実体は `<保存先>/holdboost_heatmaps.json`。オートグライドと時間の予算の再生がこれを読む。
+  let heatmapStore: HoldBoostHeatmapStore
   /// シーン抽出画面の状態（画面を開くまで遅延生成 #109）。
   @ObservationIgnored private var _sceneExtraction: SceneExtractionViewModel?
   var sceneExtraction: SceneExtractionViewModel {
@@ -90,6 +93,7 @@ final class AppViewModel {
     self.webServerManager = webServerManager
     self.appSettings = appSettings
     self.watchState = WatchStateStore(store: webServerManager.syncStore)
+    self.heatmapStore = HoldBoostHeatmapStore(rootURL: dataManager.appRootURL)
 
     // ServerViewModel は @Observable（#109）。稼働中かと URL が変わるたびに，書き換わったあとの値を写す。
     ObservationChangeWatcher.watch { [weak webServerManager] in

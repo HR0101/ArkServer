@@ -409,6 +409,7 @@ struct VideoPlayerView: View {
         dataManager: LibraryViewModel,
         watchState: WatchStateStore,
         settings: PlaybackSettings,
+        heatmapStore: HoldBoostHeatmapStore,
         initialStartTime: Double? = nil
     ) {
         self.dataManager = dataManager
@@ -420,6 +421,7 @@ struct VideoPlayerView: View {
                 dataManager: dataManager,
                 watchState: watchState,
                 settings: settings,
+                heatmapStore: heatmapStore,
                 initialStartTime: initialStartTime
             )
         )
@@ -906,6 +908,14 @@ struct VideoPlayerView: View {
                 viewModel.playbackSliderEditingChanged(isEditing: isEditing)
             }
             .tint(.white.opacity(0.92))
+            // 視聴の記録の帯（#143）。記録のある動画だけに出す。
+            .overlay(alignment: .bottom) {
+                if let profile = viewModel.currentHeatmapProfile {
+                    HeatmapStripView(profile: profile)
+                        .frame(height: 3)
+                        .offset(y: 6)
+                }
+            }
             .accessibilityLabel("再生位置")
             .accessibilityValue("\(formatTime(viewModel.currentTime))、全体 \(formatTime(viewModel.duration))")
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { seekBarWidth = $0 }
@@ -999,6 +1009,24 @@ struct VideoPlayerView: View {
                 }
             }
 
+            // オートグライド（#143）と時間の予算（#149）。
+            AppChoicePicker("自動テンポ", selection: adaptiveTempoBinding) {
+                ForEach(AdaptiveTempoMode.menuChoices, id: \.self) { mode in
+                    Text(mode.title(durationSeconds: viewModel.duration)).tag(mode)
+                }
+            }
+            if let progress = viewModel.adaptiveTempo.analysisProgress {
+                Text("解析中 \(Int((progress * 100).rounded()))%")
+                    .font(.system(size: 11))
+                    .foregroundStyle(NeomorphicTheme.muted)
+            } else if viewModel.adaptiveTempo.isActive, let status = viewModel.adaptiveTempo.statusText {
+                Text(status)
+                    .font(.system(size: 11))
+                    .foregroundStyle(NeomorphicTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: 260, alignment: .leading)
+            }
+
 
             // トラックが1つしかない動画にまで選択 UI を出しても選ぶものがない。
             if viewModel.audioTracks.count > 1 {
@@ -1032,8 +1060,13 @@ struct VideoPlayerView: View {
                     Image(systemName: "captions.bubble")
                         .font(.system(size: 11, weight: .regular))
                 }
-                Text(settings.rateLabel)
-                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                if viewModel.adaptiveTempo.isActive {
+                    Text("自動")
+                        .font(.system(size: 12, weight: .medium))
+                } else {
+                    Text(settings.rateLabel)
+                        .font(.system(size: 12, weight: .medium).monospacedDigit())
+                }
             }
             .foregroundStyle(PlayerChrome.icon)
             .padding(.horizontal, 6)
@@ -1043,7 +1076,7 @@ struct VideoPlayerView: View {
         // メニューの文字がアクセントの青になるのを避け、他のボタンと同じ白にそろえる。
         .tint(PlayerChrome.icon)
         .fixedSize()
-        .help("再生速度・音声・字幕・自動再生")
+        .help("再生速度・自動テンポ・音声・字幕・自動再生")
         .accessibilityLabel("再生の設定")
     }
 
@@ -1151,6 +1184,13 @@ struct VideoPlayerView: View {
     }
 
     /// 速度の変更は ViewModel 経由。再生中のプレイヤーへ即座に効かせる必要がある。
+    private var adaptiveTempoBinding: Binding<AdaptiveTempoMode> {
+        Binding(
+            get: { viewModel.adaptiveTempo.mode },
+            set: { viewModel.setAdaptiveTempoMode($0) }
+        )
+    }
+
     private var rateBinding: Binding<Double> {
         Binding(
             get: { settings.rate },
