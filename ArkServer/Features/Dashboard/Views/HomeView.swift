@@ -45,6 +45,8 @@ struct HomeView: View {
     @Environment(AppSettings.self) private var appSettings
 
     @State private var isShowingAccessLog = false
+    /// 接続の QR を，どちらで読み取る用にするか（既定は iPhoneアプリ）。
+    @AppStorage("connect.qrTarget") private var qrTarget: ConnectQRTarget = .iPhoneApp
     @State private var isShowingStorageManager = false
     @State private var logFilter: Int = 0 // 0: 全て, 1: 動画本体, 2: サムネ, 3: その他
     /// 見出しの2行目に出す、ライブラリの規模（「動画 1,038本 · 画像 26,529枚 · アルバム 513」）。
@@ -175,8 +177,7 @@ struct HomeView: View {
                         .accessibilityLabel("ブラウザの接続先を開く")
                     }
                 }
-                browserQRRow(url: url)
-                pairingRow
+                connectQRRow(serverURL: url)
             }
         }
     }
@@ -296,30 +297,35 @@ struct HomeView: View {
         }
     }
 
-    /// iPhone アプリで読み取る QR。PIN 認証がオンなら使い捨ての合言葉を入れ，PIN を打たずに接続できる。
-    /// 合言葉は使われるか 4 分たつと替わるので，少しずつ描き直す。
-    /// スマホのカメラで読み取ると，ブラウザ版（内蔵の Web UI）が開く QR。
-    /// 中身は接続先の URL だけで，PIN は入れない。iPhoneアプリ用の QR（`pairingRow`）とは別物。
-    private func browserQRRow(url: String) -> some View {
-        SettingsRow(title: "スマホのブラウザで開く", detail: pinState.browserQRDetail) {
-            QRCodeView(text: url, size: 88)
-                .accessibilityLabel("スマホのブラウザでブラウザ版を開くためのQRコード")
+    /// 接続の QR。下の切り替えで，iPhoneアプリ用とブラウザ用を選ぶ。
+    /// - iPhoneアプリ：PIN 認証がオンなら使い捨ての合言葉を入れ，PIN を打たずに接続できる。
+    ///   合言葉は使われるか 4 分たつと替わるので，少しずつ描き直す。
+    /// - ブラウザ：接続先の URL だけを入れる。PIN は入れない（画面を見られても漏れないようにする）。
+    private func connectQRRow(serverURL: String) -> some View {
+        SettingsRow(title: qrTarget.rowTitle, detail: qrTarget.detail(pinState: pinState)) {
+            VStack(spacing: 8) {
+                TimelineView(.periodic(from: .now, by: 5)) { timeline in
+                    if let text = qrText(serverURL: serverURL, now: timeline.date) {
+                        QRCodeView(text: text, size: 88)
+                            .accessibilityLabel(qrTarget.qrAccessibilityLabel)
+                    }
+                }
+                .frame(width: 88, height: 88)
+                FlatSegmentedControl(
+                    options: ConnectQRTarget.allCases,
+                    title: { $0.optionTitle },
+                    selection: $qrTarget,
+                    width: 168
+                )
+                .accessibilityLabel("QRコードの読み取り先")
+            }
         }
     }
 
-    private var pairingRow: some View {
-        SettingsRow(
-            title: "iPhoneアプリで読み取る",
-            detail: pinState.needsPINEntry
-                ? "iPhoneアプリ専用．カメラで読み取ると，PINなしで接続できます．1回だけ使え，数分で替わります"
-                : "iPhoneアプリ専用．カメラで読み取ると，アプリが開いて接続します"
-        ) {
-            TimelineView(.periodic(from: .now, by: 5)) { timeline in
-                if let link = webServerManager.pairingURL(now: timeline.date) {
-                    QRCodeView(text: link, size: 88)
-                        .accessibilityLabel("iPhoneアプリで接続するためのQRコード")
-                }
-            }
+    private func qrText(serverURL: String, now: Date) -> String? {
+        switch qrTarget {
+        case .iPhoneApp: return webServerManager.pairingURL(now: now)
+        case .browser: return serverURL
         }
     }
 
