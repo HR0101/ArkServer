@@ -220,7 +220,7 @@ struct SceneExtractionTests {
     settings.repeatMode = .off
     settings.autoPlayNext = false
     let model = VideoPlayerViewModel(videos: [video], currentVideo: video, dataManager: library,
-      watchState: watchState, settings: settings, initialStartTime: 0.4)
+      watchState: watchState, settings: settings, heatmapStore: HoldBoostHeatmapStore(rootURL: FileManager.default.temporaryDirectory, persistenceEnabled: false), initialStartTime: 0.4)
     defer { model.cleanup() }
     model.setupPlayer()
     try await waitForLoopPlayback { model.player?.rate ?? 0 > 0 }
@@ -347,7 +347,7 @@ struct SceneExtractionTests {
       videos: [video], currentVideo: video, dataManager: library,
       watchState: WatchStateStore(store: WebSyncStore(
         rootURL: temporaryDirectory, persistenceEnabled: false
-      )), settings: settings
+      )), settings: settings, heatmapStore: HoldBoostHeatmapStore(rootURL: FileManager.default.temporaryDirectory, persistenceEnabled: false)
     )
     defer { model.cleanup() }
     model.setupPlayer()

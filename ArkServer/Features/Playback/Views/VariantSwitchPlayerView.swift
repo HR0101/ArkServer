@@ -269,6 +269,22 @@ struct VariantSwitchPlayerView: View {
                 .font(.appMicro)
                 .foregroundStyle(.white.opacity(0.7))
             }
+            if let pendingIndex = viewModel.pendingVariantIndex {
+                Label(
+                    "\(viewModel.manualSwitchGranularity.displayName)で \(pendingIndex + 1) へ",
+                    systemImage: "metronome"
+                )
+                .font(.appMicro)
+                .foregroundStyle(.white.opacity(0.85))
+            }
+            if let vocalTitle = viewModel.vocalLockReferenceTitle {
+                Label("音: \(vocalTitle)", systemImage: "music.mic")
+                    .font(.appMicro)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: 160, alignment: .leading)
+                    .foregroundStyle(.white.opacity(0.7))
+            }
             if viewModel.isAutoSwitching,
                viewModel.variantCount > 1,
                (viewModel.synchronizesSwitchesToBeats
@@ -308,6 +324,7 @@ struct VariantSwitchPlayerView: View {
                 intervalControls
             }
             beatSynchronizationControls
+            beatQuantizeControls
             audioNormalizationControls
         }
         .padding(.horizontal, 14)
@@ -334,6 +351,7 @@ struct VariantSwitchPlayerView: View {
     @ViewBuilder
     private func variantChip(index: Int, variant: VariantSwitchPlayerViewModel.Variant) -> some View {
         let isActive = index == viewModel.activeIndex
+        let isPending = index == viewModel.pendingVariantIndex
         let isMarked = viewModel.markedForDeletionIDs.contains(variant.id)
         HStack(spacing: 6) {
             // 削除モードでも、本体を押せば従来どおり切り替わる。
@@ -373,6 +391,13 @@ struct VariantSwitchPlayerView: View {
             Capsule().fill(isMarked ? Color.red.opacity(0.75)
                            : Color.primary.opacity(0.08))
         )
+        .overlay {
+            // 拍を待っている行き先は点線で囲み，押したことが伝わるようにする。
+            if isPending {
+                Capsule()
+                    .strokeBorder(Color.white.opacity(0.7), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+            }
+        }
         .overlay(alignment: .bottom) {
             Capsule()
                 .fill(isActive ? Color.white.opacity(0.85) : Color.clear)
@@ -650,6 +675,66 @@ struct VariantSwitchPlayerView: View {
         }
         .padding(.horizontal, 4)
         .opacity(viewModel.isAutoSwitching ? 1 : 0.5)
+    }
+
+    /// 手動切り替えの拍そろえと，歌声の維持 (#140)。
+    private var beatQuantizeControls: some View {
+        HStack(spacing: 10) {
+            Toggle(isOn: Bindable(viewModel).quantizesManualSwitches) {
+                Text("手動切り替えを拍にそろえる")
+                    .font(.appCaption.weight(.semibold))
+            }
+            .toggleStyle(AppToggleStyle())
+            .controlSize(.mini)
+            .help("キーやチップで選んだ差分へ，押した瞬間ではなく次の拍（または小節頭）で切り替えます．拍が分からないときはすぐ切り替えます．")
+
+            if viewModel.quantizesManualSwitches {
+                AppChoicePicker(
+                    "待つ位置",
+                    selection: Bindable(viewModel).manualSwitchGranularity
+                ) {
+                    ForEach(BeatQuantizeGranularity.allCases, id: \.self) { granularity in
+                        Text(granularity.displayName).tag(granularity)
+                    }
+                }
+                .labelsHidden()
+                .controlSize(.small)
+                .fixedSize()
+
+                if viewModel.isAnalyzingBeats {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("拍を解析中（その間はすぐ切り替えます）")
+                        .font(.appCaption)
+                        .foregroundStyle(.secondary)
+                } else if viewModel.beatAnalysisCompleted, viewModel.detectedBeatCount == 0 {
+                    Text("拍を検出できないため，すぐ切り替えます")
+                        .font(.appCaption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Divider().frame(height: 18)
+
+            Toggle(isOn: Bindable(viewModel).locksVocalToReference) {
+                Text("歌声を維持")
+                    .font(.appCaption.weight(.semibold))
+            }
+            .toggleStyle(AppToggleStyle())
+            .controlSize(.mini)
+            .help("入れた時点で表示している差分の音を鳴らし続け，切り替えるのは絵だけにします．歌声が途中で途切れたり別の版に入れ替わったりしません．")
+
+            if let vocalTitle = viewModel.vocalLockReferenceTitle {
+                Label(vocalTitle, systemImage: "music.mic")
+                    .font(.appCaption)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer()
+        }
+        .padding(.horizontal, 4)
     }
 
     /// 上下限は互いを押し合うので、`Binding` を直に持たせず必ずビューモデルの設定メソッドを通す。

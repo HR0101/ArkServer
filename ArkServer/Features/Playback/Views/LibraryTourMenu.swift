@@ -25,7 +25,7 @@ struct LibraryTourMenu: View {
     .buttonStyle(.quiet)
     .toolbarButton()
     .accessibilityIdentifier("library.tour.open")
-    .help("チャンネル・気分ミックス・時間指定・ストック・プレビュー巡回・シーン再生")
+    .help("チャンネル・気分ミックス・時間指定・ストック・プレビュー巡回・シーン再生・おまかせリミックス")
     .disabled(videos.isEmpty)
     .popover(isPresented: $isPanelPresented, arrowEdge: .bottom) {
       LibraryTourSelectionPanel(videos: videos, dataManager: dataManager, beforePlay: beforePlay) {
@@ -59,7 +59,7 @@ private struct LibraryTourSelectionPanel: View {
 
   private var optionCount: Int {
     switch panelPage {
-    case .overview: return 7
+    case .overview: return 8
     case .mood: return PlaybackTourSession.Mood.allCases.count
     case .duration: return Self.durationChoices.count
     }
@@ -83,7 +83,7 @@ private struct LibraryTourSelectionPanel: View {
 
   private var panelHeight: CGFloat {
     switch panelPage {
-    case .overview: return 548
+    case .overview: return 600
     case .mood: return 316
     case .duration: return 328
     }
@@ -200,6 +200,7 @@ private struct LibraryTourSelectionPanel: View {
       }
       optionGroup("採用した区間を楽しむ") {
         optionRow(6, title: "シーンシャッフル", detail: "シーン抽出で採用した区間を再生", symbol: "film.stack")
+        optionRow(7, title: "おまかせリミックス", detail: "見直し・保存した好みの場面を約3分に", symbol: "wand.and.stars")
       }
     }
   }
@@ -343,6 +344,11 @@ private struct LibraryTourSelectionPanel: View {
       case 5: startPreview(seconds: 30)
       case 6:
         start { try PlaybackTourSession.scenes(videos: videos, urlForVideo: dataManager.fileURL) }
+      case 7:
+        start {
+          try PlaybackTourSession.autoRemix(videos: videos, urlForVideo: dataManager.fileURL,
+            favoriteIDs: watchState.favoriteIDs, events: WatchBehaviorStore.load())
+        }
       default: break
       }
     case .mood:

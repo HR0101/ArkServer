@@ -8,7 +8,10 @@ import Vision
 
 /// Vision (`VNTrackObjectRequest`) を用いて MarqueeZoom 領域を 15〜20fps で追尾し、
 /// EMA スムージングおよび低信頼度時の静止フォールバックを行う仮想カメラエンジン (#141)。
-final class MagneticFocusTracker {
+///
+/// Vision の推論はメインスレッドで回すと再生画面がもたつくので、`MagneticFocusSession` が
+/// 専用の直列キューからだけ呼ぶ。そのためメインアクターに縛らない（同時に複数のスレッドからは触らない）。
+nonisolated final class MagneticFocusTracker: @unchecked Sendable {
     struct TrackedCameraOutput: Equatable, Sendable {
         let normalizedRect: CGRect
         let scale: CGFloat
@@ -62,8 +65,11 @@ final class MagneticFocusTracker {
     }
 
     /// `CVPixelBuffer` から追尾矩形を更新（推論間隔未満の呼び出しは間引く）。
+    /// `orientation` は動画トラックの向き（縦撮りの動画などは画素の並びと表示の向きが違う）。
+    /// 矩形はその向きを直した後の画像に対する正規化座標（左下原点）でやり取りする。
     func processPixelBuffer(
         _ pixelBuffer: CVPixelBuffer,
+        orientation: CGImagePropertyOrientation = .up,
         timestampSeconds: TimeInterval,
         containerSize: CGSize
     ) -> TrackedCameraOutput {
@@ -71,10 +77,12 @@ final class MagneticFocusTracker {
             return Self.cameraOutput(for: smoothedRect, containerSize: containerSize, active: false, confidence: 0)
         }
 
-        if timestampSeconds - lastInferenceTime >= inferenceIntervalSeconds {
+        let elapsed = timestampSeconds - lastInferenceTime
+        // 巻き戻しのシークで時刻が戻ったときも推論する（戻った分を待つと追尾が止まったままになる）。
+        if elapsed >= inferenceIntervalSeconds || elapsed < 0 {
             lastInferenceTime = timestampSeconds
             do {
-                try sequenceHandler.perform([trackingRequest], on: pixelBuffer)
+                try sequenceHandler.perform([trackingRequest], on: pixelBuffer, orientation: orientation)
                 if let result = trackingRequest.results?.first as? VNDetectedObjectObservation {
                     return applyObservation(
                         boundingBox: result.boundingBox,

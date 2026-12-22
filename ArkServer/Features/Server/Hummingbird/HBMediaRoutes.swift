@@ -24,6 +24,12 @@ nonisolated struct HBMediaServices: Sendable {
     var importUpload: @Sendable (_ tempURL: URL, _ albumID: UUID, _ filename: String) -> Void
     /// アプリを終了する（応答を返したあとに行う）．
     var shutdown: @Sendable () -> Void
+    /// オンデマンド HLS（#131）．nil なら `/hls/...` は 404．
+    var hls: OnDemandHLSManager? = nil
+    /// スマホの全画面スクラブ用のスプライトシート（JPEG）を作る（#146）．テストでは差し替える．
+    var generateScrubberSprite: @Sendable (_ fileURL: URL, _ manifest: TactileScrubberSpriteManifest, _ sheetIndex: Int) async -> Data? = { fileURL, manifest, sheetIndex in
+        await ScrubberSpriteRenderer.coordinatedRender(fileURL: fileURL, manifest: manifest, sheetIndex: sheetIndex)
+    }
 }
 
 // MARK: - 補助
@@ -56,6 +62,15 @@ private extension Response {
             status: status,
             headers: [.contentType: "image/jpeg", .cacheControl: cacheControl],
             body: .init(byteBuffer: ByteBuffer(bytes: data))
+        )
+    }
+
+    /// HLS のプレイリスト．中身は同じ URL でも変わりうる（段の選び方を変えたときなど）ので，キャッシュさせない．
+    static func hlsPlaylist(_ text: String) -> Response {
+        Response(
+            status: .ok,
+            headers: [.contentType: "application/vnd.apple.mpegurl", .cacheControl: "no-cache"],
+            body: .init(byteBuffer: ByteBuffer(string: text))
         )
     }
 }
@@ -116,9 +131,70 @@ extension HBRouterFactory {
             try await thumbnail(request: request, context: context, library: library, media: media)
         }
 
+        // スマホの全画面スクラブ（#146）．目録と，格子状にコマを並べたシート画像．
+        group.get("video/:id/scrubber") { _, context in
+            scrubberManifest(context: context, library: library, media: media)
+        }
+
+        group.get("video/:id/scrubber/:sheet") { request, context in
+            try await scrubberSheet(request: request, context: context, library: library, media: media)
+        }
+
         group.post("upload") { request, context in
             try await upload(request: request, context: context, library: library, media: media)
         }
+
+        // --- オンデマンド HLS（#131）．認証はほかのルートと同じ（ヘッダか Cookie）．
+        // プレイリストの URI は相対なので，プレイヤーは同じオリジンへ Cookie を付けて取りに来る．
+        group.get("hls/:id/master.m3u8") { _, context in
+            guard let target = hlsTarget(context: context, library: library, media: media),
+                  let text = await target.manager.masterPlaylist(mediaID: target.videoID, sourceURL: target.sourceURL) else {
+                return APIResponse.notFound.hbResponse
+            }
+            return Response.hlsPlaylist(text)
+        }
+
+        group.get("hls/:id/:variant/:file") { request, context in
+            guard let target = hlsTarget(context: context, library: library, media: media),
+                  let variant = context.parameters.get("variant"),
+                  let name = context.parameters.get("file").flatMap(HLSFileName.init) else {
+                return APIResponse.notFound.hbResponse
+            }
+            if name == .mediaPlaylist {
+                guard let text = await target.manager.mediaPlaylist(
+                    mediaID: target.videoID, variant: variant, sourceURL: target.sourceURL
+                ) else {
+                    return APIResponse.notFound.hbResponse
+                }
+                return Response.hlsPlaylist(text)
+            }
+            switch await target.manager.file(mediaID: target.videoID, variant: variant, name: name, sourceURL: target.sourceURL) {
+            case .file(let url):
+                return try await serveFile(at: url, request: request, context: context, mimeType: "video/mp4")
+            case .notFound:
+                return APIResponse.notFound.hbResponse
+            case .unavailable:
+                // 変換が間に合わない．プレイヤーは少し待ってから取り直す．
+                return HBResponses.jsonError("hls_unavailable", status: .serviceUnavailable, extraHeaders: [HTTPField.Name("Retry-After")!: "2"])
+            }
+        }
+    }
+
+    /// `/hls/:id/...` の対象（動画の ID と元ファイル）．写真・見つからない動画は nil．
+    private static func hlsTarget(
+        context: ArkRequestContext,
+        library: HBLibraryServices,
+        media: HBMediaServices
+    ) -> (manager: OnDemandHLSManager, videoID: UUID, sourceURL: URL)? {
+        guard let manager = media.hls,
+              let videoID = context.parameters.get("id").flatMap(UUID.init(uuidString:)),
+              let item = library.snapshot().videos.first(where: { $0.id == videoID }) else { return nil }
+        guard case .video = item.mediaType else { return nil }
+        let storage = media.storage()
+        guard let url = LibraryViewModel.resolveFileURL(for: item, videoStorageURL: storage.video, downloadStorageURL: storage.download) else {
+            return nil
+        }
+        return (manager, videoID, url)
     }
 
     /// 削除系・終了（削除系の PIN 認証つきのグループ）．
@@ -211,12 +287,12 @@ extension HBRouterFactory {
     // MARK: ファイル配信
 
     /// ファイルを配信する．`Range` があれば 206，無ければ全体を返す．中身は塊ごとに読んで流す（全体をメモリに載せない）．
-    private static func serveFile(at url: URL, request: Request, context: ArkRequestContext) async throws -> Response {
+    private static func serveFile(at url: URL, request: Request, context: ArkRequestContext, mimeType: String? = nil) async throws -> Response {
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
               let size = attributes[.size] as? UInt64 else {
             return APIResponse.internalError.hbResponse
         }
-        let mime = MimeType.forPath(url.path)
+        let mime = mimeType ?? MimeType.forPath(url.path)
 
         if let rangeHeader = request.headers[.range], let (start, end) = RangeHeader.parse(rangeHeader, totalSize: size) {
             let body = try await fileIO.loadFile(
@@ -306,6 +382,80 @@ extension HBRouterFactory {
         }
         guard let data = await firstResult(of: generation, within: thumbnailWait) else { return placeholder() }
         return .jpeg(data, cacheControl: cacheable)
+    }
+
+    // MARK: フィルムストリップ（#146）
+
+    /// 動画と実ファイルを引き，目録を作る．写真・不明な ID・実ファイルが無いものは nil．
+    private static func scrubberSource(
+        context: ArkRequestContext,
+        library: HBLibraryServices,
+        media: HBMediaServices
+    ) -> (manifest: TactileScrubberSpriteManifest, fileURL: URL)? {
+        guard let videoID = context.parameters.get("id").flatMap(UUID.init(uuidString:)),
+              let item = library.snapshot().videos.first(where: { $0.id == videoID }),
+              item.mediaType == .video, !item.isInTrash else { return nil }
+        let storage = media.storage()
+        guard let fileURL = LibraryViewModel.resolveFileURL(
+            for: item, videoStorageURL: storage.video, downloadStorageURL: storage.download
+        ) else { return nil }
+        return (ScrubberSpriteAPI.manifest(for: item, fileURL: fileURL), fileURL)
+    }
+
+    private static func scrubberManifest(
+        context: ArkRequestContext,
+        library: HBLibraryServices,
+        media: HBMediaServices
+    ) -> Response {
+        guard let source = scrubberSource(context: context, library: library, media: media) else {
+            return APIResponse.notFound.hbResponse
+        }
+        // 目録は軽いので毎回作る（ファイルを差し替えたら版が変わる）．
+        return APIResponse.json(
+            (try? JSONEncoder().encode(ScrubberSpriteAPI.response(for: source.manifest))) ?? Data(),
+            noStore: true
+        ).hbResponse
+    }
+
+    private static func scrubberSheet(
+        request: Request,
+        context: ArkRequestContext,
+        library: HBLibraryServices,
+        media: HBMediaServices
+    ) async throws -> Response {
+        guard let source = scrubberSource(context: context, library: library, media: media),
+              let sheetIndex = ScrubberSpriteAPI.sheetIndex(context.parameters.get("sheet"), manifest: source.manifest) else {
+            return APIResponse.notFound.hbResponse
+        }
+        let eTag = source.manifest.eTag(forSheetIndex: sheetIndex)
+        // 版が変わらない限り中身は同じなので長く持たせ，再訪時は ETag で確かめる．
+        let cacheControl = "max-age=86400"
+        if ScrubberSpriteAPI.isNotModified(ifNoneMatch: request.headers[.ifNoneMatch], eTag: eTag) {
+            return Response(status: .notModified, headers: [.eTag: eTag, .cacheControl: cacheControl])
+        }
+
+        let directory = media.storage().thumbnail.appendingPathComponent(ScrubberSpriteAPI.cacheDirectoryName, isDirectory: true)
+        let cacheURL = directory.appendingPathComponent(ScrubberSpriteAPI.cacheFileName(manifest: source.manifest, sheetIndex: sheetIndex))
+        func sheetResponse(_ data: Data) -> Response {
+            var response = Response.jpeg(data, cacheControl: cacheControl)
+            response.headers[.eTag] = eTag
+            return response
+        }
+        if let cached = try? Data(contentsOf: cacheURL) {
+            return sheetResponse(cached)
+        }
+
+        // 作り終わるまで接続を握るので，サムネイルと同じ同時数の制限に従う．混んでいたら 503 で後から取り直させる．
+        guard media.thumbnailLimiter.tryEnter() else {
+            return Response(status: .serviceUnavailable, headers: [.retryAfter: "1", .cacheControl: "no-store"])
+        }
+        defer { media.thumbnailLimiter.leave() }
+        guard let data = await media.generateScrubberSprite(source.fileURL, source.manifest, sheetIndex) else {
+            return APIResponse.internalError.hbResponse
+        }
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try? data.write(to: cacheURL, options: .atomic)
+        return sheetResponse(data)
     }
 
     /// `task` の結果か，`timeout` の経過（nil）の，早いほうを返す．`task` 自体は中断しない．

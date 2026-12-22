@@ -13,6 +13,8 @@ nonisolated struct SpriteSheetSpec: Equatable, Sendable {
     let intervalSeconds: Double
 
     var tilesPerSheet: Int { max(1, columns * rows) }
+    var sheetWidth: Int { max(1, columns) * tileWidth }
+    var sheetHeight: Int { max(1, rows) * tileHeight }
 }
 
 /// 特定タイムスタンプに対応するスプライトシート番号と切り出し座標。
@@ -20,37 +22,85 @@ nonisolated struct SpriteTileCoordinate: Equatable, Sendable {
     let sheetIndex: Int
     let column: Int
     let row: Int
+    /// シート画像の左上を原点にした切り出し位置（画像座標．y は下向き）。
     let cropRect: CGRect
     let alignedSeconds: Double
 }
 
-/// Tactile Scrubber のフィルムストリップ配信・ピンチ拡大ウィンドウ・pointerup 確定を管理する純粋モデル (#146)。
+/// スマホの全画面スクラブ（フィルムストリップ）に配るスプライトシートの目録 (#146)。
+///
+/// `GET /video/:id/scrubber` が JSON にして返し，`GET /video/:id/scrubber/:sheet` が
+/// 同じ目録に従ってシート画像を作る。どちらも同じ値から計算するので，コマの位置がずれない。
 nonisolated struct TactileScrubberSpriteManifest: Equatable, Sendable {
+    /// 長い動画でもシートが増えすぎないよう，1 本あたりのコマ数をこの数までに抑える（間隔を広げる）。
+    static let maximumTileCount = 640
+    static let defaultSpec = SpriteSheetSpec(
+        columns: 8,
+        rows: 4,
+        tileWidth: 160,
+        tileHeight: 90,
+        intervalSeconds: 2.0
+    )
+
     let videoID: UUID
     let durationSeconds: Double
     let spec: SpriteSheetSpec
-    let waveformBins: [Double]
+    /// 元ファイルの版（更新日時・大きさなど）。差し替えたら ETag が変わり，古いシートを使い回さない。
+    let contentVersion: String
 
     init(
         videoID: UUID,
         durationSeconds: Double,
-        spec: SpriteSheetSpec = SpriteSheetSpec(
-            columns: 8,
-            rows: 4,
-            tileWidth: 160,
-            tileHeight: 90,
-            intervalSeconds: 2.0
-        ),
-        waveformBins: [Double] = []
+        spec: SpriteSheetSpec = TactileScrubberSpriteManifest.defaultSpec,
+        contentVersion: String = ""
     ) {
         self.videoID = videoID
-        self.durationSeconds = max(durationSeconds, 0)
+        self.durationSeconds = durationSeconds.isFinite ? max(durationSeconds, 0) : 0
         self.spec = spec
-        self.waveformBins = waveformBins.map { min(max($0, 0), 1) }
+        self.contentVersion = contentVersion
+    }
+
+    /// 動画の長さに合わせて間隔を決めた目録。短い動画は 2 秒ごと，長い動画はコマ数が上限に収まる間隔にする。
+    static func forVideo(id: UUID, durationSeconds: Double, contentVersion: String) -> TactileScrubberSpriteManifest {
+        let base = defaultSpec
+        let duration = durationSeconds.isFinite ? max(durationSeconds, 0) : 0
+        let interval = max(base.intervalSeconds, (duration / Double(maximumTileCount)).rounded(.up))
+        let spec = SpriteSheetSpec(
+            columns: base.columns,
+            rows: base.rows,
+            tileWidth: base.tileWidth,
+            tileHeight: base.tileHeight,
+            intervalSeconds: interval
+        )
+        return TactileScrubberSpriteManifest(
+            videoID: id,
+            durationSeconds: duration,
+            spec: spec,
+            contentVersion: contentVersion
+        )
+    }
+
+    private var interval: Double { max(spec.intervalSeconds, 0.25) }
+
+    /// 全コマ数（先頭 0 秒のコマを含む）。長さ 0 でも 1 コマは作る。
+    var tileCount: Int {
+        max(1, Int((durationSeconds / interval).rounded(.down)) + 1)
+    }
+
+    var sheetCount: Int {
+        (tileCount + spec.tilesPerSheet - 1) / spec.tilesPerSheet
+    }
+
+    /// シートに入るコマの時刻（動画の長さを超えるコマは含めない）。範囲外のシートは空。
+    func tileTimes(forSheetIndex sheetIndex: Int) -> [Double] {
+        guard sheetIndex >= 0, sheetIndex < sheetCount else { return [] }
+        let first = sheetIndex * spec.tilesPerSheet
+        let last = min(first + spec.tilesPerSheet, tileCount)
+        return (first..<last).map { min(Double($0) * interval, durationSeconds) }
     }
 
     func eTag(forSheetIndex sheetIndex: Int) -> String {
-        let seed = "\(videoID.uuidString)-\(sheetIndex)-\(spec.columns)x\(spec.rows)-\(spec.tileWidth)x\(spec.tileHeight)-\(spec.intervalSeconds)"
+        let seed = "\(videoID.uuidString)-\(contentVersion)-\(sheetIndex)-\(spec.columns)x\(spec.rows)-\(spec.tileWidth)x\(spec.tileHeight)-\(spec.intervalSeconds)"
         let digest = SHA256.hash(data: Data(seed.utf8))
         let hex = digest.prefix(8).map { String(format: "%02x", $0) }.joined()
         return "\"sprite-\(hex)\""
@@ -58,8 +108,7 @@ nonisolated struct TactileScrubberSpriteManifest: Equatable, Sendable {
 
     func tileCoordinate(forSeconds seconds: Double) -> SpriteTileCoordinate {
         let clamped = min(max(seconds.isFinite ? seconds : 0, 0), durationSeconds)
-        let interval = max(spec.intervalSeconds, 0.25)
-        let flatIndex = max(0, Int((clamped / interval).rounded(.down)))
+        let flatIndex = min(max(0, Int((clamped / interval).rounded(.down))), tileCount - 1)
         let perSheet = spec.tilesPerSheet
         let sheetIndex = flatIndex / perSheet
         let indexInSheet = flatIndex % perSheet
@@ -79,48 +128,5 @@ nonisolated struct TactileScrubberSpriteManifest: Equatable, Sendable {
             cropRect: cropRect,
             alignedSeconds: min(Double(flatIndex) * interval, durationSeconds)
         )
-    }
-
-    /// ピンチズーム倍率と注目時刻から表示時間軸ウィンドウ `[start, end]` を計算する。
-    func zoomedTimeWindow(focusSeconds: Double, zoomScale: Double) -> ClosedRange<Double> {
-        let scale = min(max(zoomScale, 1.0), 20.0)
-        let windowSpan = durationSeconds / scale
-        let clampedFocus = min(max(focusSeconds, 0), durationSeconds)
-        var start = clampedFocus - windowSpan * 0.5
-        var end = clampedFocus + windowSpan * 0.5
-        if start < 0 {
-            end = min(durationSeconds, end - start)
-            start = 0
-        }
-        if end > durationSeconds {
-            start = max(0, start - (end - durationSeconds))
-            end = durationSeconds
-        }
-        return start...end
-    }
-}
-
-/// スマホ操作中 (`pointermove`) の本体シークを抑制し、`pointerup` のみ確定シークを発行するリデューサ (#146)。
-nonisolated struct TactileScrubGestureReducer: Equatable, Sendable {
-    private(set) var isDragging = false
-    private(set) var previewSeconds: Double = 0
-
-    mutating func pointerDown(at seconds: Double) {
-        isDragging = true
-        previewSeconds = max(0, seconds)
-    }
-
-    /// ドラッグ中はプレビュー位置だけ更新し、Mac 側への実シーク (`nil`) を抑止する。
-    mutating func pointerMove(to seconds: Double) -> Double? {
-        previewSeconds = max(0, seconds)
-        return nil
-    }
-
-    /// 指を離した瞬間に確定シーク時刻を返す。
-    mutating func pointerUp(at seconds: Double) -> Double? {
-        guard isDragging else { return nil }
-        isDragging = false
-        previewSeconds = max(0, seconds)
-        return previewSeconds
     }
 }
