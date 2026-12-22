@@ -19,6 +19,8 @@ struct MusicVideoView: View {
   @State private var returnAnchor: String?
   @State private var isShowingMusicPicker = false
   @State private var isShowingExportAlbumPicker = false
+  /// 開いている Live Groove Deck (#148)。
+  @State private var liveGrooveDeck: LiveGrooveDeckViewModel?
   @State private var inspectorPane: MusicVideoInspectorPane = .inputs
   /// プレビューを全画面で開く。
   @State private var fullScreen = MusicVideoFullScreenPresenter()
@@ -74,6 +76,9 @@ struct MusicVideoView: View {
     .onDrop(of: [.fileURL], isTargeted: $isDropTargeted, perform: handleMusicDrop)
     .onAppear { viewModel.attach(dataManager: dataManager) }
     .onDisappear { viewModel.stopAllPlayback() }
+    .sheet(item: $liveGrooveDeck) { deck in
+      LiveGrooveDeckView(viewModel: deck)
+    }
     .sheet(isPresented: $isShowingExportAlbumPicker) {
       MusicVideoExportAlbumSheet(dataManager: dataManager, fileName: viewModel.suggestedFileName) { destination in
         viewModel.exportToLibrary(dataManager: dataManager, destination: destination)
@@ -652,6 +657,13 @@ struct MusicVideoView: View {
               .help("追加するアルバムを選んで，書き出してライブラリに追加します")
               .accessibilityIdentifier("musicvideo.exportLibrary")
           }
+          Button("ライブデッキで再生") {
+            liveGrooveDeck = viewModel.makeLiveGrooveDeck(dataManager: dataManager)
+          }
+          .buttonStyle(AppActionButtonStyle())
+          .disabled(!viewModel.canGenerate)
+          .help("書き出しや素材の解析を待たず，選んだ曲の小節に合わせて素材をその場でつないで再生します")
+          .accessibilityIdentifier("musicvideo.liveGrooveDeck")
           Button(viewModel.plan == nil ? "映像を作る" : "作り直す") {
             viewModel.generate(dataManager: dataManager)
           }

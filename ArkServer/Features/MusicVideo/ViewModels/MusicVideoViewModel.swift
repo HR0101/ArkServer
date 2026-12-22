@@ -968,6 +968,29 @@ final class MusicVideoViewModel {
     return (sources, items, missing)
   }
 
+  /// 選んだ曲と素材で Live Groove Deck を開く (#148)。素材の動きの解析は待たない。
+  /// 曲の解析が済んでいない・素材が1本も見つからないときは nil。
+  func makeLiveGrooveDeck(dataManager: LibraryViewModel) -> LiveGrooveDeckViewModel? {
+    guard let musicURL, let fullAnalysis, !isWorking else { return nil }
+    let resolved = resolveSources(dataManager: dataManager)
+    let sources = resolved.sources.map { source in
+      LiveGrooveDeckViewModel.Source(
+        id: source.videoID,
+        title: resolved.items[source.videoID]?.originalFilename ?? source.url.lastPathComponent,
+        url: source.url,
+        duration: source.duration
+      )
+    }
+    guard !sources.isEmpty else { return nil }
+    stopAllPlayback()
+    return LiveGrooveDeckViewModel(
+      musicURL: musicURL,
+      musicTitle: musicTitle ?? "",
+      analysis: fullAnalysis,
+      sources: sources
+    )
+  }
+
   /// 編集パネルのサムネイルや名前に使う、素材の動画情報。
   func sourceItem(for id: UUID) -> VideoItem? {
     sourceItems[id]
