@@ -87,8 +87,9 @@ nonisolated struct HLSRendition: Equatable, Sendable {
         return chosen.compactMap { make(variant: $0, displaySize: source.displaySize) }
     }
 
+    /// 最も近い偶数に丸める（H.264 は幅・高さが偶数）．1280×720 の 480p は 853.33 → 854．
     private static func evenDimension(_ value: Double) -> Int {
-        max(2, Int(value.rounded()) & ~1)
+        max(2, Int((value / 2).rounded()) * 2)
     }
 }
 
