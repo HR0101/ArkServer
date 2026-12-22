@@ -39,8 +39,13 @@ class ServerViewModel: NSObject, NetServiceDelegate {
     }
 
     var serverStartTime: Date? {
-        didSet { snapshotServerStartTime.value = serverStartTime }
+        didSet {
+            snapshotServerStartTime.value = serverStartTime
+            sleepGuard.setServerRunning(serverStartTime != nil)
+        }
     }
+    /// 稼働中，電源につながっている間だけ，Mac のアイドルスリープを止める（放置で配信が切れないように）。
+    @ObservationIgnored let sleepGuard = ServerSleepGuard()
     /// /server/status ルート（ワーカースレッド）用のミラー。メインスレッドを経由せず読める。
     nonisolated let snapshotServerStartTime = LockedBox<Date?>(nil)
     var uptimeString: String = "00:00:00"

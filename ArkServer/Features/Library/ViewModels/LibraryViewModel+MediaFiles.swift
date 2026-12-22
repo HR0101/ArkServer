@@ -132,7 +132,7 @@ extension LibraryViewModel {
         } else {
             meta = VideoFileMetadata()
         }
-        fileMetadataCache.value[item.id] = meta
+        fileMetadataCache.withValue { $0[item.id] = meta }
         return meta
     }
 
