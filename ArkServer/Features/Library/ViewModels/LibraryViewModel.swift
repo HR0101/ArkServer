@@ -350,6 +350,9 @@ class LibraryViewModel {
     /// ライブラリの読み込みと保存の窓口（#120）。ふだんは library.json を読み書きする `JSONLibraryStore`。
     nonisolated let libraryStore: any LibraryStore
 
+    /// MV の書き出しなどで作った派生メディアの由来（元動画と区間）とレシピ（#136）。`lineage.json` に保存する。
+    let lineageStore: MediaLineageStore
+
     var isLibraryLoaded = false
 
     /// 並び替え用ファイルメタデータの遅延キャッシュです．
@@ -426,6 +429,8 @@ class LibraryViewModel {
         self.dataFileURL = paths.dataFileURL
         self.libraryStore = libraryStore ?? LibraryStoreKind.resolve().makeStore(dataFileURL: paths.dataFileURL, appRootURL: paths.appRootURL)
         self.storageInitializationError = initializationError
+        // 保存先が分からないときは，読み書きしない（/dev/null の下を見に行かない）。
+        self.lineageStore = MediaLineageStore(rootURL: paths.appRootURL, persistenceEnabled: initializationError == nil)
 
         self.storageDirectoriesToPrepare = paths.directoriesToPrepare
 
