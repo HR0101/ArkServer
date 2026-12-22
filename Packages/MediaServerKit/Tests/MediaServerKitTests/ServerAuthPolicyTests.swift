@@ -50,31 +50,24 @@ final class ServerAuthPolicyTests: XCTestCase {
 
     // MARK: - extractPIN
 
-    func testHeaderWinsOverCookieAndQuery() {
-        let pin = ServerAuthPolicy.extractPIN(headerValue: "111111", cookieHeader: "pin=222222", queryValue: "333333", method: "GET", path: "/thumbnail/x")
+    func testHeaderWinsOverBearerAndCookie() {
+        let pin = ServerAuthPolicy.extractPIN(headerValue: "111111", authorizationHeader: "Bearer 444444", cookieHeader: "pin=222222")
         XCTAssertEqual(pin, "111111")
     }
 
-    func testQueryPINIsAcceptedOnlyForMediaFetchesAndBearerAuthorizationWorks() {
-        XCTAssertNil(ServerAuthPolicy.extractPIN(headerValue: nil, cookieHeader: nil, queryValue: "333333", method: "GET", path: "/albums"))
-        XCTAssertNil(ServerAuthPolicy.extractPIN(headerValue: nil, cookieHeader: nil, queryValue: "333333", method: "POST", path: "/video/x"))
-        XCTAssertEqual(ServerAuthPolicy.extractPIN(headerValue: nil, cookieHeader: nil, queryValue: "333333", method: "GET", path: "/video/x"), "333333")
-        XCTAssertEqual(ServerAuthPolicy.extractPIN(headerValue: nil, cookieHeader: nil, queryValue: "333333", method: "GET", path: "/thumbnail/x"), "333333")
-        XCTAssertNil(ServerAuthPolicy.extractPIN(headerValue: nil, cookieHeader: nil, queryValue: "333333", method: "DELETE", path: "/video/x/proxy"))
-        XCTAssertEqual(
-            ServerAuthPolicy.extractPIN(headerValue: nil, authorizationHeader: "Bearer 444444", cookieHeader: nil, queryValue: "333333", method: "GET", path: "/video/x"),
-            "444444"
-        )
+    func testBearerAuthorizationWinsOverCookie() {
+        XCTAssertEqual(ServerAuthPolicy.extractPIN(headerValue: nil, authorizationHeader: "Bearer 444444", cookieHeader: "pin=222222"), "444444")
+        XCTAssertNil(ServerAuthPolicy.extractPIN(headerValue: nil, authorizationHeader: "Basic abc", cookieHeader: nil))
     }
 
     func testCookiePINIsParsedAndPercentDecoded() {
-        XCTAssertEqual(ServerAuthPolicy.extractPIN(headerValue: nil, cookieHeader: "a=1; pin=123456; b=2", queryValue: nil, method: "GET", path: "/albums"), "123456")
-        XCTAssertEqual(ServerAuthPolicy.extractPIN(headerValue: nil, cookieHeader: "pin=12%3B34", queryValue: nil, method: "GET", path: "/albums"), "12;34")
+        XCTAssertEqual(ServerAuthPolicy.extractPIN(headerValue: nil, cookieHeader: "a=1; pin=123456; b=2"), "123456")
+        XCTAssertEqual(ServerAuthPolicy.extractPIN(headerValue: nil, cookieHeader: "pin=12%3B34"), "12;34")
     }
 
     func testEmptyValuesAreIgnored() {
-        XCTAssertNil(ServerAuthPolicy.extractPIN(headerValue: "", cookieHeader: "pin=", queryValue: "", method: "GET", path: "/thumbnail/x"))
-        XCTAssertNil(ServerAuthPolicy.extractPIN(headerValue: nil, cookieHeader: nil, queryValue: nil, method: "GET", path: "/albums"))
+        XCTAssertNil(ServerAuthPolicy.extractPIN(headerValue: "", authorizationHeader: "Bearer ", cookieHeader: "pin="))
+        XCTAssertNil(ServerAuthPolicy.extractPIN(headerValue: nil, cookieHeader: nil))
     }
 
     // MARK: - Cookie

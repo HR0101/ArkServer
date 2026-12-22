@@ -84,10 +84,7 @@ nonisolated enum HBRouterFactory {
                 presentedPIN: ServerAuthPolicy.extractPIN(
                     headerValue: request.headers[HBHeaderName.authPIN],
                     authorizationHeader: request.headers[.authorization],
-                    cookieHeader: request.headers[.cookie],
-                    queryValue: request.uri.queryParameters.get("pin"),
-                    method: request.method.rawValue,
-                    path: request.uri.path
+                    cookieHeader: request.headers[.cookie]
                 ),
                 ip: context.clientIP,
                 lockout: dependencies.lockout
