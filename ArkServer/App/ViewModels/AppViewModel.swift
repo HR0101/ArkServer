@@ -61,6 +61,17 @@ final class AppViewModel {
   }
   var isMusicVideoLoaded: Bool { _musicVideo != nil }
 
+  /// シーン検索の索引づくりと検索結果（画面を開くまで遅延生成 #109）。
+  /// 画面を離れても裏の解析を続けられるよう，ここが持つ（#130）。
+  @ObservationIgnored private var _sceneSearch: SceneSearchViewModel?
+  var sceneSearch: SceneSearchViewModel {
+    if let existing = _sceneSearch { return existing }
+    let created = SceneSearchViewModel()
+    _sceneSearch = created
+    return created
+  }
+  var isSceneSearchLoaded: Bool { _sceneSearch != nil }
+
   @ObservationIgnored private var cancellables = Set<AnyCancellable>()
   @ObservationIgnored private var sceneExtractionReturnSelection: NavigationSelection = .home
   @ObservationIgnored private var settingsRouting = SettingsRouting()
