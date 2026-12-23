@@ -165,6 +165,55 @@ struct MultiVideoPlayerViewModelTests {
     #expect(viewModel.tileFrames == MultiViewStageLayout.gridFrames(rows: [[0, 1], [2]], count: 3))
   }
 
+  @Test("分割比較を入れると自動切替は切れ，画面は分割比較の表示になる．切ったことを知らせる（#138 #151）")
+  func compareModeTurnsOffAutoDirector() throws {
+    let fixture = try makeFixture(count: 2)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let viewModel = MultiVideoPlayerViewModel(videos: fixture.videos, dataManager: fixture.library)
+    defer { viewModel.cleanup() }
+    viewModel.start()
+    #expect(viewModel.canCompare)
+
+    viewModel.setAutoDirectorEnabled(true)
+    #expect(viewModel.directorLayout != nil)
+    #expect(viewModel.stageModeNotice == nil, "ほかを切っていなければ知らせない")
+
+    viewModel.setCompareMode(true)
+    #expect(viewModel.isCompareMode)
+    #expect(!viewModel.isAutoDirectorEnabled)
+    #expect(viewModel.directorLayout == nil, "並びが残っていると，画面は分割比較より自動切替の並びを優先して描いてしまう")
+    #expect(viewModel.stageModeNotice == "分割比較にしたので，自動切替を切りました")
+
+    // 自動切替のループが止まっていて，あとから並びを戻さない。
+    viewModel.tickDirector(timestamp: 100)
+    #expect(viewModel.directorLayout == nil)
+
+    viewModel.dismissStageModeNotice()
+    #expect(viewModel.stageModeNotice == nil)
+  }
+
+  @Test("自動切替を入れると分割比較はやめ，元の定位へ戻す．やめたことを知らせる（#138 #151）")
+  func autoDirectorTurnsOffCompareMode() throws {
+    let fixture = try makeFixture(count: 2)
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let viewModel = MultiVideoPlayerViewModel(videos: fixture.videos, dataManager: fixture.library)
+    defer { viewModel.cleanup() }
+    viewModel.start()
+    let pansBefore = viewModel.tileAudio.map(\.pan)
+
+    viewModel.setCompareMode(true)
+    #expect(viewModel.isCompareMode)
+    #expect(viewModel.stageModeNotice == nil, "自動切替が切れていれば知らせない")
+
+    viewModel.setAutoDirectorEnabled(true)
+    #expect(viewModel.isAutoDirectorEnabled)
+    #expect(!viewModel.isCompareMode)
+    #expect(viewModel.stemMixers.isEmpty)
+    #expect(viewModel.directorLayout != nil)
+    #expect(viewModel.tileAudio.map(\.pan) == pansBefore, "比較中に中央へ寄せた定位を元に戻す")
+    #expect(viewModel.stageModeNotice == "自動切替にしたので，分割比較をやめました")
+  }
+
   @Test("声紋レーダー：レーンの高さは dB から 0〜1 に収まる（#151）")
   func voiceLaneHeightIsClamped() {
     #expect(MultiVideoPlayerViewModel.laneHeight(decibels: -80) == 0)

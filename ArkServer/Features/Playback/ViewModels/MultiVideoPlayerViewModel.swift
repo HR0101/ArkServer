@@ -60,6 +60,9 @@ final class MultiVideoPlayerViewModel {
     /// 2 本それぞれの音を，声と伴奏に分けて鳴らす係。比較表示の間だけ作る。
     private(set) var stemMixers: [StemPlaybackMixer] = []
     @ObservationIgnored private var pansBeforeCompare: [Float]?
+    /// 分割比較と自動切替（オートディレクター）は同時に使えない。片方を入れてもう片方を切ったときに，
+    /// そのことを短く知らせる文言（#138 #151）。
+    private(set) var stageModeNotice: String?
 
     /// 比較表示は 2 本のときだけ使える。
     var canCompare: Bool { players.count == 2 && tapSettings.count == 2 }
@@ -300,6 +303,12 @@ final class MultiVideoPlayerViewModel {
         guard enabled != isCompareMode else { return }
         if enabled {
             guard canCompare else { return }
+            // 自動切替の並びが出ていると，画面は分割比較にならない（並びの方が優先して描かれる）。
+            // 分割比較を押したのは見比べたいからなので，自動切替の方を切る。
+            if isAutoDirectorEnabled {
+                setAutoDirectorEnabled(false)
+                stageModeNotice = "分割比較にしたので，自動切替を切りました"
+            }
             pansBeforeCompare = tileAudio.map(\.pan)
             for index in tileAudio.indices {
                 tileAudio[index].pan = 0
@@ -327,6 +336,11 @@ final class MultiVideoPlayerViewModel {
             pansBeforeCompare = nil
             isCompareMode = false
         }
+    }
+
+    /// 分割比較・自動切替を切り替えたときの知らせを消す。
+    func dismissStageModeNotice() {
+        stageModeNotice = nil
     }
 
     /// 境界の位置と配合モードから，`index` 本目の音の目標値を決める。
@@ -408,6 +422,10 @@ extension MultiVideoPlayerViewModel {
 
     func setAutoDirectorEnabled(_ enabled: Bool) {
         guard enabled != isAutoDirectorEnabled else { return }
+        if enabled, isCompareMode {
+            setCompareMode(false)
+            stageModeNotice = "自動切替にしたので，分割比較をやめました"
+        }
         isAutoDirectorEnabled = enabled
         if enabled {
             startVoiceAnalysisIfNeeded()

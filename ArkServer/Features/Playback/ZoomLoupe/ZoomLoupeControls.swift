@@ -30,6 +30,8 @@ struct ZoomLoupeControls: View {
     /// 追尾を始めたときの映像の大きさ（向きを直した後）。
     @State private var trackingVideoSize: CGSize = .zero
     @State private var isDraggingLoupeHandle = false
+    /// 「小窓」をドラッグして離した時刻。離したときのクリックで小窓が二重に出ないようにする。
+    @State private var lastLoupeDragEnd = Date.distantPast
 
     private let toolbarTopPadding: CGFloat = PlayerCornerControls.titlebarClearance + 60
 
@@ -92,25 +94,33 @@ struct ZoomLoupeControls: View {
             .buttonStyle(.plain)
             .help(focus.isTracking ? "追尾をやめる（ズームはこの位置に残る）" : "囲んだ被写体を自動で追いかけてズームし続ける")
 
-            Label("小窓", systemImage: "macwindow.badge.plus")
-                .font(.system(size: 12, weight: .semibold))
-                .padding(.horizontal, 10)
-                .frame(height: 28)
-                .background(Capsule().fill(Color.black.opacity(0.6)))
-                .contentShape(Capsule())
-                .onTapGesture { tearOffLoupe(at: nil) }
-                .gesture(
-                    DragGesture(minimumDistance: 8)
-                        .onChanged { _ in isDraggingLoupeHandle = true }
-                        .onEnded { _ in
-                            isDraggingLoupeHandle = false
-                            tearOffLoupe(at: NSEvent.mouseLocation)
-                        }
-                )
-                .help("見えている範囲を浮遊する小窓に切り出す（ドラッグして離した場所に出す）")
-                .accessibilityElement(children: .combine)
-                .accessibilityAddTraits(.isButton)
-                .accessibilityAction { tearOffLoupe(at: nil) }
+            // 「追尾」と同じく本物の Button にする。以前は Label に onTapGesture と DragGesture を重ねていたが，
+            // クリックでも読み上げ（アクセシビリティ）の「押す」でも小窓が出なかった（#142）。
+            // Button ならクリックと AXPress を AppKit 側で確実に受け，ドラッグは simultaneousGesture で並べて拾う。
+            Button {
+                // ドラッグして離したときは，onEnded が離した場所に出すので，ここでは二重に出さない。
+                guard !isDraggingLoupeHandle,
+                      Date().timeIntervalSince(lastLoupeDragEnd) > 0.3 else { return }
+                tearOffLoupe(at: nil)
+            } label: {
+                Label("小窓", systemImage: "macwindow.badge.plus")
+                    .font(.system(size: 12, weight: .semibold))
+                    .padding(.horizontal, 10)
+                    .frame(height: 28)
+                    .background(Capsule().fill(Color.black.opacity(0.6)))
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 8)
+                    .onChanged { _ in isDraggingLoupeHandle = true }
+                    .onEnded { _ in
+                        isDraggingLoupeHandle = false
+                        lastLoupeDragEnd = Date()
+                        tearOffLoupe(at: NSEvent.mouseLocation)
+                    }
+            )
+            .help("見えている範囲を浮遊する小窓に切り出す（ドラッグして離した場所に出す）")
         }
         .foregroundStyle(.white)
     }
@@ -180,24 +190,20 @@ struct ZoomLoupeControls: View {
     }
 
     private func tearOffLoupe(at screenPoint: CGPoint?) {
-        guard let player else { return }
-        let videoSize = currentVideoSize
-        guard videoSize.width > 0, videoSize.height > 0 else { return }
-        let visible = ZoomLoupeGeometry.visibleContentRect(zoom: zoom, containerSize: containerSize)
-        let videoRect = ZoomLoupeGeometry.videoRect(
-            videoSize: videoSize,
-            containerSize: containerSize,
-            fillsContainer: fillsContainer
-        )
-        guard let crop = ZoomLoupeGeometry.normalizedVideoRect(contentRect: visible, videoRect: videoRect) else {
-            return
-        }
+        guard let player,
+              let crop = ZoomLoupeGeometry.loupeCropRect(
+                zoom: zoom,
+                containerSize: containerSize,
+                videoSize: currentVideoSize,
+                fillsContainer: fillsContainer
+              ) else { return }
         loupes.tearOff(
             videoID: videoID,
             normalizedCropRect: crop,
             player: player,
             screenPoint: screenPoint,
-            nearWindow: NSApp.keyWindow
+            // キーウィンドウが無い（アプリが前面にない）ときも，再生画面の近くに出す。
+            nearWindow: NSApp.keyWindow ?? NSApp.mainWindow
         )
     }
 }

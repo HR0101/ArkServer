@@ -142,6 +142,21 @@ struct MultiVideoPlayerView: View {
                         .padding(.vertical, 5)
                         .background(Capsule().fill(.black.opacity(0.65)))
                 }
+                // 分割比較と自動切替は同時に使えないので，片方を切ったときは数秒だけ知らせる（#138 #151）。
+                if let notice = viewModel.stageModeNotice {
+                    Text(notice)
+                        .font(.appCaption)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(.black.opacity(0.65)))
+                        .transition(.opacity)
+                        .task(id: notice) {
+                            try? await Task.sleep(for: .seconds(3))
+                            guard !Task.isCancelled else { return }
+                            withAnimation(.easeOut(duration: 0.2)) { viewModel.dismissStageModeNotice() }
+                        }
+                }
             }
             .padding(.trailing, 16)
             .padding(.top, PlayerCornerControls.titlebarClearance + 16 + 44)
