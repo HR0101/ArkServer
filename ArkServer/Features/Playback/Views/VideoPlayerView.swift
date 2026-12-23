@@ -365,6 +365,10 @@ struct VideoPlayerView: View {
     @State private var isAssistiveTechnologyActive = AssistiveTechnology.isActive
     private var showsCornerControls: Bool { areCornerControlsVisible || isAssistiveTechnologyActive }
     @State private var cornerControlsActivityID = UUID()
+    /// 操作の帯から開いた選択パネル（再生速度など）が出ているか。出ている間は帯を引っ込めない。
+    /// パネルは別ウィンドウに出るので，カーソルをそちらへ動かすと帯の外へ出たことになり，
+    /// 帯ごとパネルが閉じてしまっていた。
+    @State private var isChoicePanelOpen = false
     @State private var isUpNextPanelVisible = false
     @State private var isMiniControlsVisible = false
     /// 声 / BGM / 環境音のステムミキサーのパネル（#144）。
@@ -626,9 +630,14 @@ struct VideoPlayerView: View {
                 hideCornerControls()
             }
         }
+        .onAppChoicePanelChange { isOpen in
+            isChoicePanelOpen = isOpen
+            // 閉じたら，すぐには引っ込めず，そこから時計を測り直す。
+            if !isOpen { cornerControlsActivityID = UUID() }
+        }
         .task(id: cornerControlsActivityID) {
             try? await Task.sleep(nanoseconds: cornerControlsAutoHideNanoseconds)
-            guard !Task.isCancelled, !showShortcutHelp else { return }
+            guard !Task.isCancelled, !showShortcutHelp, !isChoicePanelOpen else { return }
             withAnimation(.easeOut(duration: 0.2)) {
                 areCornerControlsVisible = false
             }
@@ -974,7 +983,7 @@ struct VideoPlayerView: View {
 
     /// マウスカーソルがウィンドウ外（別スクリーンなど）へ出たら即座にシークバーを閉じる。
     private func hideCornerControls() {
-        guard areCornerControlsVisible, !showShortcutHelp else { return }
+        guard areCornerControlsVisible, !showShortcutHelp, !isChoicePanelOpen else { return }
         withAnimation(.easeOut(duration: 0.16)) {
             areCornerControlsVisible = false
         }

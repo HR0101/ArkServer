@@ -157,6 +157,29 @@ private struct AppChoiceNestedKey: EnvironmentKey {
   static let defaultValue = false
 }
 
+/// 選択パネル（`AppChoiceMenu`）が開いているか。中のどれか 1 つでも開いていれば true。
+///
+/// パネルは別ウィンドウ（ポップオーバー）に出るので，カーソルをパネルへ動かすと元の画面からは
+/// 「カーソルが出ていった」ように見える。プレイヤーの操作の帯はそれを合図に引っ込むが，
+/// 帯ごと消えると，そこから開いたパネルまで閉じてしまう。開いている間は引っ込めないよう，
+/// 外側の画面へ知らせる。
+struct AppChoicePanelOpenKey: PreferenceKey {
+  static let defaultValue = false
+  static func reduce(value: inout Bool, nextValue: () -> Bool) {
+    value = value || nextValue()
+  }
+}
+
+extension View {
+  /// 内側の選択パネルが開いた・閉じた。
+  /// 画面の描き直しの中（メインスレッド）で呼ばれる。
+  func onAppChoicePanelChange(perform action: @escaping @MainActor (Bool) -> Void) -> some View {
+    onPreferenceChange(AppChoicePanelOpenKey.self) { isOpen in
+      MainActor.assumeIsolated { action(isOpen) }
+    }
+  }
+}
+
 private extension EnvironmentValues {
   var appChoiceDismiss: (() -> Void)? {
     get { self[AppChoiceDismissKey.self] }
@@ -206,6 +229,7 @@ struct AppChoiceMenu<Content: View, Label: View>: View {
         }
       }
       .buttonStyle(.quiet)
+      .preference(key: AppChoicePanelOpenKey.self, value: isPresented)
       .popover(isPresented: $isPresented, arrowEdge: .bottom) {
         AppChoiceSurface(close: { isPresented = false }) {
           if let title { Text(title) } else { label }
