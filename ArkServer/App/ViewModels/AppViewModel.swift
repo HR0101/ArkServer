@@ -33,6 +33,8 @@ final class AppViewModel {
   let webServerManager: ServerViewModel
   let playbackCoordinator: PlaybackCoordinator
   let remotePlaybackSession: RemotePlaybackSession
+  /// 差分切り替え再生のリモコン．iPhone から「どの差分を見せるか」を差し替える．
+  let remoteVariantSession: RemoteVariantSession
   let appSettings: AppSettings
   /// 視聴位置と再生履歴。実体はサーバーの WebSyncStore なので
   /// ブラウザ UI・iPhone・Android と同じ記録を共有する。
@@ -100,10 +102,15 @@ final class AppViewModel {
       playbackCoordinator: playbackCoordinator
     )
     self.remotePlaybackSession = remotePlaybackSession
+    let remoteVariantSession = RemoteVariantSession(
+      playbackCoordinator: playbackCoordinator
+    )
+    self.remoteVariantSession = remoteVariantSession
     // watchState が同じ syncStore を握るため、先にローカル変数で受けてから self へ入れる。
     let webServerManager = ServerViewModel(
       dataManager: dataManager,
-      remotePlaybackSession: remotePlaybackSession
+      remotePlaybackSession: remotePlaybackSession,
+      remoteVariantSession: remoteVariantSession
     )
     self.webServerManager = webServerManager
     self.appSettings = appSettings

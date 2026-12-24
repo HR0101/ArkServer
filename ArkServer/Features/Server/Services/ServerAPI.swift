@@ -354,3 +354,48 @@ nonisolated enum RemotePlaybackAPI {
         return APIJSON.encode(snapshot)
     }
 }
+
+// MARK: - 差分切り替え再生のリモコン
+
+nonisolated enum RemoteVariantAPI {
+    /// 差分切り替え再生に必要な最少の本数．
+    private static let minVariantCount = 2
+
+    /// `GET /remote/variant`．
+    static func state(_ snapshot: RemoteVariantSnapshot) -> APIResponse {
+        APIJSON.encode(snapshot)
+    }
+
+    /// `POST /remote/variant/open`．並びは送られてきた順のまま（先頭が最初に見える 1 本になる）．
+    static func prepareOpen(body: Data, snapshot: LibrarySnapshotData) -> APIStep<[VideoItem]> {
+        guard let request = try? JSONDecoder().decode(RemoteVariantOpenRequest.self, from: body) else {
+            return .respond(.badRequest("Invalid request body"))
+        }
+        let videosByID = Dictionary(snapshot.videos.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        // 同じ動画が重なっていたら 1 本にまとめる
+        var seen = Set<UUID>()
+        let videos = request.videoIDs
+            .compactMap(UUID.init(uuidString:))
+            .filter { seen.insert($0).inserted }
+            .compactMap { videosByID[$0] }
+            .filter { !$0.isInTrash && $0.mediaType == .video }
+        guard videos.count >= minVariantCount else {
+            return .respond(.badRequest("差分切り替え再生には2本以上の動画が必要です"))
+        }
+        return .run(videos)
+    }
+
+    /// `POST /remote/variant/command` の本文．
+    static func prepareCommand(body: Data) -> APIStep<RemoteVariantCommandRequest> {
+        guard let command = try? JSONDecoder().decode(RemoteVariantCommandRequest.self, from: body) else {
+            return .respond(.badRequest("Invalid request body"))
+        }
+        return .run(command)
+    }
+
+    /// コマンドを実行した結果の応答．処理できなければ 409．
+    static func commandResult(handled: Bool, snapshot: RemoteVariantSnapshot) -> APIResponse {
+        guard handled else { return .conflict("差分切り替え再生が動いていないか，操作を受け付けられません") }
+        return APIJSON.encode(snapshot)
+    }
+}

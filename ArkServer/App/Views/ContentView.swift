@@ -88,6 +88,7 @@ struct ContentView: View {
         .preferredColorScheme(appSettings.neomorphicDarkBase ? .dark : .light)
         .environment(playbackCoordinator)
         .environment(viewModel.remotePlaybackSession)
+        .environment(viewModel.remoteVariantSession)
         .environment(appSettings)
         .environment(viewModel.watchState)
         .environment(viewModel.mediaMetadata)
@@ -236,6 +237,9 @@ struct ContentView: View {
                 dataManager: dataManager,
                 alignmentMode: alignment
             )
+                // 再生中に iPhone から別の組を送られたら，プレイヤーを作り直す
+                // （識別子が無いと，前の組の ViewModel が残って新しい組が映らない）．
+                .id("\(videos.map(\.id.uuidString).joined(separator: ","))-\(alignment)")
                 .ignoresSafeArea()
         case .slideshow(let videos):
             SlideshowPlayerView(videos: videos, dataManager: dataManager)

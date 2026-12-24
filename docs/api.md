@@ -95,6 +95,9 @@ PIN 認証が有効なときは，**次の 5 ルートを除く全エンドポ�
 | GET | `/remote/playback` | Mac 上の現在再生セッション状態を取得（JSON） |
 | POST | `/remote/playback/open` | Mac 側プレイヤーで指定メディアを再生開始（JSON `{videoID, albumID?, startSeconds?}`．`startSeconds` を付けるとその位置から始める．省略時は前回の続きから） |
 | POST | `/remote/playback/command` | 再生・一時停止・シーク・音量・前/次などの操作コマンドを送信し更新後の状態を返す |
+| GET | `/remote/variant` | 差分切り替え再生の状態（JSON．差分の一覧 `variants`・表示中の番号 `activeIndex`・次の自動切り替えまでの残り秒 `secondsUntilSwitch` など）．再生していなければ `isAvailable` が `false` |
+| POST | `/remote/variant/open` | 選んだ差分（2〜9 本）を Mac の全画面で切り替え再生（JSON `{videoIDs}`．先頭が最初に見える 1 本．10 本目からは使わない）．再生できる動画が 2 本に満たなければ 400 |
+| POST | `/remote/variant/command` | 差分切り替え再生の操作（JSON `{action, value?}`）を送り，更新後の状態を返す．`action` は `play`・`pause`・`togglePlayback`・`seekTo`・`seekBy`（秒）・`showVariant`（0 始まりの番号）・`nextVariant`・`previousVariant`・`randomVariant`・`setAutoSwitching`・`setAvoidsImmediateRepeat`（0 で切る）・`setMinInterval`・`setMaxInterval`（秒）・`setVolume`（0〜1）・`toggleMute`・`close`．再生していない・値が正しくないときは 409 |
 
 ### 手元の端末との連携（Mac リモコンの拡張）
 
