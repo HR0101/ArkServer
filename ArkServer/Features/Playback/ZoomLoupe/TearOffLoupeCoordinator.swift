@@ -192,13 +192,15 @@ final class TearOffLoupePanelController {
 
     /// `normalizedCropRect`（映像の正規化座標、左上原点）を小窓として引き剥がす。
     /// `screenPoint` を渡すとその位置（スクリーン座標）を中心に、渡さなければ `nearWindow` の右上寄りに出す。
+    /// 出した小窓の ID を返す。
+    @discardableResult
     func tearOff(
         videoID: UUID,
         normalizedCropRect: CGRect,
         player: AVPlayer,
         screenPoint: CGPoint?,
         nearWindow: NSWindow?
-    ) {
+    ) -> UUID {
         let spec = TearOffLoupeSpec(sourceVideoID: videoID, normalizedCropRect: normalizedCropRect)
         let model = TearOffLoupeWindowModel(
             id: spec.id,
@@ -211,11 +213,18 @@ final class TearOffLoupePanelController {
             normalizedCrop: spec.normalizedCropRect,
             videoSize: videoSize.width > 0 && videoSize.height > 0 ? videoSize : CGSize(width: 16, height: 9)
         )
-        let origin = panelOrigin(for: contentSize, screenPoint: screenPoint, nearWindow: nearWindow)
+        let styleMask: NSWindow.StyleMask = [.titled, .closable, .resizable, .fullSizeContentView, .nonactivatingPanel]
+        // タイトルバー（透明にして隠している）の分だけウィンドウは中身より背が高いので，
+        // 画面へ収めるときはウィンドウ全体の大きさで測る（中身の大きさで測ると上端が画面からはみ出す）。
+        let frameSize = NSWindow.frameRect(
+            forContentRect: CGRect(origin: .zero, size: contentSize),
+            styleMask: styleMask
+        ).size
+        let origin = panelOrigin(for: frameSize, screenPoint: screenPoint, nearWindow: nearWindow)
 
         let panel = TearOffLoupePanel(
             contentRect: CGRect(origin: origin, size: contentSize),
-            styleMask: [.titled, .closable, .resizable, .fullSizeContentView, .nonactivatingPanel],
+            styleMask: styleMask,
             backing: .buffered,
             defer: false
         )
@@ -253,6 +262,7 @@ final class TearOffLoupePanelController {
         models[id] = model
         panels[id] = panel
         panel.orderFrontRegardless()
+        return id
     }
 
     func setMode(_ mode: TearOffLoupeMode, for id: UUID) {
@@ -293,25 +303,23 @@ final class TearOffLoupePanelController {
         registry.closeLoupe(id: id)
     }
 
+    /// いま開いている小窓（テストで、実際に画面へ出たかを確かめるのに使う）。
+    var openPanels: [NSPanel] { Array(panels.values) }
+
     private func panelOrigin(for size: CGSize, screenPoint: CGPoint?, nearWindow: NSWindow?) -> CGPoint {
-        let screen = nearWindow?.screen ?? NSScreen.main
-        let visible = screen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
-        var origin: CGPoint
-        if let screenPoint {
-            origin = CGPoint(x: screenPoint.x - size.width / 2, y: screenPoint.y - size.height / 2)
-        } else if let frame = nearWindow?.frame {
-            // 開いている小窓の数だけずらして、重なって見失わないようにする。
-            let cascade = CGFloat(panels.count) * 24
-            origin = CGPoint(
-                x: frame.maxX - size.width - 24 - cascade,
-                y: frame.maxY - size.height - 64 - cascade
-            )
-        } else {
-            origin = CGPoint(x: visible.midX - size.width / 2, y: visible.midY - size.height / 2)
+        // ドラッグして離した場所があれば、その場所の画面に出す（再生画面と別の画面で離しても引き戻さない）。
+        let pointScreen = screenPoint.flatMap { point in
+            NSScreen.screens.first { NSMouseInRect(point, $0.frame, false) }
         }
-        origin.x = min(max(origin.x, visible.minX), visible.maxX - size.width)
-        origin.y = min(max(origin.y, visible.minY), visible.maxY - size.height)
-        return origin
+        let screen = pointScreen ?? nearWindow?.screen ?? NSScreen.main
+        let visible = screen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+        return ZoomLoupeGeometry.loupePanelOrigin(
+            size: size,
+            screenPoint: screenPoint,
+            anchorWindowFrame: nearWindow?.frame,
+            visibleFrame: visible,
+            cascadeIndex: panels.count
+        )
     }
 }
 

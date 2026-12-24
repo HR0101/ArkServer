@@ -30,6 +30,8 @@ final class PlayerChromeController {
         static let overlayVisible = Hold(rawValue: 1 << 1)
         /// 止まっている。消えていると再生ボタンの在り処が分からなくなる。
         static let paused = Hold(rawValue: 1 << 2)
+        /// 操作の帯から開いた選択パネル（再生速度など）が出ている。帯ごと消えるとパネルも閉じてしまう。
+        static let choicePanelOpen = Hold(rawValue: 1 << 3)
     }
 
     /// 引っ込めるまでの無操作時間。通常再生（`VideoPlayerView`）と同じにしてある。
@@ -152,6 +154,9 @@ extension View {
                 case .ended: controller.pointerLeft()
                 }
             }
+            // パネルへカーソルを動かすと上の `.ended` が届くが，開いている間は引っ込めない。
+            // 閉じたら，そこから引っ込めるまでの時計を測り直す。
+            .onAppChoicePanelChange { controller.setHold(.choicePanelOpen, $0) }
     }
 
     /// 操作系そのものに付ける。ポインタが乗っている間は引っ込めない。

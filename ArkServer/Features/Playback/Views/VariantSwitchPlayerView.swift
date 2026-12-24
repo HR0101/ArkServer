@@ -13,6 +13,8 @@ struct VariantSwitchPlayerView: View {
     @State private var viewModel: VariantSwitchPlayerViewModel
     private let dataManager: LibraryViewModel
     @Environment(PlaybackCoordinator.self) private var coordinator
+    /// iPhone のリモコンから差分を差し替えられるようにする．
+    @Environment(RemoteVariantSession.self) private var remoteVariantSession
     /// 閉じ方。ウィンドウ全体を占有しているときは省略してコーディネータに任せ、
     /// 「差分動画を探す」の上に重ねているときは、その重なりだけを外すために渡してもらう。
     private let onClose: (() -> Void)?
@@ -113,6 +115,7 @@ struct VariantSwitchPlayerView: View {
             viewModel.start()
             isFocused = true
             chrome.reveal()
+            remoteVariantSession.attach(viewModel)
         }
         // パネルのボタンやスライダーを押すとフォーカスがそちらへ移り、以降 .onKeyPress が
         // 効かなくなる。引っ込んだ時点でポインタは離れているので、そこで本体へ戻す。
@@ -149,6 +152,7 @@ struct VariantSwitchPlayerView: View {
         }
         .onDisappear {
             chrome.cancel()
+            remoteVariantSession.detach(viewModel)
             viewModel.cleanup()
         }
         // 一時停止したまま離席したときに画面が点きっぱなしにならないよう、実際の再生状態を

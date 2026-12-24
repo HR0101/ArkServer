@@ -6,6 +6,9 @@ struct DetachedVideoPlayerWindowView: View {
   @State private var viewModel: DetachedVideoPlayerViewModel
   @State private var isHovering = false
   @State private var isEditingSlider = false
+  /// 操作の帯から開いた選択パネルが出ているか。パネルは別ウィンドウに出るので，カーソルをそちらへ
+  /// 動かすと帯の外へ出たことになる。出ている間は帯を引っ込めない（引っ込めるとパネルも閉じる）。
+  @State private var isChoicePanelOpen = false
   @FocusState private var isFocused: Bool
 
   init(request: DetachedPlaybackRequest) {
@@ -14,7 +17,7 @@ struct DetachedVideoPlayerWindowView: View {
   }
 
   private var showsControls: Bool {
-    isHovering || !viewModel.isPlaying || isEditingSlider
+    isHovering || !viewModel.isPlaying || isEditingSlider || isChoicePanelOpen
   }
 
   var body: some View {
@@ -44,6 +47,7 @@ struct DetachedVideoPlayerWindowView: View {
         isHovering = hovering
       }
     }
+    .onAppChoicePanelChange { isChoicePanelOpen = $0 }
     .onKeyPress(phases: .down) { press in
       handleKeyPress(press)
     }

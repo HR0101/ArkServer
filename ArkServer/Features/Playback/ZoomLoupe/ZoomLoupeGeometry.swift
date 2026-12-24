@@ -106,6 +106,51 @@ enum ZoomLoupeGeometry {
         }
     }
 
+    /// 「小窓」で切り出す範囲（映像の正規化座標、左上原点）。いま画面に見えている範囲のうち映像の部分。
+    /// 映像の大きさがまだ分からない・映像と重ならない（黒帯だけを見ている）ときは nil。
+    static func loupeCropRect(
+        zoom: MarqueeZoomState,
+        containerSize: CGSize,
+        videoSize: CGSize,
+        fillsContainer: Bool
+    ) -> CGRect? {
+        guard videoSize.width > 0, videoSize.height > 0,
+              containerSize.width > 0, containerSize.height > 0 else { return nil }
+        let visible = visibleContentRect(zoom: zoom, containerSize: containerSize)
+        let videoRect = videoRect(videoSize: videoSize, containerSize: containerSize, fillsContainer: fillsContainer)
+        return normalizedVideoRect(contentRect: visible, videoRect: videoRect)
+    }
+
+    /// 小窓を出す位置（スクリーン座標、左下原点のウィンドウの原点）。
+    /// - `screenPoint` があればそこを中心に（ドラッグして離した場所）、
+    /// - なければ `anchorWindowFrame`（再生画面のウィンドウ）の右上寄りに、開いている数だけずらして、
+    /// - どちらもなければ `visibleFrame` の中央に置く。
+    /// どの場合も `visibleFrame` の中へ収める。収まらない大きさなら、左端とタイトルバー側（上端）を優先して見せる。
+    static func loupePanelOrigin(
+        size: CGSize,
+        screenPoint: CGPoint?,
+        anchorWindowFrame: CGRect?,
+        visibleFrame: CGRect,
+        cascadeIndex: Int
+    ) -> CGPoint {
+        var origin: CGPoint
+        if let screenPoint {
+            origin = CGPoint(x: screenPoint.x - size.width / 2, y: screenPoint.y - size.height / 2)
+        } else if let frame = anchorWindowFrame {
+            // 開いている小窓の数だけずらして、重なって見失わないようにする。
+            let cascade = CGFloat(max(cascadeIndex, 0)) * 24
+            origin = CGPoint(
+                x: frame.maxX - size.width - 24 - cascade,
+                y: frame.maxY - size.height - 64 - cascade
+            )
+        } else {
+            origin = CGPoint(x: visibleFrame.midX - size.width / 2, y: visibleFrame.midY - size.height / 2)
+        }
+        origin.x = max(min(origin.x, visibleFrame.maxX - size.width), visibleFrame.minX)
+        origin.y = min(max(origin.y, visibleFrame.minY), visibleFrame.maxY - size.height)
+        return origin
+    }
+
     /// 切り出した範囲を、縦横比を保ったまま小窓に映すときの大きさ。長い辺を `longSide` にそろえる。
     static func loupeContentSize(normalizedCrop: CGRect, videoSize: CGSize, longSide: CGFloat = 360) -> CGSize {
         let width = max(normalizedCrop.width * videoSize.width, 1)
