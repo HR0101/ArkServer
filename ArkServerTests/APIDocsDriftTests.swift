@@ -32,6 +32,7 @@ struct APIDocsDriftTests {
     "ArkServer/Features/Server/Hummingbird/HummingbirdServerEngine.swift",
     "ArkServer/Features/Server/Hummingbird/HBLibraryRoutes.swift",
     "ArkServer/Features/Server/Hummingbird/HBCompanionRoutes.swift",
+    "ArkServer/Features/Server/Hummingbird/HBRemoteVariantRoutes.swift",
     "ArkServer/Features/Server/Hummingbird/HBMediaRoutes.swift"
   ]
 

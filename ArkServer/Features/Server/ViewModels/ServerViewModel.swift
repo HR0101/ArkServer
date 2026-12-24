@@ -18,6 +18,7 @@ class ServerViewModel: NSObject, NetServiceDelegate {
     /// 差分動画の探索。HTTP のワーカースレッドから触るので isolation の外に置く。
     let variantScanner: VariantScanService
     let remotePlaybackSession: RemotePlaybackSession
+    let remoteVariantSession: RemoteVariantSession
 
     var statusMessage: String = "停止中"
     var serverURL: String?
@@ -157,11 +158,13 @@ class ServerViewModel: NSObject, NetServiceDelegate {
 
     init(
         dataManager: LibraryViewModel,
-        remotePlaybackSession: RemotePlaybackSession
+        remotePlaybackSession: RemotePlaybackSession,
+        remoteVariantSession: RemoteVariantSession
     ) {
         self.dataManager = dataManager
         self.variantScanner = VariantScanService(directory: dataManager.appRootURL)
         self.remotePlaybackSession = remotePlaybackSession
+        self.remoteVariantSession = remoteVariantSession
         // init は main で走るので @MainActor な LibraryViewModel の appRootURL をここで読んでおく。
         // 以後 WebSyncStore は LibraryViewModel に一切依存せず、ワーカースレッドから直接叩ける。
         self.syncStore = WebSyncStore(
@@ -436,6 +439,7 @@ class ServerViewModel: NSObject, NetServiceDelegate {
     private func makeHummingbirdLibraryServices(dataManager: LibraryViewModel) -> HBLibraryServices {
         let scanner = variantScanner
         let remote = remotePlaybackSession
+        let remoteVariant = remoteVariantSession
         // 系譜はメインスレッドを経ずに読める写しを渡す（MCP の応答がアプリの画面に引きずられないように）。
         let lineageSnapshot = dataManager.lineageStore.snapshotRecords
         let companionListenerCount = remotePlaybackSession.companion.listenerCount
@@ -501,6 +505,15 @@ class ServerViewModel: NSObject, NetServiceDelegate {
             remoteCommand: { command in
                 await MainActor.run { remote.perform(command) }
             },
+            remoteVariant: HBRemoteVariantServices(
+                snapshot: { remoteVariant.snapshot.value },
+                open: { videos in
+                    await MainActor.run { remoteVariant.open(videos: videos) }
+                },
+                command: { command in
+                    await MainActor.run { remoteVariant.perform(command) }
+                }
+            ),
             lineage: { lineageSnapshot.value },
             companion: HBCompanionServices(
                 clock: { remote.companionClock.value },

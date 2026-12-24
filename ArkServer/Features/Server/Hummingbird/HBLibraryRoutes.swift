@@ -28,6 +28,8 @@ nonisolated struct HBLibraryServices: Sendable {
     var remoteSnapshot: @Sendable () -> RemotePlaybackSnapshot
     var remoteOpen: @Sendable (RemotePlaybackAPI.Open) async -> Void
     var remoteCommand: @Sendable (RemotePlaybackCommandRequest) async -> Bool
+    /// 差分切り替え再生のリモコン．つながっていなければ，何も再生していない扱いになる．
+    var remoteVariant: HBRemoteVariantServices = .unavailable
     /// 派生メディアの系譜（#136）。ローカル MCP（`POST /mcp` #137）が読む。
     var lineage: @Sendable () -> [MediaLineageRecord] = { [] }
     /// 手元の端末との連携（#147・#152・#153）．つながっていなければ，何も再生していない扱いになる．
@@ -222,6 +224,9 @@ extension HBRouterFactory {
                 return RemotePlaybackAPI.commandResult(handled: handled, snapshot: services.remoteSnapshot()).hbResponse
             }
         }
+
+        // --- 差分切り替え再生のリモコン ---
+        addRemoteVariantRoutes(to: group, librarySnapshot: services.snapshot, services: services.remoteVariant)
 
         // --- ローカル MCP（#137） ---
         // 外部の AI クライアント（Claude Code など）向けの MCP サーバー．Streamable HTTP の JSON 応答だけに対応する．

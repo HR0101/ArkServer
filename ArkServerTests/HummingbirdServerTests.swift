@@ -19,6 +19,7 @@ final class HummingbirdServerTests: XCTestCase {
     let calls = LockedBox<[String]>([])
     let remoteSnapshot = LockedBox(RemotePlaybackSnapshot.idle)
     let remoteHandlesCommands = LockedBox(true)
+    let remoteVariantSnapshot = LockedBox(RemoteVariantSnapshot.idle)
     let systemTrashResult = LockedBox(SystemTrashResult(movedVideoIDs: [], failures: []))
     let syncStore = WebSyncStore(rootURL: URL(fileURLWithPath: NSTemporaryDirectory()), persistenceEnabled: false)
 
@@ -52,7 +53,15 @@ final class HummingbirdServerTests: XCTestCase {
         remoteCommand: { [self] command in
           record("command \(command.action.rawValue)")
           return remoteHandlesCommands.value
-        }
+        },
+        remoteVariant: HBRemoteVariantServices(
+          snapshot: { [remoteVariantSnapshot] in remoteVariantSnapshot.value },
+          open: { [self] videos in record("openVariant \(videos.count)") },
+          command: { [self] command in
+            record("variant \(command.action.rawValue) \(command.value.map { String($0) } ?? "-")")
+            return remoteHandlesCommands.value
+          }
+        )
       )
     }
   }
@@ -813,6 +822,44 @@ final class HummingbirdServerTests: XCTestCase {
         "command pause",
         "command pause",
       ])
+    }
+  }
+
+  /// 差分切り替え再生のリモコン．この API が無いと，iPhone のリモコン全体がエラーになる．
+  func testRemoteVariantStateOpenAndCommand() async throws {
+    try await withServer { server in
+      let seeded = seedLibrary(server)
+      for (method, path) in [("GET", "/remote/variant"), ("POST", "/remote/variant/open"), ("POST", "/remote/variant/command")] {
+        let denied = try await send(server, method: method, path: path)
+        XCTAssertEqual(denied.status, 401, "PIN なしでは断る（\(path)）")
+      }
+
+      let state = try await send(server, path: "/remote/variant", headers: Self.pinHeader)
+      XCTAssertEqual(state.status, 200)
+      let decoded = try JSONDecoder().decode(RemoteVariantSnapshot.self, from: Data(state.body.utf8))
+      XCTAssertEqual(decoded, .idle)
+
+      let single = try await send(server, method: "POST", path: "/remote/variant/open", headers: Self.pinHeader, body: #"{"videoIDs":["\#(seeded.live.id.uuidString)"]}"#)
+      XCTAssertEqual(single.status, 400, "1 本では始められない")
+
+      let second = VideoItem(
+        id: UUID(), originalFilename: "second.mp4", internalFilename: "", duration: 1,
+        importDate: Date(), creationDate: nil, fileHash: "second", externalFilePath: "/nonexistent/second.mp4"
+      )
+      let current = server.library.snapshot.value
+      server.library.snapshot.value = LibrarySnapshotData(videos: current.videos + [second], albums: current.albums)
+      let open = try await send(server, method: "POST", path: "/remote/variant/open", headers: Self.pinHeader, body: #"{"videoIDs":["\#(seeded.live.id.uuidString)","\#(second.id.uuidString)"]}"#)
+      XCTAssertEqual(open.status, 200)
+
+      let bad = try await send(server, method: "POST", path: "/remote/variant/command", headers: Self.pinHeader, body: #"{"action":"explode"}"#)
+      XCTAssertEqual(bad.status, 400)
+      let command = try await send(server, method: "POST", path: "/remote/variant/command", headers: Self.pinHeader, body: #"{"action":"showVariant","value":1}"#)
+      XCTAssertEqual(command.status, 200)
+      server.library.remoteHandlesCommands.value = false
+      let unhandled = try await send(server, method: "POST", path: "/remote/variant/command", headers: Self.pinHeader, body: #"{"action":"pause"}"#)
+      XCTAssertEqual(unhandled.status, 409, "再生中のプレイヤーが無いとき")
+
+      XCTAssertEqual(server.library.calls.value, ["openVariant 2", "variant showVariant 1.0", "variant pause -"])
     }
   }
 
